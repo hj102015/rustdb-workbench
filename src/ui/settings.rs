@@ -1,0 +1,275 @@
+use cpui::{FileDialog, IconName, TableColumn, Ui};
+
+use crate::app::{DriverStatus, Workbench};
+use crate::bridge::discover;
+use crate::ui::connections::{PRESETS, preset_by_label};
+
+pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    ui.scroll().w_fill().h_fill().children(|ui| {
+        ui.column().w_fill().gap(14).p(16).children(|ui| {
+            ui.heading("设置");
+            ui.text("Java 运行时与 JDBC 驱动路径只需配置一次，保存后自动重启 JDBC 桥接。")
+                .muted();
+
+            // ---- Java path ----
+            ui.card().w_fill().children(|ui| {
+                ui.column().w_fill().gap(8).p(12).children(|ui| {
+                    ui.text("Java 路径").font_medium();
+                    ui.text("填写 java 可执行文件（如 C:\\Java\\jdk-8\\bin\\java.exe 或 /usr/lib/jvm/.../bin/java），或填写 JDK 主目录；留空则自动检测 JAVA_HOME / PATH。")
+                        .text_sm()
+                        .muted();
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        ui.text_input(&mut wb.settings_java_edit).placeholder("留空自动检测，或填写 java 路径");
+                        if ui.button("浏览…").small().clicked() {
+                            ui.show_file_dialog("choose_java", FileDialog::open_file().title("选择 java 可执行文件"));
+                        }
+                        if ui.button("自动检测").small().clicked() {
+                            wb.settings_java_edit.clear();
+                        }
+                        if ui.button("测试").icon(IconName::Check).small().clicked() {
+                            let path = wb.settings_java_edit.trim().to_string();
+                            let resolved = discover::resolve_java(&path);
+                            wb.toast = Some(match resolved {
+                                Some(p) => (format!("Java 可用: {} ({})", p.display(), discover::java_version(&p)), false),
+                                None => ("未找到可用的 Java，请检查路径".into(), true),
+                            });
+                        }
+                    });
+                    let resolved = discover::resolve_java(&wb.settings_java_edit);
+                    match resolved {
+                        Some(p) => {
+                            ui.text(format!("当前解析: {}  |  {}", p.display(), discover::java_version(&p)))
+                                .text_sm()
+                                .muted();
+                        }
+                        None => { ui.alert("当前解析: 未找到 Java 运行时").danger(); }
+                    }
+                });
+            });
+
+            if let Some(paths) = ui.file_dialog_result("choose_java") {
+                if let Some(path) = paths.first() {
+                    wb.settings_java_edit = path.to_string_lossy().into_owned();
+                }
+            }
+
+            // ---- JDBC driver manager: database type -> JARs ----
+            ui.card().w_fill().children(|ui| {
+                ui.column().w_fill().gap(10).p(12).children(|ui| {
+                    ui.text("JDBC 驱动管理").font_medium();
+                    ui.text("先选择数据库类型，再为该类型添加 JAR 或目录（可添加多个，目录会递归扫描）。每种类型独立加载，创建连接时自动使用对应类型关联的 JAR。")
+                        .text_sm()
+                        .muted();
+
+                    let mut type_keys: Vec<String> = PRESETS[..PRESETS.len() - 1]
+                        .iter()
+                        .map(|(label, _, _)| (*label).to_string())
+                        .collect();
+                    if wb
+                        .settings_driver_bindings
+                        .contains_key(crate::config::LEGACY_DRIVER_GROUP)
+                    {
+                        type_keys.push(crate::config::LEGACY_DRIVER_GROUP.to_string());
+                    }
+                    let types: Vec<(usize, String)> = type_keys
+                        .iter()
+                        .enumerate()
+                        .map(|(i, key)| {
+                            let label = if key == crate::config::LEGACY_DRIVER_GROUP {
+                                "旧版全局驱动（兼容）".to_string()
+                            } else {
+                                key.clone()
+                            };
+                            (i, label)
+                        })
+                        .collect();
+                    let mut selected = type_keys
+                        .iter()
+                        .position(|key| *key == wb.settings_driver_type)
+                        .unwrap_or(0);
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.text("数据库类型").w(96).text_sm().muted();
+                        if ui.select(&mut selected, &types).w(220).changed() {
+                            wb.settings_driver_type = type_keys[selected].clone();
+                        }
+                    });
+                    let db_type = wb.settings_driver_type.clone();
+                    let expected = preset_by_label(&db_type)
+                        .map(|(_, class, _)| class)
+                        .unwrap_or("");
+                    ui.text(format!(
+                        "预期驱动类: {}",
+                        if expected.is_empty() { "（自定义）" } else { expected }
+                    ))
+                    .text_sm()
+                    .muted();
+                    let status = match wb.driver_status(&db_type) {
+                        DriverStatus::Ready => format!("驱动已就绪：{}", expected),
+                        DriverStatus::MissingJar => "尚未关联 JAR：创建该类型连接时会提醒配置".into(),
+                        DriverStatus::MissingClass => {
+                            format!("已关联路径，但未发现驱动类 {}", expected)
+                        }
+                    };
+                    ui.text(status).text_sm();
+
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        ui.text_input(&mut wb.settings_driver_path_edit)
+                            .placeholder("输入 .jar 文件或目录路径，点击添加");
+                        if ui.button("添加路径").small().clicked() {
+                            let path = wb.settings_driver_path_edit.trim().to_string();
+                            if !path.is_empty() {
+                                wb.add_driver_binding(&db_type, path);
+                                wb.settings_driver_path_edit.clear();
+                            }
+                        }
+                    });
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        if ui.button("添加目录…").small().clicked() {
+                            ui.show_file_dialog("choose_driver_dir", FileDialog::open_folder().title("选择 JDBC 驱动目录"));
+                        }
+                        if ui.button("添加 JAR…").small().clicked() {
+                            ui.show_file_dialog("choose_driver_jar",
+                                FileDialog::open_file().filter("JDBC 驱动", &["jar"]));
+                        }
+                        if ui.button("清空当前类型").small().clicked() {
+                            wb.settings_driver_bindings.remove(&db_type);
+                        }
+                        ui.spacer();
+                        if ui.button("保存并重启 JDBC 桥接").icon(IconName::Refresh).primary().small().clicked() {
+                            apply_settings(wb);
+                        }
+                    });
+
+                    let paths = wb.settings_driver_bindings.get(&db_type).cloned().unwrap_or_default();
+                    if paths.is_empty() {
+                        ui.text("当前类型尚未关联 JAR 或目录").text_sm().muted();
+                    } else {
+                        let mut remove_idx = None;
+                        for (idx, path) in paths.iter().enumerate() {
+                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                ui.text(path).mono().text_sm();
+                                ui.spacer();
+                                if ui.button("移除").small().clicked() {
+                                    remove_idx = Some(idx);
+                                }
+                            });
+                        }
+                        if let Some(idx) = remove_idx {
+                            if let Some(list) = wb.settings_driver_bindings.get_mut(&db_type) {
+                                if idx < list.len() {
+                                    list.remove(idx);
+                                }
+                            }
+                        }
+                    }
+                    if wb.settings_driver_bindings.get(&db_type)
+                        != wb.config.settings.driver_bindings.get(&db_type)
+                    {
+                        ui.text("驱动关联有未保存的变更，请点击「保存并重启 JDBC 桥接」")
+                            .text_sm()
+                            .muted();
+                    }
+                });
+            });
+
+            if let Some(paths) = ui.file_dialog_result("choose_driver_dir") {
+                if let Some(path) = paths.first() {
+                    let db_type = wb.settings_driver_type.clone();
+                    wb.add_driver_binding(&db_type, path.to_string_lossy().into_owned());
+                }
+            }
+            if let Some(paths) = ui.file_dialog_result("choose_driver_jar") {
+                if let Some(path) = paths.first() {
+                    let db_type = wb.settings_driver_type.clone();
+                    wb.add_driver_binding(&db_type, path.to_string_lossy().into_owned());
+                }
+            }
+
+            // ---- Detected drivers ----
+            ui.card().w_fill().children(|ui| {
+                ui.column().w_fill().gap(8).p(12).children(|ui| {
+                    ui.text("已加载的 JDBC 驱动").font_medium();
+                    let cols = [
+                        TableColumn::new("数据库类型").w(140),
+                        TableColumn::new("驱动类").w(240),
+                        TableColumn::new("JDBC 版本").w(80),
+                        TableColumn::new("规范兼容").w(70),
+                        TableColumn::new("来源 JAR"),
+                    ];
+                    ui.table(&cols, wb.drivers.len()).h(180).show(|row, i| {
+                        let d = &wb.drivers[i];
+                        row.text(&d.group);
+                        row.text(&d.class_name).mono();
+                        row.text(format!("{}.{}", d.jdbc_major, d.jdbc_minor));
+                        row.text(if d.jdbc_compliant { "是" } else { "否" });
+                        row.text(&d.jar).muted();
+                    });
+                });
+            });
+
+            // ---- Preferences ----
+            ui.card().w_fill().children(|ui| {
+                ui.column().w_fill().gap(10).p(12).children(|ui| {
+                    ui.text("通用偏好").font_medium();
+                    let options = [
+                        ("system".to_string(), "跟随系统"),
+                        ("light".to_string(), "浅色"),
+                        ("dark".to_string(), "深色"),
+                    ];
+                    ui.row().gap(8).children(|ui| {
+                        ui.text("外观").w(120);
+                        ui.select(&mut wb.settings_appearance_edit, &options).w(180);
+                    });
+                    ui.row().gap(8).children(|ui| {
+                        ui.text("数据网格每页行数").w(120);
+                        ui.text_input(&mut wb.settings_page_size_edit).w(100);
+                    });
+                    ui.row().gap(8).children(|ui| {
+                        ui.text("查询超时（秒）").w(120);
+                        ui.text_input(&mut wb.settings_timeout_edit).w(100);
+                    });
+                    ui.checkbox(
+                        &mut wb.settings_confirm_production_edit,
+                        "生产连接执行写入 / 危险 SQL 前二次确认",
+                    );
+                    ui.checkbox(
+                        &mut wb.settings_save_passwords_edit,
+                        "记住密码（本地配置仅做简单混淆，非强加密）",
+                    );
+
+                    if ui.button("保存偏好").small().primary().clicked() {
+                        wb.config.settings.appearance = wb.settings_appearance_edit.clone();
+                        wb.config.settings.page_size = wb.settings_page_size_edit.parse().unwrap_or(500).clamp(10, 10000);
+                        wb.config.settings.query_timeout = wb.settings_timeout_edit.parse().unwrap_or(30).clamp(1, 3600);
+                        wb.config.settings.confirm_production = wb.settings_confirm_production_edit;
+                        wb.config.settings.save_passwords = wb.settings_save_passwords_edit;
+                        wb.persist();
+                        wb.toast = Some(("偏好已保存".into(), false));
+                    }
+                });
+            });
+
+            ui.text(format!("配置文件: {}", crate::config::config_path().display()))
+                .text_sm()
+                .muted();
+            ui.text(format!(
+                "运行环境: Java {} ({}) · {} / {} · 桥接 {}",
+                wb.info.java_version,
+                wb.info.java_vendor,
+                wb.info.os_name,
+                wb.info.os_arch,
+                wb.info.bridge_version
+            ))
+            .text_sm()
+            .muted();
+        });
+    });
+}
+
+fn apply_settings(wb: &mut Workbench) {
+    wb.config.settings.java_path = wb.settings_java_edit.trim().to_string();
+    wb.config.settings.driver_bindings = wb.settings_driver_bindings.clone();
+    wb.persist();
+    wb.restart_bridge = true;
+    wb.status = "正在应用 Java / JDBC 驱动设置…".into();
+}

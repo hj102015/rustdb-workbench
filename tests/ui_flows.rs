@@ -1,0 +1,549 @@
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use cpui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role, TreeId};
+use cpui::{Context, Offscreen, Theme};
+use rustdb_workbench::app::{DriverStatus, Workbench};
+use rustdb_workbench::bridge::protocol::{
+    ColumnInfo, ColumnMeta, DriverInfo, QueryResult, ResultSetBlock,
+};
+use rustdb_workbench::model::{
+    ColumnEditor, ColumnEditMode, DataTab, SqlTab, StructureTab, Tab, TabKind,
+};
+
+// env vars are process-global, so isolate config dirs serially across tests.
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct Isolated {
+    dir: PathBuf,
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+impl Isolated {
+    fn new(tag: &'static str) -> Self {
+        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("rustdb-ui-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        unsafe { std::env::set_var("XDG_CONFIG_HOME", &dir); }
+        #[cfg(windows)]
+        unsafe { std::env::set_var("APPDATA", &dir); }
+        Self { dir, _guard: guard }
+    }
+}
+impl Drop for Isolated {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unsafe { std::env::remove_var("XDG_CONFIG_HOME"); }
+        #[cfg(windows)]
+        unsafe { std::env::remove_var("APPDATA"); }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn render(ctx: &mut Context, target: &mut Offscreen, wb: &mut Workbench) {
+    ctx.frame(target, wb);
+    ctx.frame(target, wb);
+}
+
+fn click(ctx: &mut Context, target: &mut Offscreen, wb: &mut Workbench, id: NodeId) -> bool {
+    let ok = ctx.accessibility_action(ActionRequest {
+        action: Action::Click,
+        target_tree: TreeId::ROOT,
+        target_node: id,
+        data: None,
+    });
+    render(ctx, target, wb);
+    ok
+}
+
+fn pointer_click(ctx: &mut Context, target: &mut Offscreen, wb: &mut Workbench, x: f32, y: f32) {
+    ctx.input.pointer = Some((x, y));
+    ctx.input.pressed = true;
+    ctx.frame(target, wb);
+    ctx.input.pressed = false;
+    ctx.input.released = true;
+    ctx.frame(target, wb);
+    ctx.input.released = false;
+}
+
+fn set_value(ctx: &mut Context, target: &mut Offscreen, wb: &mut Workbench, id: NodeId, value: &str) -> bool {
+    let ok = ctx.accessibility_action(ActionRequest {
+        action: Action::SetValue,
+        target_tree: TreeId::ROOT,
+        target_node: id,
+        data: Some(ActionData::Value(value.to_string().into())),
+    });
+    render(ctx, target, wb);
+    ok
+}
+
+fn node_ids(ctx: &Context, label: &str, role: Option<Role>) -> Vec<NodeId> {
+    ctx.accessibility()
+        .nodes
+        .into_iter()
+        .filter(|(_, n)| {
+            let text = n.label();
+            text == Some(label) && role.map(|r| n.role() == r).unwrap_or(true)
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
+fn click_label(ctx: &mut Context, target: &mut Offscreen, wb: &mut Workbench, label: &str, role: Option<Role>) -> bool {
+    let Some(id) = node_ids(ctx, label, role).into_iter().next() else {
+        panic!("widget not found: {label:?} role={role:?}");
+    };
+    click(ctx, target, wb, id)
+}
+
+fn colors_in_main(target: &Offscreen) -> usize {
+    let snap = target.snapshot();
+    let width = snap.width as usize;
+    let mut colors = HashSet::new();
+    for y in (140..700).step_by(12) {
+        for x in (340..1240).step_by(12) {
+            if let Some(&p) = snap.pixels.get(y * width + x) {
+                colors.insert(p);
+            }
+        }
+    }
+    colors.len()
+}
+
+#[test]
+fn settings_and_connections_tabs_switch_and_render() {
+    let _iso = Isolated::new("tabs");
+    let mut wb = Workbench::new();
+    wb.open_settings_tab();
+    wb.open_connections_tab();
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+
+    render(&mut ctx, &mut target, &mut wb);
+    assert_eq!(wb.tabs[wb.active_tab].title, "连接管理");
+    assert!(colors_in_main(&target) > 4);
+
+    // Switch by clicking the "设置" tab in the tab bar.
+    let tab_ids = node_ids(&ctx, "设置", Some(Role::Tab));
+    assert!(!tab_ids.is_empty(), "settings tab button not found");
+    assert!(click(&mut ctx, &mut target, &mut wb, tab_ids[0]));
+    assert_eq!(wb.tabs[wb.active_tab].title, "设置");
+    assert!(colors_in_main(&target) > 4);
+
+    let conn_ids = node_ids(&ctx, "连接管理", Some(Role::Tab));
+    assert!(!conn_ids.is_empty(), "connections tab button not found");
+    assert!(click(&mut ctx, &mut target, &mut wb, conn_ids[0]));
+    assert_eq!(wb.tabs[wb.active_tab].title, "连接管理");
+}
+
+#[test]
+fn connection_dialog_creates_profile_and_edit_keeps_form_fields() {
+    let _iso = Isolated::new("conn");
+    let mut wb = Workbench::new();
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "新建连接", Some(Role::Button)));
+    assert!(wb.connection_dialog.is_some());
+
+    let inputs: Vec<NodeId> = ctx.accessibility().nodes.into_iter()
+        .filter(|(_, n)| n.role() == Role::TextInput)
+        .map(|(id, _)| id)
+        .collect();
+    assert!(!inputs.is_empty(), "connection name input not found");
+    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[0], "本地 MySQL"));
+    assert_eq!(wb.connection_dialog.as_ref().unwrap().name, "本地 MySQL");
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "创建", Some(Role::Button)));
+    assert!(wb.connection_dialog.is_none());
+    assert_eq!(wb.config.connections.len(), 1);
+    assert_eq!(wb.config.connections[0].name, "本地 MySQL");
+    assert_eq!(wb.config.connections[0].url, "jdbc:mysql://127.0.0.1:3306/?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai");
+
+    // Reopening an existing connection must populate host/port/database from its URL.
+    let profile = wb.config.connections[0].clone();
+    wb.begin_connection_dialog(profile, false);
+    render(&mut ctx, &mut target, &mut wb);
+    assert_eq!(wb.connection_form.host, "127.0.0.1");
+    assert_eq!(wb.connection_form.port, "3306");
+}
+
+#[test]
+fn designer_shows_real_type_and_dropdown_selection_updates_column() {
+    let _iso = Isolated::new("designer");
+    let mut wb = Workbench::new();
+    wb.conn_product.insert("test".into(), "MySQL".into());
+    wb.conn_quote.insert("test".into(), "`".into());
+    wb.connected.insert("test".into());
+    wb.tabs = vec![Tab::new(0, "结构 · sys_user", TabKind::Structure(StructureTab {
+        conn_id: "test".into(),
+        catalog: Some("qiluoopen".into()),
+        table: "sys_user".into(),
+        columns: vec![ColumnInfo {
+            name: "nick_name".into(),
+            type_name: "VARCHAR".into(),
+            size: 30,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "设计表", Some(Role::Button)));
+    let s = match &wb.tabs[wb.active_tab].kind {
+        TabKind::Structure(s) => s,
+        _ => panic!("not structure tab"),
+    };
+    assert!(s.design_mode);
+    assert_eq!(s.design_columns[0].type_name, "VARCHAR(30)");
+    // Click the type dropdown at row 1 in the design table and choose VARCHAR(64).
+    pointer_click(&mut ctx, &mut target, &mut wb, 570.0, 267.0);
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "VARCHAR(64)", Some(Role::ListBoxOption)));
+    let s = match &wb.tabs[wb.active_tab].kind {
+        TabKind::Structure(s) => s,
+        _ => panic!("not structure tab"),
+    };
+    assert_eq!(s.design_columns[0].type_name, "VARCHAR(64)");
+    assert_eq!(s.design_columns[0].type_idx,
+        rustdb_workbench::ui::structure::type_options(true, Some("VARCHAR(64)"))
+            .iter().find(|(_, n)| n == "VARCHAR(64)").map(|(i, _)| *i).unwrap());
+}
+
+#[test]
+fn field_editor_dropdown_selection_immediately_updates_type_and_generates_sql() {
+    let _iso = Isolated::new("field-editor");
+    let mut wb = Workbench::new();
+    wb.conn_product.insert("test".into(), "MySQL".into());
+    wb.conn_quote.insert("test".into(), "`".into());
+    wb.connected.insert("test".into());
+    wb.tabs = vec![Tab::new(0, "结构 · sys_user", TabKind::Structure(StructureTab {
+        conn_id: "test".into(),
+        catalog: Some("qiluoopen".into()),
+        table: "sys_user".into(),
+        columns: vec![ColumnInfo {
+            name: "nick_name".into(),
+            type_name: "VARCHAR".into(),
+            size: 30,
+            ..Default::default()
+        }],
+        column_editor: Some(ColumnEditor {
+            mode: ColumnEditMode::Modify,
+            name: "nick_name".into(),
+            type_name: "VARCHAR(30)".into(),
+            type_idx: 0,
+            nullable: true,
+            primary_key: false,
+            default_value: String::new(),
+            remark: String::new(),
+        }),
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    let combo = node_ids(&ctx, "类型", Some(Role::ComboBox));
+    assert_eq!(combo.len(), 1, "expected type dropdown in field editor");
+    assert!(click(&mut ctx, &mut target, &mut wb, combo[0]));
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "VARCHAR(64)", Some(Role::ListBoxOption)));
+    let form = match &wb.tabs[0].kind {
+        TabKind::Structure(s) => s.column_editor.as_ref().unwrap(),
+        _ => panic!("not structure tab"),
+    };
+    assert_eq!(form.type_name, "VARCHAR(64)");
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "生成 SQL", Some(Role::Button)));
+    let s = match &wb.tabs[0].kind {
+        TabKind::Structure(s) => s,
+        _ => panic!("not structure tab"),
+    };
+    assert!(s.column_editor.is_none());
+    assert!(s.change_sql.contains("MODIFY COLUMN `nick_name` VARCHAR(64)"), "{}", s.change_sql);
+}
+
+#[test]
+fn data_grid_ctrl_s_generates_update_and_confirmation() {
+    let _iso = Isolated::new("data");
+    let mut wb = Workbench::new();
+    wb.conn_product.insert("test".into(), "MySQL".into());
+    wb.conn_quote.insert("test".into(), "`".into());
+    wb.connected.insert("test".into());
+    let mut drafts = std::collections::BTreeMap::new();
+    drafts.insert((0, 1), Some("Bob".into()));
+    wb.tabs = vec![Tab::new(0, "数据 · users", TabKind::DataGrid(DataTab {
+        conn_id: "test".into(),
+        catalog: Some("qiluoopen".into()),
+        table: "users".into(),
+        result: Some(QueryResult {
+            statements: vec![ResultSetBlock {
+                columns: vec![
+                    ColumnMeta { name: "id".into(), ..Default::default() },
+                    ColumnMeta { name: "name".into(), ..Default::default() },
+                ],
+                rows: vec![vec![Some("1".into()), Some("Alice".into())]],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        pk_columns: vec!["id".into()],
+        editing: true,
+        drafts,
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "保存 (Ctrl+S)", Some(Role::Button)));
+    let confirm = wb.confirm_sql.as_ref().expect("confirmation dialog SQL");
+    assert!(confirm.sql.contains("SET `name` = 'Bob'"), "{}", confirm.sql);
+    assert!(confirm.sql.contains("WHERE `id` = '1'"), "{}", confirm.sql);
+}
+
+#[test]
+fn sql_editor_format_and_run_selection() {
+    let _iso = Isolated::new("sql");
+    let mut wb = Workbench::new();
+    wb.tabs = vec![Tab::new(0, "SQL 编辑器", TabKind::SqlEditor(SqlTab {
+        sql: "select 'select' from users where id = 1".into(),
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "格式化", Some(Role::Button)));
+    match &wb.tabs[0].kind {
+        TabKind::SqlEditor(e) => assert_eq!(e.sql, "SELECT 'select' FROM users WHERE id = 1"),
+        _ => panic!("not sql tab"),
+    }
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "执行", Some(Role::Button)));
+    let labels: Vec<String> = ctx.accessibility().nodes.into_iter()
+        .filter_map(|(_, n)| n.label().map(str::to_string))
+        .collect();
+    assert!(labels.iter().any(|l| l.contains("请先选择一个连接")), "{labels:?}");
+}
+
+
+fn text_inputs(ctx: &Context) -> Vec<NodeId> {
+    ctx.accessibility().nodes.into_iter()
+        .filter(|(_, n)| n.role() == Role::TextInput)
+        .map(|(id, _)| id)
+        .collect()
+}
+
+#[test]
+fn group_dialog_creates_nested_group() {
+    let _iso = Isolated::new("group");
+    let mut wb = Workbench::new();
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "分组", Some(Role::Button)));
+    let inputs = text_inputs(&ctx);
+    assert!(!inputs.is_empty());
+    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[0], "生产 / 华东 / 核心"));
+    assert_eq!(wb.group_dialog.as_ref().unwrap().path, "生产 / 华东 / 核心");
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "确定", Some(Role::Button)));
+    assert!(wb.config.groups.contains(&vec!["生产".into(), "华东".into(), "核心".into()]));
+    assert!(wb.nodes.iter().any(|n| n.label == "生产"));
+}
+
+#[test]
+fn create_table_dialog_persists_inputs_and_generates_confirmation() {
+    let _iso = Isolated::new("create-table");
+    let mut wb = Workbench::new();
+    wb.conn_product.insert("test".into(), "MySQL".into());
+    wb.conn_quote.insert("test".into(), "`".into());
+    wb.connected.insert("test".into());
+    let parent = rustdb_workbench::model::DbNode {
+        id: "conn:test/cat:qiluoopen".into(),
+        label: "qiluoopen".into(),
+        kind: rustdb_workbench::model::NodeKind::Catalog,
+        conn_id: "test".into(),
+        catalog: Some("qiluoopen".into()),
+        schema: None,
+        name: "qiluoopen".into(),
+        object_type: String::new(),
+        children_loaded: true,
+        children: Vec::new(),
+    };
+    wb.begin_create_table(&parent);
+    wb.rebuild_tree();
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    let inputs = text_inputs(&ctx);
+    assert!(!inputs.is_empty());
+    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[0], "demo_table"));
+    assert_eq!(wb.create_table_dialog.as_ref().unwrap().name, "demo_table");
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "创建表", Some(Role::Button)));
+    let confirm = wb.confirm_sql.as_ref().expect("create table confirmation");
+    assert!(confirm.sql.contains("CREATE TABLE `qiluoopen`.`demo_table`"), "{}", confirm.sql);
+    assert!(confirm.sql.contains("PRIMARY KEY (`id`)"), "{}", confirm.sql);
+}
+
+#[test]
+fn settings_preferences_save_persists_values() {
+    let _iso = Isolated::new("settings");
+    let mut wb = Workbench::new();
+    wb.open_settings_tab();
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    let inputs = text_inputs(&ctx);
+    // 0 = sidebar search, 1 = java path, 2 = driver paths, 3 = page size, 4 = timeout.
+    assert!(inputs.len() >= 5, "expected settings inputs");
+    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[3], "321"));
+    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[4], "77"));
+    assert_eq!(wb.settings_page_size_edit, "321");
+    assert_eq!(wb.settings_timeout_edit, "77");
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "保存偏好", Some(Role::Button)));
+    assert_eq!(wb.config.settings.page_size, 321);
+    assert_eq!(wb.config.settings.query_timeout, 77);
+}
+
+#[test]
+fn designer_save_button_generates_alter_confirmation() {
+    let _iso = Isolated::new("designer-save");
+    let mut wb = Workbench::new();
+    wb.conn_product.insert("test".into(), "MySQL".into());
+    wb.conn_quote.insert("test".into(), "`".into());
+    wb.connected.insert("test".into());
+    wb.tabs = vec![Tab::new(0, "结构 · sys_user", TabKind::Structure(StructureTab {
+        conn_id: "test".into(),
+        catalog: Some("qiluoopen".into()),
+        table: "sys_user".into(),
+        columns: vec![ColumnInfo {
+            name: "nick_name".into(),
+            type_name: "VARCHAR".into(),
+            size: 30,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    click_label(&mut ctx, &mut target, &mut wb, "设计表", Some(Role::Button));
+    pointer_click(&mut ctx, &mut target, &mut wb, 570.0, 267.0);
+    click_label(&mut ctx, &mut target, &mut wb, "VARCHAR(64)", Some(Role::ListBoxOption));
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "保存结构", Some(Role::Button)));
+    let confirm = wb.confirm_sql.as_ref().expect("alter confirmation");
+    assert!(confirm.sql.contains("MODIFY COLUMN `nick_name` VARCHAR(64)"), "{}", confirm.sql);
+}
+
+#[test]
+fn write_confirmation_dialog_appears_and_dispatches() {
+    let _iso = Isolated::new("confirm");
+    let mut wb = Workbench::new();
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    wb.connected.insert("test".into());
+    wb.request_mutation(0, "test".into(), "UPDATE t SET a = 1;".into(),
+        rustdb_workbench::model::MutationContext {
+            conn_id: "test".into(),
+            catalog: None,
+            schema: None,
+            parent_id: String::new(),
+            structure_tab_id: None,
+            data_tab_id: None,
+            close_table: None,
+            success_message: "已保存".into(),
+        });
+    render(&mut ctx, &mut target, &mut wb);
+    assert!(node_ids(&ctx, "确认执行写入语句？", Some(Role::Dialog)).len() == 1,
+        "confirm dialog must be visible");
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "继续执行", Some(Role::Button)));
+    assert!(wb.confirm_sql.is_none());
+    assert!(wb.status.contains("桥接未启动"), "{}", wb.status);
+}
+
+#[test]
+fn delete_connection_confirmation_appears_and_deletes() {
+    let _iso = Isolated::new("delete-conn");
+    let mut wb = Workbench::new();
+    wb.begin_new_connection(Vec::new());
+    wb.connection_dialog.as_mut().unwrap().name = "临时连接".into();
+    wb.save_connection(wb.connection_dialog.clone().unwrap());
+    wb.connection_dialog = None;
+    assert_eq!(wb.config.connections.len(), 1);
+    wb.delete_connection_id = Some(wb.config.connections[0].id.clone());
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+    assert_eq!(node_ids(&ctx, "删除连接？", Some(Role::Dialog)).len(), 1,
+        "delete connection dialog must be visible");
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "删除", Some(Role::Button)));
+    assert!(wb.config.connections.is_empty());
+}
+
+#[test]
+fn driver_manager_maps_database_type_to_jar_paths() {
+    let _iso = Isolated::new("driver-manager");
+    let mut wb = Workbench::new();
+    wb.open_settings_tab();
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    assert_eq!(wb.driver_status("openGauss"), DriverStatus::MissingJar);
+    wb.settings_driver_type = "openGauss".into();
+    render(&mut ctx, &mut target, &mut wb);
+
+    let inputs = text_inputs(&ctx);
+    // 0 = sidebar search, 1 = java path, 2 = driver path, 3 = page size, 4 = timeout.
+    assert!(inputs.len() >= 5, "expected settings inputs");
+    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[2], "/opt/jdbc/opengauss-jdbc.jar"));
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "添加路径", Some(Role::Button)));
+    assert_eq!(
+        wb.settings_driver_bindings["openGauss"],
+        vec!["/opt/jdbc/opengauss-jdbc.jar"]
+    );
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "保存并重启 JDBC 桥接", Some(Role::Button)));
+    assert_eq!(
+        wb.config.settings.driver_bindings["openGauss"],
+        vec!["/opt/jdbc/opengauss-jdbc.jar"]
+    );
+    assert_eq!(wb.driver_status("openGauss"), DriverStatus::MissingClass);
+    assert_eq!(wb.driver_status("MySQL 8+"), DriverStatus::MissingJar);
+    wb.drivers.push(DriverInfo {
+        group: "openGauss".into(),
+        class_name: "org.opengauss.Driver".into(),
+        ..Default::default()
+    });
+    assert_eq!(wb.driver_status("openGauss"), DriverStatus::Ready);
+}
+
+#[test]
+fn connection_dialog_warns_when_type_has_no_jar() {
+    let _iso = Isolated::new("missing-jar");
+    let mut wb = Workbench::new();
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "新建连接", Some(Role::Button)));
+    {
+        let profile = wb.connection_dialog.as_mut().unwrap();
+        profile.db_type = "openGauss".into();
+        profile.driver = "org.opengauss.Driver".into();
+    }
+    render(&mut ctx, &mut target, &mut wb);
+    assert_eq!(wb.driver_status("openGauss"), DriverStatus::MissingJar);
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "测试连接", Some(Role::Button)));
+    assert!(wb.status.contains("尚未配置可用的 JDBC 驱动 JAR"));
+}

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Build Linux x86_64 and ARM64 binaries compatible with glibc 2.31
+# (银河麒麟 V10 SP1 ARM / 统信 UOS / Ubuntu 20.04 and later).
+#
+# Prerequisites:
+#   cargo install cargo-zigbuild
+#   rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+#   zig (https://ziglang.org/download/, 建议 0.15.x) 加入 PATH
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+"$(dirname "$0")/build-java.sh"
+
+for TARGET in x86_64-unknown-linux-gnu.2.31 aarch64-unknown-linux-gnu.2.31; do
+    cargo zigbuild --release --target "$TARGET"
+done
+
+package() {
+    local TARGET="$1" PLATFORM="$2"
+    local DIST="$ROOT/dist/RustDBWorkbench-$PLATFORM"
+    rm -rf "$DIST"
+    mkdir -p "$DIST"
+    cp "target/${TARGET%.2.31}/release/rustdb-workbench" "$DIST/"
+    if [ -f resources/jdbc-bridge.jar ]; then cp resources/jdbc-bridge.jar "$DIST/"; fi
+    cp java/src/main/java/dev/jdbcworkbench/bridge/JdbcBridge.java "$DIST/JdbcBridge.java"
+    cp README.md "$DIST/"
+    echo "Packaged: $DIST (glibc 2.31)"
+}
+
+package x86_64-unknown-linux-gnu.2.31 linux-x86_64-glibc2.31
+package aarch64-unknown-linux-gnu.2.31 linux-arm64-glibc2.31

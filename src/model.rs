@@ -1,0 +1,311 @@
+use std::collections::BTreeMap;
+
+use crate::bridge::protocol::{ColumnInfo, ForeignKeyInfo, IndexInfo, QueryResult};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeKind {
+    Group,
+    Connection,
+    Catalog,
+    Schema,
+    Table,
+    View,
+    Routine,
+    Column,
+    Indexes,
+    ForeignKeys,
+    Triggers,
+    Placeholder,
+}
+
+#[derive(Debug, Clone)]
+pub struct DbNode {
+    pub id: String,
+    pub label: String,
+    pub kind: NodeKind,
+    pub conn_id: String,
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub name: String,
+    pub object_type: String,
+    pub children_loaded: bool,
+    pub children: Vec<DbNode>,
+}
+
+impl DbNode {
+    pub fn group(id: &str, label: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            label: label.to_string(),
+            kind: NodeKind::Group,
+            conn_id: String::new(),
+            catalog: None,
+            schema: None,
+            name: label.to_string(),
+            object_type: String::new(),
+            children_loaded: true,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn connection(id: &str, name: &str) -> Self {
+        Self {
+            id: format!("conn:{id}"),
+            label: name.to_string(),
+            kind: NodeKind::Connection,
+            conn_id: id.to_string(),
+            catalog: None,
+            schema: None,
+            name: name.to_string(),
+            object_type: String::new(),
+            children_loaded: false,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn find_mut(&mut self, id: &str) -> Option<&mut DbNode> {
+        if self.id == id {
+            return Some(self);
+        }
+        for child in &mut self.children {
+            if let Some(found) = child.find_mut(id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SqlTab {
+    pub conn_id: Option<String>,
+    pub sql: String,
+    pub result: Option<QueryResult>,
+    pub status: String,
+    pub last_sql: String,
+    pub result_tab: usize,
+    pub sort: Option<cpui::Sort>,
+    pub split: f32,
+    pub column_widths: Vec<f32>,
+    pub selected_row: Option<usize>,
+}
+
+impl Default for SqlTab {
+    fn default() -> Self {
+        Self {
+            conn_id: None,
+            sql: String::new(),
+            result: None,
+            status: "就绪".into(),
+            last_sql: String::new(),
+            result_tab: 0,
+            sort: None,
+            split: 220.0,
+            column_widths: Vec::new(),
+            selected_row: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DataTab {
+    pub conn_id: String,
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub table: String,
+    pub where_clause: String,
+    pub order_by: String,
+    pub limit: String,
+    pub offset: usize,
+    pub result: Option<QueryResult>,
+    pub selected_row: Option<usize>,
+    pub sort: Option<cpui::Sort>,
+    pub status: String,
+    pub pk_columns: Vec<String>,
+    pub edit_column: usize,
+    pub edit_value: String,
+    pub split_height: f32,
+    pub column_widths: Vec<f32>,
+    pub filter_open: bool,
+    pub editor_open: bool,
+    pub editing: bool,
+    pub edit_cell: Option<(usize, usize)>,
+    pub cell_input: String,
+    /// Unsaved cell edits, keyed by (row index in `block.rows`, column index).
+    pub drafts: BTreeMap<(usize, usize), Option<String>>,
+}
+
+impl Default for DataTab {
+    fn default() -> Self {
+        Self {
+            conn_id: String::new(),
+            catalog: None,
+            schema: None,
+            table: String::new(),
+            where_clause: String::new(),
+            order_by: String::new(),
+            limit: "500".into(),
+            offset: 0,
+            result: None,
+            selected_row: None,
+            sort: None,
+            status: "就绪".into(),
+            pk_columns: Vec::new(),
+            edit_column: 0,
+            edit_value: String::new(),
+            split_height: 200.0,
+            column_widths: Vec::new(),
+            filter_open: true,
+            editor_open: false,
+            editing: false,
+            edit_cell: None,
+            cell_input: String::new(),
+            drafts: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnEditMode {
+    Add,
+    Modify,
+}
+
+/// Editable column definition used to generate `ALTER TABLE` statements.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnEditor {
+    pub mode: ColumnEditMode,
+    pub name: String,
+    pub type_name: String,
+    pub type_idx: usize,
+    pub nullable: bool,
+    pub primary_key: bool,
+    pub default_value: String,
+    pub remark: String,
+}
+
+impl ColumnEditor {
+    pub fn from_column(c: &ColumnInfo) -> Self {
+        Self {
+            mode: ColumnEditMode::Modify,
+            name: c.name.clone(),
+            type_name: crate::util::format_type(c),
+            type_idx: 0,
+            nullable: c.nullable,
+            primary_key: c.primary_key,
+            default_value: c.default_value.clone(),
+            remark: c.remark.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct StructureTab {
+    pub conn_id: String,
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub table: String,
+    pub sub_tab: usize,
+    pub columns: Vec<ColumnInfo>,
+    pub indexes: Vec<IndexInfo>,
+    pub foreign_keys: Vec<ForeignKeyInfo>,
+    pub ddl: String,
+    pub status: String,
+    pub selected_column: Option<usize>,
+    pub column_widths: Vec<f32>,
+    pub split: f32,
+    pub change_sql: String,
+    pub column_editor: Option<ColumnEditor>,
+    pub design_mode: bool,
+    pub design_columns: Vec<ColumnEditor>,
+    pub design_original: Vec<ColumnEditor>,
+}
+
+impl Default for StructureTab {
+    fn default() -> Self {
+        Self {
+            conn_id: String::new(),
+            catalog: None,
+            schema: None,
+            table: String::new(),
+            sub_tab: 0,
+            columns: Vec::new(),
+            indexes: Vec::new(),
+            foreign_keys: Vec::new(),
+            ddl: String::new(),
+            status: "就绪".into(),
+            selected_column: None,
+            column_widths: Vec::new(),
+            split: 160.0,
+            change_sql: String::new(),
+            column_editor: None,
+            design_mode: false,
+            design_columns: Vec::new(),
+            design_original: Vec::new(),
+        }
+    }
+}
+
+/// Context for a schema/data mutation (CREATE / ALTER / DROP / UPDATE), used to refresh the UI after success.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MutationContext {
+    pub conn_id: String,
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub parent_id: String,
+    pub structure_tab_id: Option<usize>,
+    pub data_tab_id: Option<usize>,
+    pub close_table: Option<String>,
+    pub success_message: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum TabKind {
+    SqlEditor(SqlTab),
+    DataGrid(DataTab),
+    Structure(StructureTab),
+    Settings,
+    Connections,
+    History,
+    About,
+}
+
+#[derive(Debug, Clone)]
+pub struct Tab {
+    pub id: usize,
+    pub title: String,
+    pub kind: TabKind,
+}
+
+impl Tab {
+    pub fn new(id: usize, title: impl Into<String>, kind: TabKind) -> Self {
+        Self { id, title: title.into(), kind }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingAction {
+    BridgeInfo,
+    Configure,
+    Connect(String),
+    TestConnect,
+    Disconnect(String),
+    Catalogs(String),
+    Schemas(String, String),
+    Objects(String, String, String),
+    TreeColumns(String, String),
+    TreeIndexes(String),
+    TreeForeignKeys(String),
+    TreeTriggers(String),
+    OpenTable(usize),
+    DataColumns(usize),
+    Query(usize),
+    Execute(usize),
+    Explain(usize),
+    StructureColumns(usize),
+    StructureIndexes(usize),
+    StructureFks(usize),
+    StructureDdl(usize),
+    Ping(String),
+    SchemaMutation(MutationContext),
+}

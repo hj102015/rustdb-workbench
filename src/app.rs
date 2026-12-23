@@ -1,0 +1,1766 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use cpui::{App, AppControl, Appearance, Ui};
+use serde_json::{Value, json};
+
+use crate::bridge::BridgeClient;
+use crate::bridge::protocol::{
+    BridgeInfo, ColumnInfo, ConnectInfo, DriverInfo, ForeignKeyInfo, IndexInfo,
+    parse_list, parse_query,
+};
+use crate::config::{self, AppConfig, ConnectionProfile};
+use crate::model::{
+    ColumnEditor, DataTab, DbNode, MutationContext, NodeKind, PendingAction, SqlTab,
+    StructureTab, Tab, TabKind,
+};
+use crate::ui;
+use crate::util;
+
+/// JDBC object types requested when expanding a catalog or schema.
+/// `SYSTEM TABLE` / `SYSTEM VIEW` are needed for MySQL/MariaDB's
+/// `information_schema` and `performance_schema` databases.
+const OBJECT_TYPES: &[&str] = &[
+    "TABLE", "VIEW", "SYSTEM TABLE", "SYSTEM VIEW", "PROCEDURE", "FUNCTION",
+];
+
+#[derive(Debug, Clone)]
+pub struct PendingSql {
+    pub tab_id: usize,
+    pub conn_id: String,
+    pub sql: String,
+    pub explain: bool,
+    pub mutation: Option<MutationContext>,
+}
+
+/// Editable state of the connection dialog, kept across frames.
+#[derive(Debug, Clone)]
+pub struct ConnectionForm {
+    pub preset_idx: usize,
+    pub tab: usize,
+    pub host: String,
+    pub port: String,
+    pub database: String,
+    pub group_text: String,
+    pub props_text: String,
+}
+
+impl Default for ConnectionForm {
+    fn default() -> Self {
+        Self {
+            preset_idx: 0,
+            tab: 0,
+            host: String::new(),
+            port: String::new(),
+            database: String::new(),
+            group_text: String::new(),
+            props_text: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupDialogMode {
+    Create,
+    Rename,
+}
+
+#[derive(Debug, Clone)]
+pub struct GroupDialog {
+    pub mode: GroupDialogMode,
+    pub path: String,
+    pub original: Vec<String>,
+}
+
+/// Editable state of the "create table" dialog.
+#[derive(Debug, Clone)]
+pub struct CreateTableForm {
+    pub conn_id: String,
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub parent_id: String,
+    pub name: String,
+    pub columns: Vec<ColumnEditor>,
+    pub sql: String,
+    pub sql_edited: bool,
+}
+
+pub struct Workbench {
+    pub config: AppConfig,
+    pub bridge: Option<BridgeClient>,
+    pub pending: HashMap<u64, PendingAction>,
+    pub nodes: Vec<DbNode>,
+    pub expanded: BTreeSet<String>,
+    pub connected: HashSet<String>,
+    pub conn_quote: HashMap<String, String>,
+    pub conn_product: HashMap<String, String>,
+    pub selected_node: Option<String>,
+    pub tree_search: String,
+    pub tabs: Vec<Tab>,
+    pub active_tab: usize,
+    pub next_tab_id: usize,
+    pub sidebar_width: f32,
+    pub status: String,
+    pub info: BridgeInfo,
+    pub drivers: Vec<DriverInfo>,
+    pub connection_dialog: Option<ConnectionProfile>,
+    pub connection_is_new: bool,
+    pub connection_form: ConnectionForm,
+    pub group_dialog: Option<GroupDialog>,
+    pub confirm_sql: Option<PendingSql>,
+    pub delete_connection_id: Option<String>,
+    pub delete_group_path: Option<Vec<String>>,
+    pub create_table_dialog: Option<CreateTableForm>,
+    pub delete_table: Option<DbNode>,
+    pub settings_java_edit: String,
+    pub settings_driver_type: String,
+    pub settings_driver_path_edit: String,
+    pub settings_driver_bindings: BTreeMap<String, Vec<String>>,
+    pub settings_appearance_edit: String,
+    pub settings_page_size_edit: String,
+    pub settings_timeout_edit: String,
+    pub settings_confirm_production_edit: bool,
+    pub settings_save_passwords_edit: bool,
+    pub toast: Option<(String, bool)>,
+    pub pending_sql_open: bool,
+    pub pending_sql_save: bool,
+    pub restart_bridge: bool,
+}
+
+/// Outcome of checking whether the configured jars for a database type can supply its driver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriverStatus {
+    Ready,
+    MissingJar,
+    MissingClass,
+}
+
+/// Migrate legacy global `driver_paths` and infer `db_type` on saved connections.
+/// Returns true when the configuration was changed.
+pub fn migrate_legacy_drivers(cfg: &mut config::AppConfig) -> bool {
+    let mut changed = false;
+    for conn in &mut cfg.connections {
+        if conn.db_type.trim().is_empty() && !conn.driver.trim().is_empty() {
+            if let Some(label) = crate::ui::connections::preset_label_for_driver(&conn.driver) {
+                conn.db_type = label.to_string();
+                changed = true;
+            }
+        }
+    }
+    let legacy: Vec<String> = cfg
+        .settings
+        .driver_paths
+        .drain(..)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if legacy.is_empty() {
+        return changed;
+    }
+    changed = true;
+    let mut targets: BTreeSet<String> = cfg
+        .connections
+        .iter()
+        .map(|c| c.db_type.clone())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if targets.is_empty() {
+        targets.insert(String::new());
+    }
+    for target in targets {
+        let key = if target.is_empty() {
+            config::LEGACY_DRIVER_GROUP.to_string()
+        } else {
+            target
+        };
+        let entry = cfg.settings.driver_bindings.entry(key).or_default();
+        for path in &legacy {
+            if !entry.contains(path) {
+                entry.push(path.clone());
+            }
+        }
+    }
+    changed
+}
+
+impl Workbench {
+    pub fn new() -> Self {
+        let mut config = config::load_config();
+        let migrated = migrate_legacy_drivers(&mut config);
+        let settings_java_edit = config.settings.java_path.clone();
+        let settings_driver_type = config
+            .settings
+            .driver_bindings
+            .keys()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| crate::ui::connections::PRESETS[0].0.to_string());
+        let settings_driver_path_edit = String::new();
+        let settings_driver_bindings = config.settings.driver_bindings.clone();
+        let settings_appearance_edit = config.settings.appearance.clone();
+        let settings_page_size_edit = config.settings.page_size.to_string();
+        let settings_timeout_edit = config.settings.query_timeout.to_string();
+        let settings_confirm_production_edit = config.settings.confirm_production;
+        let settings_save_passwords_edit = config.settings.save_passwords;
+        let mut wb = Self {
+            config,
+            bridge: None,
+            pending: HashMap::new(),
+            nodes: Vec::new(),
+            expanded: BTreeSet::new(),
+            connected: HashSet::new(),
+            conn_quote: HashMap::new(),
+            conn_product: HashMap::new(),
+            selected_node: None,
+            tree_search: String::new(),
+            tabs: vec![Tab::new(0, "SQL 编辑器", TabKind::SqlEditor(SqlTab::default()))],
+            active_tab: 0,
+            next_tab_id: 1,
+            sidebar_width: 260.0,
+            status: "正在启动 Java JDBC 桥接…".into(),
+            info: BridgeInfo::default(),
+            drivers: Vec::new(),
+            connection_dialog: None,
+            connection_is_new: true,
+            connection_form: ConnectionForm::default(),
+            group_dialog: None,
+            confirm_sql: None,
+            delete_connection_id: None,
+            delete_group_path: None,
+            create_table_dialog: None,
+            delete_table: None,
+            settings_java_edit,
+            settings_driver_type,
+            settings_driver_path_edit,
+            settings_driver_bindings,
+            settings_appearance_edit,
+            settings_page_size_edit,
+            settings_timeout_edit,
+            settings_confirm_production_edit,
+            settings_save_passwords_edit,
+            toast: None,
+            pending_sql_open: false,
+            pending_sql_save: false,
+            restart_bridge: false,
+        };
+        wb.rebuild_tree();
+        if migrated {
+            wb.persist();
+        }
+        wb
+    }
+
+    pub fn persist(&self) {
+        let _ = config::save_config(&self.config);
+    }
+
+    pub fn send(&mut self, cmd: &str, params: Value, action: PendingAction) {
+        let Some(bridge) = self.bridge.as_ref() else {
+            self.status = "Java JDBC 桥接未启动".into();
+            return;
+        };
+        match bridge.send(cmd, params) {
+            Ok(id) => {
+                self.pending.insert(id, action);
+            }
+            Err(e) => {
+                self.status = e.clone();
+                self.toast = Some((e, true));
+            }
+        }
+    }
+
+    fn start_bridge(&mut self, waker: cpui::Waker) {
+        let client = BridgeClient::new(waker);
+        match client.restart(&self.config.settings) {
+            Ok((configure_id, info_id)) => {
+                self.pending.insert(configure_id, PendingAction::Configure);
+                self.pending.insert(info_id, PendingAction::BridgeInfo);
+                self.status = "Java JDBC 桥接已启动，正在扫描驱动…".into();
+            }
+            Err(e) => {
+                self.status = e.clone();
+                self.toast = Some((e, true));
+            }
+        }
+        self.bridge = Some(client);
+    }
+
+    fn restart_bridge(&mut self) {
+        self.connected.clear();
+        self.conn_quote.clear();
+        self.conn_product.clear();
+        for root in &mut self.nodes {
+            reset_loaded_children(root);
+        }
+        fn reset_loaded_children(node: &mut DbNode) {
+            if node.kind == NodeKind::Connection {
+                node.children_loaded = false;
+                node.children.clear();
+            }
+            for child in &mut node.children {
+                reset_loaded_children(child);
+            }
+        }
+        self.sync_settings_drafts();
+        self.pending.clear();
+        if let Some(bridge) = self.bridge.as_ref() {
+            match bridge.restart(&self.config.settings) {
+                Ok((configure_id, info_id)) => {
+                    self.pending.insert(configure_id, PendingAction::Configure);
+                    self.pending.insert(info_id, PendingAction::BridgeInfo);
+                    self.status = "已重启 Java JDBC 桥接".into();
+                }
+                Err(e) => {
+                    self.status = e.clone();
+                    self.toast = Some((e, true));
+                }
+            }
+        }
+    }
+
+    fn drain_responses(&mut self) {
+        let Some(responses) = self.bridge.as_ref().map(|b| b.drain()) else {
+            return;
+        };
+        for resp in responses {
+            let action = self.pending.remove(&resp.id);
+            if let Some(action) = action {
+                self.handle_response(resp, action);
+            }
+        }
+    }
+
+    fn handle_response(&mut self, resp: crate::bridge::protocol::Response, action: PendingAction) {
+        if !resp.ok {
+            let msg = resp.error.unwrap_or_else(|| "未知错误".into());
+            let full = match (&resp.sql_state, resp.vendor_code) {
+                (Some(state), Some(code)) => format!("[{state}/{code}] {msg}"),
+                (Some(state), None) => format!("[{state}] {msg}"),
+                (None, Some(code)) => format!("[{code}] {msg}"),
+                _ => msg,
+            };
+            self.status = full.clone();
+            self.toast = Some((full, true));
+            if let Some(tab_id) = match action {
+                PendingAction::OpenTable(id)
+                | PendingAction::Query(id)
+                | PendingAction::Execute(id)
+                | PendingAction::Explain(id) => Some(id),
+                PendingAction::SchemaMutation(ctx) => ctx.structure_tab_id,
+                _ => None,
+            } {
+                self.set_tab_status(tab_id, "执行失败");
+            }
+            return;
+        }
+
+        match action {
+            PendingAction::Configure => {
+                self.drivers = parse_list(&resp.data.get("drivers").unwrap_or(&Value::Null));
+                self.status = format!("已加载 {} 个 JDBC 驱动", self.drivers.len());
+            }
+            PendingAction::BridgeInfo => {
+                self.info = serde_json::from_value(resp.data).unwrap_or_default();
+                self.status = format!(
+                    "Java {} · {} 个 JDBC 驱动就绪",
+                    self.info.java_version,
+                    self.drivers.len()
+                );
+            }
+            PendingAction::Connect(conn_id) => {
+                let info: ConnectInfo = serde_json::from_value(resp.data).unwrap_or_default();
+                self.connected.insert(conn_id.clone());
+                self.conn_quote.insert(
+                    conn_id.clone(),
+                    info.identifier_quote.unwrap_or_else(|| "\"".into()),
+                );
+                self.conn_product.insert(conn_id.clone(), info.db_product.clone());
+                self.expanded.insert(format!("conn:{conn_id}"));
+                self.status = format!(
+                    "已连接 {} ({})",
+                    info.db_product, info.db_version
+                );
+                self.toast = Some((format!("已连接 {}", info.db_product), false));
+                let node_id = format!("conn:{conn_id}");
+                if let Some(node) = self.find_node_mut(&node_id) {
+                    // `catalogs` is already in flight; avoid a duplicate request from the tree loop.
+                    node.children_loaded = true;
+                    node.children.clear();
+                }
+                self.send("catalogs", json!({ "session": conn_id }), PendingAction::Catalogs(conn_id));
+            }
+            PendingAction::TestConnect => {
+                let info: ConnectInfo = serde_json::from_value(resp.data).unwrap_or_default();
+                self.toast = Some((format!("连接测试成功: {} {}", info.db_product, info.db_version), false));
+                self.send("disconnect", json!({ "session": "__test__" }), PendingAction::Disconnect("__test__".into()));
+            }
+            PendingAction::Disconnect(conn_id) => {
+                self.connected.remove(&conn_id);
+                self.conn_quote.remove(&conn_id);
+                self.conn_product.remove(&conn_id);
+                self.expanded.remove(&format!("conn:{conn_id}"));
+                if let Some(node) = self.find_node_mut(&format!("conn:{conn_id}")) {
+                    node.children_loaded = false;
+                    node.children.clear();
+                }
+                self.status = "已断开连接".into();
+            }
+            PendingAction::Catalogs(conn_id) => {
+                let catalogs = parse_list::<String>(&resp.data);
+                let parent = format!("conn:{conn_id}");
+                let loading = self.loading_node(&parent, None, None, conn_id.clone());
+                if let Some(node) = self.find_node_mut(&parent) {
+                    node.children.clear();
+                    if catalogs.is_empty() {
+                        node.children_loaded = true;
+                        node.children.push(loading);
+                    } else {
+                        for cat in &catalogs {
+                            let id = format!("{parent}/cat:{cat}");
+                            node.children.push(DbNode {
+                                id,
+                                label: cat.clone(),
+                                kind: NodeKind::Catalog,
+                                conn_id: conn_id.clone(),
+                                catalog: Some(cat.clone()),
+                                schema: None,
+                                name: cat.clone(),
+                                object_type: String::new(),
+                                children_loaded: false,
+                                children: Vec::new(),
+                            });
+                        }
+                    }
+                }
+                if catalogs.is_empty() {
+                    self.send(
+                        "objects",
+                        json!({ "session": conn_id, "types": OBJECT_TYPES }),
+                        PendingAction::Objects(conn_id, parent, String::new()),
+                    );
+                }
+            }
+            PendingAction::Schemas(conn_id, catalog) => {
+                let schemas = parse_list::<String>(&resp.data);
+                let parent = match self.find_node_by_catalog(&conn_id, &catalog) {
+                    Some(id) => id,
+                    None => return,
+                };
+                let loading = self.loading_node(&parent, Some(catalog.clone()), None, conn_id.clone());
+                if let Some(node) = self.find_node_mut(&parent) {
+                    node.children.clear();
+                    if !schemas.is_empty() {
+                        for s in &schemas {
+                            let id = format!("{parent}/sch:{s}");
+                            node.children.push(DbNode {
+                                id,
+                                label: s.clone(),
+                                kind: NodeKind::Schema,
+                                conn_id: conn_id.clone(),
+                                catalog: Some(catalog.clone()),
+                                schema: Some(s.clone()),
+                                name: s.clone(),
+                                object_type: String::new(),
+                                children_loaded: false,
+                                children: Vec::new(),
+                            });
+                        }
+                    } else {
+                        node.children.push(loading);
+                        self.send(
+                            "objects",
+                            json!({ "session": conn_id, "catalog": catalog, "schema": null,
+                                    "types": OBJECT_TYPES }),
+                            PendingAction::Objects(conn_id, parent, String::new()),
+                        );
+                    }
+                }
+            }
+            PendingAction::Objects(conn_id, parent, _schema) => {
+                let objects = parse_list::<crate::bridge::protocol::DbObject>(&resp.data);
+                let Some(node) = self.find_node_mut(&parent) else { return };
+                node.children.retain(|c| matches!(c.kind, NodeKind::Catalog | NodeKind::Schema));
+                node.children_loaded = true;
+                if objects.is_empty() {
+                    node.children.push(DbNode {
+                        id: format!("{parent}/empty"),
+                        label: "（无对象）".into(),
+                        kind: NodeKind::Placeholder,
+                        conn_id: conn_id.clone(),
+                        catalog: node.catalog.clone(),
+                        schema: node.schema.clone(),
+                        name: String::new(),
+                        object_type: String::new(),
+                        children_loaded: true,
+                        children: Vec::new(),
+                    });
+                }
+                for obj in objects {
+                    let kind = match obj.object_type.as_str() {
+                        "VIEW" | "SYSTEM VIEW" => NodeKind::View,
+                        "PROCEDURE" | "FUNCTION" => NodeKind::Routine,
+                        _ => NodeKind::Table,
+                    };
+                    let id = format!("{parent}/obj:{}:{}", obj.object_type, obj.name);
+                    let label = if obj.remark.is_empty() {
+                        obj.name.clone()
+                    } else {
+                        format!("{}  · {}", obj.name, obj.remark)
+                    };
+                    node.children.push(DbNode {
+                        id,
+                        label,
+                        kind,
+                        conn_id: conn_id.clone(),
+                        catalog: obj.catalog.or_else(|| node.catalog.clone()),
+                        schema: obj.schema.or_else(|| node.schema.clone()),
+                        name: obj.name,
+                        object_type: obj.object_type,
+                        children_loaded: false,
+                        children: Vec::new(),
+                    });
+                }
+            }
+            PendingAction::TreeColumns(conn_id, parent) => {
+                let cols = parse_list::<ColumnInfo>(&resp.data);
+                let Some(node) = self.find_node_mut(&parent) else { return };
+                node.children.clear();
+                node.children_loaded = true;
+                for c in cols {
+                    let id = format!("{parent}/col:{}", c.name);
+                    let label = format!("{}  {}  {}", c.name, c.type_name, if c.primary_key { "PK" } else { "" });
+                    let child = DbNode {
+                        id,
+                        label,
+                        kind: NodeKind::Column,
+                        conn_id: conn_id.clone(),
+                        catalog: node.catalog.clone(),
+                        schema: node.schema.clone(),
+                        name: c.name,
+                        object_type: String::new(),
+                        children_loaded: true,
+                        children: Vec::new(),
+                    };
+                    node.children.push(child);
+                }
+                for (suffix, label, kind) in [
+                    ("idx", "索引", NodeKind::Indexes),
+                    ("fk", "外键", NodeKind::ForeignKeys),
+                    ("trg", "触发器", NodeKind::Triggers),
+                ] {
+                    node.children.push(DbNode {
+                        id: format!("{parent}/{suffix}"),
+                        label: label.into(),
+                        kind,
+                        conn_id: conn_id.clone(),
+                        catalog: node.catalog.clone(),
+                        schema: node.schema.clone(),
+                        name: node.name.clone(),
+                        object_type: node.object_type.clone(),
+                        children_loaded: false,
+                        children: Vec::new(),
+                    });
+                }
+            }
+            PendingAction::TreeIndexes(parent) => {
+                let items = parse_list::<crate::bridge::protocol::IndexInfo>(&resp.data);
+                let Some(node) = self.find_node_mut(&parent) else { return };
+                node.children.clear();
+                node.children_loaded = true;
+                if items.is_empty() {
+                    node.children.push(empty_child(&parent, "（无索引）"));
+                }
+                for idx in items {
+                    let label = format!(
+                        "{} · {}{}",
+                        idx.name,
+                        idx.column,
+                        if idx.unique { " (唯一)" } else { "" }
+                    );
+                    node.children.push(meta_child(&parent, label));
+                }
+            }
+            PendingAction::TreeForeignKeys(parent) => {
+                let items = parse_list::<crate::bridge::protocol::ForeignKeyInfo>(&resp.data);
+                let Some(node) = self.find_node_mut(&parent) else { return };
+                node.children.clear();
+                node.children_loaded = true;
+                if items.is_empty() {
+                    node.children.push(empty_child(&parent, "（无外键）"));
+                }
+                for fk in items {
+                    let target = match (&fk.pk_catalog, &fk.pk_schema) {
+                        (Some(c), Some(s)) if !c.is_empty() && !s.is_empty() => format!("{c}.{s}.{}", fk.pk_table),
+                        (Some(c), None) if !c.is_empty() => format!("{c}.{}", fk.pk_table),
+                        (None, Some(s)) if !s.is_empty() => format!("{s}.{}", fk.pk_table),
+                        _ => fk.pk_table.clone(),
+                    };
+                    let label = format!("{} → {}.{}", fk.name, target, fk.pk_column);
+                    node.children.push(meta_child(&parent, label));
+                }
+            }
+            PendingAction::TreeTriggers(parent) => {
+                let items = parse_list::<Value>(&resp.data);
+                let Some(node) = self.find_node_mut(&parent) else { return };
+                node.children.clear();
+                node.children_loaded = true;
+                if items.is_empty() {
+                    node.children.push(empty_child(&parent, "（无触发器）"));
+                }
+                for item in items {
+                    let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+                    let remark = item.get("remark").and_then(Value::as_str).unwrap_or("");
+                    let label = if remark.is_empty() {
+                        name.to_string()
+                    } else {
+                        format!("{name}  · {remark}")
+                    };
+                    if !label.is_empty() {
+                        node.children.push(meta_child(&parent, label));
+                    }
+                }
+            }
+            PendingAction::OpenTable(tab_id) => {
+                let result = parse_query(&resp.data);
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if let TabKind::DataGrid(ref mut grid) = tab.kind {
+                        grid.result = Some(result);
+                        grid.status = format!("已加载 {} 行", grid.result.as_ref().map(|r| r.first_grid().map(|b| b.rows.len()).unwrap_or(0)).unwrap_or(0));
+                    }
+                }
+            }
+            PendingAction::DataColumns(tab_id) => {
+                let cols = parse_list::<ColumnInfo>(&resp.data);
+                let pks: Vec<String> = cols.iter().filter(|c| c.primary_key).map(|c| c.name.clone()).collect();
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if let TabKind::DataGrid(ref mut grid) = tab.kind {
+                        grid.pk_columns = pks;
+                    }
+                }
+            }
+            PendingAction::Query(tab_id) | PendingAction::Execute(tab_id) | PendingAction::Explain(tab_id) => {
+                let result = parse_query(&resp.data);
+                let secs = result.elapsed_ms as f64 / 1000.0;
+                let status = format!(
+                    "{} 条语句 · {} ms · 影响 {} 行{}",
+                    result.statements.len(),
+                    result.elapsed_ms,
+                    result.update_count,
+                    if result.truncated { "（结果已截断）" } else { "" }
+                );
+                let sql = if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if let TabKind::SqlEditor(ref mut editor) = tab.kind {
+                        editor.result = Some(result);
+                        editor.status = status.clone();
+                        Some(editor.last_sql.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(sql) = sql {
+                    if !sql.trim().is_empty() {
+                        self.config.query_history.insert(0, sql);
+                        self.config.query_history.truncate(200);
+                        self.persist();
+                    }
+                }
+                self.status = format!("SQL 执行完成（{secs:.2}s）");
+            }
+            PendingAction::StructureColumns(tab_id) => {
+                let cols = parse_list::<ColumnInfo>(&resp.data);
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if let TabKind::Structure(ref mut s) = tab.kind {
+                        s.columns = cols;
+                        s.status = format!("{} 个字段", s.columns.len());
+                    }
+                }
+            }
+            PendingAction::StructureIndexes(tab_id) => {
+                let idx = parse_list::<IndexInfo>(&resp.data);
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if let TabKind::Structure(ref mut s) = tab.kind {
+                        s.indexes = idx;
+                    }
+                }
+            }
+            PendingAction::StructureFks(tab_id) => {
+                let fks = parse_list::<ForeignKeyInfo>(&resp.data);
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if let TabKind::Structure(ref mut s) = tab.kind {
+                        s.foreign_keys = fks;
+                    }
+                }
+            }
+            PendingAction::StructureDdl(tab_id) => {
+                let ddl = resp.data.get("sql").and_then(Value::as_str).unwrap_or("").to_string();
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if let TabKind::Structure(ref mut s) = tab.kind {
+                        s.ddl = ddl;
+                    }
+                }
+            }
+            PendingAction::Ping(conn_id) => {
+                self.status = format!("连接 {conn_id} 健康检查完成");
+            }
+            PendingAction::SchemaMutation(ctx) => {
+                self.status = ctx.success_message.clone();
+                self.toast = Some((ctx.success_message.clone(), false));
+                self.refresh_tree_objects(&ctx.parent_id);
+                if let Some(tab_id) = ctx.structure_tab_id {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if let TabKind::Structure(s) = &mut tab.kind {
+                            s.design_mode = false;
+                            s.design_columns.clear();
+                            s.design_original.clear();
+                            s.status = "结构已更新".into();
+                        }
+                    }
+                    self.send_structure_requests(tab_id);
+                }
+                if let Some(data_tab) = ctx.data_tab_id {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == data_tab) {
+                        if let TabKind::DataGrid(g) = &mut tab.kind {
+                            g.drafts.clear();
+                            g.edit_cell = None;
+                            g.status = "保存成功".into();
+                        }
+                    }
+                    self.refresh_data_tab(data_tab);
+                }
+                if let Some(removed) = ctx.close_table.as_deref() {
+                    let conn_id = ctx.conn_id.clone();
+                    let catalog = ctx.catalog.clone();
+                    let schema = ctx.schema.clone();
+                    self.tabs.retain(|t| match &t.kind {
+                        TabKind::DataGrid(g) => !(g.conn_id == conn_id
+                            && g.catalog == catalog && g.schema == schema && g.table == removed),
+                        TabKind::Structure(s) => !(s.conn_id == conn_id
+                            && s.catalog == catalog && s.schema == schema && s.table == removed),
+                        _ => true,
+                    });
+                    if self.tabs.is_empty() {
+                        self.tabs.push(Tab::new(self.next_tab_id, "SQL 编辑器", TabKind::SqlEditor(SqlTab::default())));
+                        self.next_tab_id += 1;
+                        self.active_tab = 0;
+                    } else {
+                        self.active_tab = self.active_tab.min(self.tabs.len() - 1);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn parent_node_id(&self, child_id: &str) -> Option<String> {
+        fn walk(nodes: &[DbNode], child: &str) -> Option<String> {
+            for n in nodes {
+                if n.children.iter().any(|c| c.id == child) {
+                    return Some(n.id.clone());
+                }
+                if let Some(found) = walk(&n.children, child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        walk(&self.nodes, child_id)
+    }
+
+    /// Forces the tree node to reload its children from JDBC metadata.
+    pub fn refresh_tree_objects(&mut self, parent_id: &str) {
+        if let Some(node) = self.find_node_mut(parent_id) {
+            node.children_loaded = false;
+            node.children.clear();
+        }
+        self.ensure_node_loaded(parent_id);
+    }
+
+    pub fn is_mysql_like(&self, conn_id: &str) -> bool {
+        self.conn_product
+            .get(conn_id)
+            .is_some_and(|p| p.to_ascii_lowercase().contains("mysql") || p.to_ascii_lowercase().contains("mariadb"))
+    }
+
+    /// Requests a schema-changing statement with a confirmation dialog.
+    pub fn request_mutation(
+        &mut self,
+        tab_id: usize,
+        conn_id: String,
+        sql: String,
+        mutation: MutationContext,
+    ) {
+        if sql.trim().is_empty() {
+            self.toast = Some(("请填写要执行的 SQL".into(), true));
+            return;
+        }
+        if let Some(profile) = self.config.connections.iter().find(|c| c.id == conn_id) {
+            if profile.read_only {
+                self.toast = Some(("只读连接禁止修改表结构".into(), true));
+                return;
+            }
+        }
+        if !self.connected.contains(&conn_id) {
+            self.toast = Some(("当前连接尚未建立，请先连接".into(), true));
+            return;
+        }
+        self.confirm_sql = Some(PendingSql {
+            tab_id,
+            conn_id,
+            sql,
+            explain: false,
+            mutation: Some(mutation),
+        });
+    }
+
+    pub fn begin_create_table(&mut self, parent: &DbNode) {
+        let quote = self.conn_quote.get(&parent.conn_id).cloned().unwrap_or_else(|| "\"".into());
+        let mysql = self.is_mysql_like(&parent.conn_id);
+        let columns = vec![ColumnEditor {
+            mode: crate::model::ColumnEditMode::Add,
+            name: "id".into(),
+            type_name: "BIGINT".into(),
+            type_idx: 0,
+            nullable: false,
+            primary_key: true,
+            default_value: String::new(),
+            remark: String::new(),
+        }];
+        let sql = util::create_table_sql(&parent.catalog, &parent.schema, "new_table", &quote, mysql, &columns);
+        self.create_table_dialog = Some(CreateTableForm {
+            conn_id: parent.conn_id.clone(),
+            catalog: parent.catalog.clone(),
+            schema: parent.schema.clone(),
+            parent_id: parent.id.clone(),
+            name: "new_table".into(),
+            columns,
+            sql,
+            sql_edited: false,
+        });
+    }
+
+    pub fn regenerate_create_sql(form: &mut CreateTableForm, quote: &str, mysql: bool) {
+        form.sql = util::create_table_sql(
+            &form.catalog, &form.schema, form.name.trim(), quote, mysql, &form.columns,
+        );
+        form.sql_edited = false;
+    }
+
+    pub fn request_create_table(&mut self, tab_id: usize, form: &CreateTableForm) {
+        if form.name.trim().is_empty() {
+            self.toast = Some(("请填写表名".into(), true));
+            return;
+        }
+        let quote = self.conn_quote.get(&form.conn_id).cloned().unwrap_or_else(|| "\"".into());
+        let sql = if form.sql_edited {
+            form.sql.clone()
+        } else {
+            util::create_table_sql(
+                &form.catalog, &form.schema, form.name.trim(), &quote,
+                self.is_mysql_like(&form.conn_id), &form.columns,
+            )
+        };
+        let mutation = MutationContext {
+            conn_id: form.conn_id.clone(),
+            catalog: form.catalog.clone(),
+            schema: form.schema.clone(),
+            parent_id: form.parent_id.clone(),
+            structure_tab_id: None,
+            data_tab_id: None,
+            close_table: None,
+            success_message: format!("表 {} 已创建", form.name.trim()),
+        };
+        self.request_mutation(tab_id, form.conn_id.clone(), sql, mutation);
+    }
+
+    pub fn request_delete_table(&mut self, node: &DbNode) {
+        let Some(parent_id) = self.parent_node_id(&node.id) else { return };
+        let quote = self.conn_quote.get(&node.conn_id).cloned().unwrap_or_else(|| "\"".into());
+        let is_view = node.kind == NodeKind::View
+            || node.object_type.eq_ignore_ascii_case("VIEW")
+            || node.object_type.eq_ignore_ascii_case("SYSTEM VIEW");
+        let verb = if is_view { "DROP VIEW" } else { "DROP TABLE" };
+        let sql = format!(
+            "{verb} {};",
+            util::qualified_ident(&node.catalog, &node.schema, &node.name, &quote)
+        );
+        let mutation = MutationContext {
+            conn_id: node.conn_id.clone(),
+            catalog: node.catalog.clone(),
+            schema: node.schema.clone(),
+            parent_id,
+            structure_tab_id: None,
+            data_tab_id: None,
+            close_table: Some(node.name.clone()),
+            success_message: format!("已删除 {} {}", if is_view { "视图" } else { "表" }, node.name),
+        };
+        let tab_id = self.active_tab;
+        self.request_mutation(tab_id, node.conn_id.clone(), sql, mutation);
+    }
+
+    /// Executes a confirmed schema-changing statement as a single `execute` command.
+    pub fn dispatch_mutation(&mut self, tab_id: usize, conn_id: String, sql: String, mutation: MutationContext) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            if let TabKind::Structure(s) = &mut tab.kind {
+                s.status = "执行结构变更…".into();
+            }
+        }
+        self.send(
+            "execute",
+            json!({ "session": conn_id, "sql": sql, "timeout": self.config.settings.query_timeout }),
+            PendingAction::SchemaMutation(mutation),
+        );
+    }
+
+    fn loading_node(&self, parent: &str, catalog: Option<String>, schema: Option<String>, conn_id: String) -> DbNode {
+        DbNode {
+            id: format!("{parent}/loading"),
+            label: "加载对象…".into(),
+            kind: NodeKind::Placeholder,
+            conn_id,
+            catalog,
+            schema,
+            name: String::new(),
+            object_type: String::new(),
+            children_loaded: true,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn find_node_for_table(
+        &self,
+        conn_id: &str,
+        catalog: &Option<String>,
+        schema: &Option<String>,
+        table: &str,
+    ) -> Option<DbNode> {
+        fn walk(nodes: &[DbNode], pred: &dyn Fn(&DbNode) -> bool) -> Option<DbNode> {
+            for n in nodes {
+                if pred(n) {
+                    return Some(n.clone());
+                }
+                if let Some(found) = walk(&n.children, pred) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        walk(&self.nodes, &|n| {
+            n.conn_id == conn_id
+                && n.name == table
+                && n.catalog == *catalog
+                && n.schema == *schema
+                && matches!(n.kind, NodeKind::Table | NodeKind::View)
+        })
+    }
+
+    fn find_node_mut(&mut self, id: &str) -> Option<&mut DbNode> {
+        for n in &mut self.nodes {
+            if let Some(found) = n.find_mut(id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn find_node_by_catalog(&self, conn_id: &str, catalog: &str) -> Option<String> {
+        fn walk(node: &DbNode, conn_id: &str, catalog: &str) -> Option<String> {
+            if node.conn_id == conn_id && node.catalog.as_deref() == Some(catalog) {
+                if node.kind == NodeKind::Catalog {
+                    return Some(node.id.clone());
+                }
+            }
+            for c in &node.children {
+                if let Some(found) = walk(c, conn_id, catalog) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        self.nodes.iter().find_map(|n| walk(n, conn_id, catalog))
+    }
+
+    fn set_tab_status(&mut self, tab_id: usize, status: &str) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            match &mut tab.kind {
+                TabKind::SqlEditor(e) => e.status = status.into(),
+                TabKind::DataGrid(g) => g.status = status.into(),
+                TabKind::Structure(s) => s.status = status.into(),
+                _ => {}
+            }
+        }
+    }
+
+    pub fn open_or_focus_tab(&mut self, predicate: impl Fn(&TabKind) -> bool, create: impl FnOnce(usize) -> Tab) {
+        if let Some(pos) = self.tabs.iter().position(|t| predicate(&t.kind)) {
+            self.active_tab = pos;
+        } else {
+            let id = self.next_tab_id;
+            self.next_tab_id += 1;
+            self.tabs.push(create(id));
+            self.active_tab = self.tabs.len() - 1;
+        }
+    }
+
+    pub fn sync_settings_drafts(&mut self) {
+        self.settings_java_edit = self.config.settings.java_path.clone();
+        self.settings_driver_bindings = self.config.settings.driver_bindings.clone();
+        self.settings_driver_path_edit.clear();
+        if !self.settings_driver_type.is_empty()
+            && crate::ui::connections::preset_by_label(&self.settings_driver_type).is_none()
+            && !self.settings_driver_bindings.contains_key(&self.settings_driver_type)
+            && self.settings_driver_type != config::LEGACY_DRIVER_GROUP
+        {
+            self.settings_driver_type = crate::ui::connections::PRESETS[0].0.to_string();
+        }
+        self.settings_appearance_edit = self.config.settings.appearance.clone();
+        self.settings_page_size_edit = self.config.settings.page_size.to_string();
+        self.settings_timeout_edit = self.config.settings.query_timeout.to_string();
+        self.settings_confirm_production_edit = self.config.settings.confirm_production;
+        self.settings_save_passwords_edit = self.config.settings.save_passwords;
+    }
+
+    /// JAR/directory paths associated with a database type in the persisted config.
+    pub fn driver_binding_paths(&self, db_type: &str) -> &[String] {
+        self.config
+            .settings
+            .driver_bindings
+            .get(db_type)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Whether the loaded drivers for `db_type` can supply its expected driver class.
+    pub fn driver_status(&self, db_type: &str) -> DriverStatus {
+        let paths = self.driver_binding_paths(db_type);
+        let expected = crate::ui::connections::preset_by_label(db_type)
+            .map(|(_, class, _)| class)
+            .unwrap_or("");
+        let has = |group: &str| {
+            self.drivers.iter().any(|d| {
+                d.group == group && (expected.is_empty() || d.class_name == expected)
+            })
+        };
+        if paths.iter().all(|p| p.trim().is_empty()) {
+            // Old global driver paths are kept in `__legacy__` as a compatibility fallback.
+            return if has(config::LEGACY_DRIVER_GROUP) {
+                DriverStatus::Ready
+            } else {
+                DriverStatus::MissingJar
+            };
+        }
+        if has(db_type) {
+            DriverStatus::Ready
+        } else {
+            DriverStatus::MissingClass
+        }
+    }
+
+    /// Add a jar/directory path to the draft bindings of `db_type`.
+    pub fn add_driver_binding(&mut self, db_type: &str, path: String) {
+        let path = path.trim().to_string();
+        if path.is_empty() || db_type.trim().is_empty() {
+            return;
+        }
+        let entry = self.settings_driver_bindings.entry(db_type.to_string()).or_default();
+        if !entry.contains(&path) {
+            entry.push(path);
+        }
+    }
+
+    pub fn open_settings_tab(&mut self) {
+        self.sync_settings_drafts();
+        self.open_or_focus_tab(
+            |k| matches!(k, TabKind::Settings),
+            |id| Tab::new(id, "设置", TabKind::Settings),
+        );
+    }
+
+    pub fn open_connections_tab(&mut self) {
+        self.open_or_focus_tab(
+            |k| matches!(k, TabKind::Connections),
+            |id| Tab::new(id, "连接管理", TabKind::Connections),
+        );
+    }
+
+    pub fn open_sql_tab(&mut self, conn_id: Option<String>, sql: String) {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let conn_name = conn_id.as_deref().and_then(|cid| {
+            self.config.connections.iter().find(|c| c.id == cid).map(|c| c.name.as_str())
+        });
+        let title = match conn_name {
+            Some(name) => format!("查询 · {name}"),
+            None => format!("SQL 编辑器 {}", id),
+        };
+        self.tabs.push(Tab::new(
+            id,
+            title,
+            TabKind::SqlEditor(SqlTab {
+                conn_id,
+                sql,
+                ..SqlTab::default()
+            }),
+        ));
+        self.active_tab = self.tabs.len() - 1;
+    }
+
+    pub fn open_data_tab(&mut self, node: &DbNode) {
+        let title = format!("数据 · {}", node.name);
+        let grid = DataTab {
+            conn_id: node.conn_id.clone(),
+            catalog: node.catalog.clone(),
+            schema: node.schema.clone(),
+            table: node.name.clone(),
+            limit: self.config.settings.page_size.to_string(),
+            ..DataTab::default()
+        };
+        self.open_or_focus_tab(
+            |k| matches!(k, TabKind::DataGrid(g) if g.conn_id == node.conn_id
+                && g.catalog == node.catalog && g.schema == node.schema && g.table == node.name),
+            |id| Tab::new(id, title, TabKind::DataGrid(grid)),
+        );
+        let tab_id = self.tabs[self.active_tab].id;
+        self.send_open_table(tab_id);
+    }
+
+    pub fn open_structure_tab(&mut self, node: &DbNode) {
+        let title = format!("结构 · {}", node.name);
+        let structure = StructureTab {
+            conn_id: node.conn_id.clone(),
+            catalog: node.catalog.clone(),
+            schema: node.schema.clone(),
+            table: node.name.clone(),
+            ..StructureTab::default()
+        };
+        self.open_or_focus_tab(
+            |k| matches!(k, TabKind::Structure(s) if s.conn_id == node.conn_id
+                && s.catalog == node.catalog && s.schema == node.schema && s.table == node.name),
+            |id| Tab::new(id, title, TabKind::Structure(structure)),
+        );
+        let tab_id = self.tabs[self.active_tab].id;
+        self.send_structure_requests(tab_id);
+    }
+
+    fn send_open_table(&mut self, tab_id: usize) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else { return };
+        let TabKind::DataGrid(g) = &tab.kind else { return };
+        let (conn_id, catalog, schema, table) = (g.conn_id.clone(), g.catalog.clone(), g.schema.clone(), g.table.clone());
+        let params = json!({
+            "session": conn_id,
+            "catalog": catalog,
+            "schema": schema,
+            "table": table,
+            "where": if g.where_clause.trim().is_empty() { Value::Null } else { Value::String(g.where_clause.clone()) },
+            "orderBy": if g.order_by.trim().is_empty() { Value::Null } else { Value::String(g.order_by.clone()) },
+            "limit": g.limit.parse::<i64>().unwrap_or(self.config.settings.page_size as i64).max(1),
+            "offset": g.offset,
+            "maxRows": self.config.settings.page_size,
+            "timeout": self.config.settings.query_timeout,
+        });
+        self.send("open_table", params, PendingAction::OpenTable(tab_id));
+        self.send(
+            "columns",
+            json!({ "session": conn_id, "catalog": catalog, "schema": schema, "table": table }),
+            PendingAction::DataColumns(tab_id),
+        );
+    }
+
+    pub fn refresh_data_tab(&mut self, tab_id: usize) {
+        self.send_open_table(tab_id);
+    }
+
+    pub fn send_structure_requests(&mut self, tab_id: usize) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else { return };
+        let TabKind::Structure(s) = &tab.kind else { return };
+        let base = json!({
+            "session": s.conn_id, "catalog": s.catalog, "schema": s.schema, "table": s.table
+        });
+        let mut p = base.clone();
+        p["name"] = json!(s.table);
+        p["type"] = json!("TABLE");
+        self.send("columns", base.clone(), PendingAction::StructureColumns(tab_id));
+        self.send("indexes", base.clone(), PendingAction::StructureIndexes(tab_id));
+        self.send("foreignKeys", base.clone(), PendingAction::StructureFks(tab_id));
+        self.send("ddl", p, PendingAction::StructureDdl(tab_id));
+    }
+
+    pub fn connect_profile(&mut self, profile: &ConnectionProfile) {
+        let mut props = serde_json::Map::new();
+        for (k, v) in &profile.properties {
+            if !k.trim().is_empty() {
+                props.insert(k.clone(), Value::String(v.clone()));
+            }
+        }
+        let db_type = if profile.db_type.trim().is_empty() {
+            config::LEGACY_DRIVER_GROUP.to_string()
+        } else {
+            profile.db_type.clone()
+        };
+        let params = json!({
+            "session": profile.id,
+            "dbType": db_type,
+            "url": profile.url,
+            "driver": profile.driver,
+            "user": profile.user,
+            "password": profile.password,
+            "properties": Value::Object(props),
+            "readOnly": profile.read_only,
+            "loginTimeout": self.config.settings.query_timeout,
+            "timeout": self.config.settings.query_timeout,
+        });
+        self.send("connect", params, PendingAction::Connect(profile.id.clone()));
+    }
+
+    pub fn disconnect_profile(&mut self, conn_id: &str) {
+        self.send("disconnect", json!({ "session": conn_id }), PendingAction::Disconnect(conn_id.to_string()));
+    }
+
+    /// Expand a tree node, lazily loading its children from JDBC metadata.
+    pub fn ensure_node_loaded(&mut self, node_id: &str) {
+        let Some(node) = self.find_node_mut(node_id) else { return };
+        if node.children_loaded {
+            return;
+        }
+        let id = node.id.clone();
+        let conn_id = node.conn_id.clone();
+        let catalog = node.catalog.clone();
+        let schema = node.schema.clone();
+        let kind = node.kind;
+        let loading = self.loading_node(&id, catalog.clone(), schema.clone(), conn_id.clone());
+        match kind {
+            NodeKind::Connection => {
+                self.send("catalogs", json!({ "session": conn_id }), PendingAction::Catalogs(conn_id));
+            }
+            NodeKind::Catalog => {
+                if let Some(cat) = catalog.clone() {
+                    self.send("schemas", json!({ "session": conn_id.clone(), "catalog": cat.clone() }),
+                        PendingAction::Schemas(conn_id, cat));
+                }
+            }
+            NodeKind::Schema | NodeKind::Table | NodeKind::View | NodeKind::Routine => {
+                self.send(
+                    "objects",
+                    json!({ "session": conn_id, "catalog": catalog, "schema": schema,
+                            "types": OBJECT_TYPES }),
+                    PendingAction::Objects(conn_id, id.clone(), String::new()),
+                );
+            }
+            _ => {}
+        }
+        if let Some(n) = self.find_node_mut(&id) {
+            n.children_loaded = true;
+            if n.children.is_empty() {
+                n.children.push(loading);
+            }
+        }
+    }
+
+    pub fn expand_table_columns(&mut self, table_node_id: &str) {
+        let Some(node) = self.find_node_mut(table_node_id) else { return };
+        if node.children_loaded {
+            return;
+        }
+        let (conn_id, catalog, schema, name, id) = (
+            node.conn_id.clone(),
+            node.catalog.clone(),
+            node.schema.clone(),
+            node.name.clone(),
+            node.id.clone(),
+        );
+        node.children_loaded = true;
+        node.children.clear();
+        self.send(
+            "columns",
+            json!({ "session": conn_id, "catalog": catalog, "schema": schema, "table": name }),
+            PendingAction::TreeColumns(conn_id, id),
+        );
+    }
+
+    /// Lazily loads the index / foreign-key / trigger child list under a table node.
+    pub fn expand_subnodes(&mut self, node_id: &str) {
+        let Some(node) = self.find_node_mut(node_id) else { return };
+        let (conn_id, catalog, schema, table, kind, id) = (
+            node.conn_id.clone(),
+            node.catalog.clone(),
+            node.schema.clone(),
+            node.name.clone(),
+            node.kind,
+            node.id.clone(),
+        );
+        node.children_loaded = true;
+        node.children.clear();
+        let base = json!({
+            "session": conn_id, "catalog": catalog, "schema": schema, "table": table
+        });
+        match kind {
+            NodeKind::Indexes => {
+                self.send("indexes", base, PendingAction::TreeIndexes(id));
+            }
+            NodeKind::ForeignKeys => {
+                self.send("foreignKeys", base, PendingAction::TreeForeignKeys(id));
+            }
+            NodeKind::Triggers => {
+                self.send("triggers", base, PendingAction::TreeTriggers(id));
+            }
+            _ => {}
+        }
+    }
+
+    pub fn send_sql(&mut self, tab_id: usize, sql: String, allow_write: bool, explain: bool) -> bool {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else { return false };
+        let TabKind::SqlEditor(editor) = &tab.kind else { return false };
+        let Some(conn_id) = editor.conn_id.clone() else {
+            self.toast = Some(("请先选择一个连接（工具栏下拉框）".into(), true));
+            return false;
+        };
+        if !self.connected.contains(&conn_id) {
+            self.toast = Some(("当前连接尚未建立，请先在左侧连接".into(), true));
+            return false;
+        }
+        let profile = self.config.connections.iter().find(|c| c.id == conn_id);
+        let profile_readonly = profile.map(|c| c.read_only).unwrap_or(false);
+        let profile_production = profile.map(|c| c.production).unwrap_or(false);
+
+        if profile_readonly && !explain && !util::sql_is_readonly(&sql) {
+            self.toast = Some(("只读连接禁止执行写入语句".into(), true));
+            return false;
+        }
+        if !allow_write && !explain && !util::sql_is_readonly(&sql) {
+            self.confirm_sql = Some(PendingSql { tab_id, conn_id, sql, explain, mutation: None });
+            return false;
+        }
+        if self.config.settings.confirm_production
+            && profile_production
+            && !explain
+            && util::sql_is_dangerous(&sql)
+            && !allow_write
+        {
+            self.confirm_sql = Some(PendingSql { tab_id, conn_id, sql, explain, mutation: None });
+            return false;
+        }
+        self.dispatch_sql(tab_id, conn_id, sql, explain);
+        true
+    }
+
+    pub fn dispatch_sql(&mut self, tab_id: usize, conn_id: String, sql: String, explain: bool) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            if let TabKind::SqlEditor(editor) = &mut tab.kind {
+                editor.last_sql = sql.clone();
+                editor.status = "执行中…".into();
+            }
+        }
+        let timeout = self.config.settings.query_timeout;
+        let max_rows = self.config.settings.page_size as i64;
+        if explain {
+            self.send("explain", json!({ "session": conn_id, "sql": sql, "timeout": timeout }),
+                PendingAction::Explain(tab_id));
+        } else if util::sql_is_readonly(&sql) {
+            self.send("query", json!({ "session": conn_id, "sql": sql, "maxRows": max_rows,
+                "timeout": timeout, "fetchSize": 200 }), PendingAction::Query(tab_id));
+        } else {
+            self.send("execute", json!({ "session": conn_id, "sql": sql, "maxRows": max_rows,
+                "timeout": timeout }), PendingAction::Execute(tab_id));
+        }
+    }
+
+    pub fn active_conn_id(&self) -> Option<String> {
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            if let TabKind::SqlEditor(e) = &tab.kind {
+                return e.conn_id.clone();
+            }
+        }
+        self.config.connections.first().map(|c| c.id.clone())
+    }
+
+    pub fn save_connection(&mut self, mut profile: ConnectionProfile) {
+        profile.group = crate::config::split_group_path(&profile.group.join("/"));
+        if !self.config.settings.save_passwords {
+            profile.password.clear();
+        }
+        if let Some(existing) = self.config.connections.iter_mut().find(|c| c.id == profile.id) {
+            *existing = profile;
+        } else {
+            self.config.connections.push(profile);
+        }
+        self.rebuild_tree();
+        self.persist();
+    }
+
+    pub fn delete_connection(&mut self, id: &str) {
+        self.disconnect_profile(id);
+        self.config.connections.retain(|c| c.id != id);
+        self.expanded.remove(&format!("conn:{id}"));
+        self.rebuild_tree();
+        self.persist();
+        self.status = "已删除连接".into();
+    }
+
+    pub fn new_connection_profile(&self, group: Vec<String>) -> ConnectionProfile {
+        ConnectionProfile {
+            id: format!("conn-{}", crate::ui::chrono_stamp()),
+            name: String::new(),
+            group,
+            db_type: String::new(),
+            driver: String::new(),
+            url: String::new(),
+            user: String::new(),
+            password: String::new(),
+            read_only: false,
+            production: false,
+            properties: Vec::new(),
+        }
+    }
+
+    pub fn begin_new_connection(&mut self, group: Vec<String>) {
+        let profile = self.new_connection_profile(group);
+        self.begin_connection_dialog(profile, true);
+    }
+
+    pub fn begin_connection_dialog(&mut self, mut profile: ConnectionProfile, is_new: bool) {
+        let mut preset_idx = crate::ui::connections::PRESETS
+            .iter()
+            .position(|(_, driver, _)| !driver.is_empty() && *driver == profile.driver)
+            .unwrap_or(crate::ui::connections::PRESETS.len() - 1);
+        let (host, port, database): (String, String, String);
+        if is_new && profile.driver.is_empty() && profile.url.is_empty() {
+            // Mainstream default: start with MySQL 8+ and host/port fields ready to fill.
+            preset_idx = 0;
+            let (label, driver, template) = crate::ui::connections::PRESETS[preset_idx];
+            profile.db_type = label.to_string();
+            profile.driver = driver.to_string();
+            host = "127.0.0.1".into();
+            port = crate::ui::connections::default_port(preset_idx).into();
+            database = String::new();
+            profile.url = template
+                .replace("{host}", &host)
+                .replace("{port}", &port)
+                .replace("{database}", "");
+        } else {
+            let template = crate::ui::connections::PRESETS[preset_idx].2;
+            (host, port, database) = crate::ui::connections::parse_url_fields(template, &profile.url);
+        }
+        self.connection_form = ConnectionForm {
+            preset_idx,
+            tab: 0,
+            host,
+            port,
+            database,
+            group_text: crate::config::join_group_path(&profile.group),
+            props_text: profile
+                .properties
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
+        if profile.db_type.trim().is_empty() {
+            profile.db_type = crate::ui::connections::preset_label_for_driver(&profile.driver)
+                .unwrap_or("")
+                .to_string();
+        }
+        self.connection_dialog = Some(profile);
+        self.connection_is_new = is_new;
+    }
+
+    /// Rebuild the group/connection skeleton of the sidebar tree while keeping
+    /// already-loaded database objects (catalogs, schemas, tables) intact.
+    pub fn rebuild_tree(&mut self) {
+        fn collect_connections(node: DbNode, map: &mut HashMap<String, DbNode>) {
+            if node.kind == NodeKind::Connection {
+                map.insert(node.conn_id.clone(), node);
+            } else {
+                for child in node.children {
+                    collect_connections(child, map);
+                }
+            }
+        }
+        fn ensure_group(children: &mut Vec<DbNode>, path: &[String], prefix: &str) {
+            if path.is_empty() {
+                return;
+            }
+            let label = &path[0];
+            let id = if prefix.is_empty() {
+                format!("group:{}", label)
+            } else {
+                format!("{prefix}/{label}")
+            };
+            let pos = match children
+                .iter()
+                .position(|c| c.kind == NodeKind::Group && c.label == *label)
+            {
+                Some(pos) => pos,
+                None => {
+                    children.push(DbNode::group(&id, label));
+                    children.len() - 1
+                }
+            };
+            ensure_group(&mut children[pos].children, &path[1..], &id);
+        }
+        fn insert(
+            children: &mut Vec<DbNode>,
+            path: &[String],
+            node: DbNode,
+            prefix: &str,
+        ) {
+            if path.is_empty() {
+                children.push(node);
+                return;
+            }
+            ensure_group(children, path, prefix);
+            let label = &path[0];
+            let id = if prefix.is_empty() {
+                format!("group:{}", label)
+            } else {
+                format!("{prefix}/{label}")
+            };
+            let pos = children
+                .iter()
+                .position(|c| c.kind == NodeKind::Group && c.label == *label)
+                .unwrap();
+            insert(&mut children[pos].children, &path[1..], node, &id);
+        }
+
+        let mut existing = HashMap::new();
+        for node in self.nodes.drain(..) {
+            collect_connections(node, &mut existing);
+        }
+        let mut roots: Vec<DbNode> = Vec::new();
+        for path in &self.config.groups {
+            ensure_group(&mut roots, path, "");
+        }
+        for conn in &self.config.connections {
+            let node = existing
+                .remove(&conn.id)
+                .unwrap_or_else(|| DbNode::connection(&conn.id, &conn.name));
+            insert(&mut roots, &conn.group, node, "");
+        }
+        self.nodes = roots;
+    }
+
+    /// All known group paths (explicitly created groups plus connection groups).
+    pub fn group_options(&self) -> Vec<(Vec<String>, String)> {
+        let mut paths: Vec<Vec<String>> = self.config.groups.clone();
+        for conn in &self.config.connections {
+            if !conn.group.is_empty() && !paths.contains(&conn.group) {
+                paths.push(conn.group.clone());
+            }
+        }
+        paths.sort();
+        paths
+            .into_iter()
+            .map(|p| {
+                let label = crate::config::join_group_path(&p);
+                (p, label)
+            })
+            .collect()
+    }
+
+    pub fn create_group(&mut self, path: Vec<String>) {
+        if path.is_empty() {
+            return;
+        }
+        if !self.config.groups.contains(&path) {
+            self.config.groups.push(path);
+            self.rebuild_tree();
+            self.persist();
+        }
+    }
+
+    pub fn rename_group(&mut self, from: Vec<String>, to: Vec<String>) {
+        if from.is_empty() || from == to {
+            return;
+        }
+        for group in &mut self.config.groups {
+            if group.starts_with(&from) {
+                let mut rest: Vec<String> = group[from.len()..].to_vec();
+                rest.splice(0..0, to.iter().cloned());
+                *group = rest;
+            }
+        }
+        self.config.groups.sort();
+        self.config.groups.dedup();
+        for conn in &mut self.config.connections {
+            if conn.group.starts_with(&from) {
+                let mut rest: Vec<String> = conn.group[from.len()..].to_vec();
+                rest.splice(0..0, to.iter().cloned());
+                conn.group = rest;
+            }
+        }
+        self.rebuild_tree();
+        self.persist();
+    }
+
+    /// Delete a group and its subgroups, moving their connections up to the parent group.
+    pub fn delete_group(&mut self, path: Vec<String>) {
+        if path.is_empty() {
+            return;
+        }
+        self.config.groups.retain(|g| !g.starts_with(&path));
+        for conn in &mut self.config.connections {
+            if conn.group.starts_with(&path) {
+                conn.group = conn.group[path.len()..].to_vec();
+            }
+        }
+        self.rebuild_tree();
+        self.persist();
+        self.status = "已删除分组（连接已移至上级）".into();
+    }
+}
+
+fn empty_child(parent: &str, label: &str) -> DbNode {
+    DbNode {
+        id: format!("{parent}/empty"),
+        label: label.into(),
+        kind: NodeKind::Placeholder,
+        conn_id: String::new(),
+        catalog: None,
+        schema: None,
+        name: String::new(),
+        object_type: String::new(),
+        children_loaded: true,
+        children: Vec::new(),
+    }
+}
+
+fn meta_child(parent: &str, label: String) -> DbNode {
+    DbNode {
+        id: format!("{parent}/item:{}", label),
+        label,
+        kind: NodeKind::Column,
+        conn_id: String::new(),
+        catalog: None,
+        schema: None,
+        name: String::new(),
+        object_type: String::new(),
+        children_loaded: true,
+        children: Vec::new(),
+    }
+}
+
+impl App for Workbench {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.drain_responses();
+
+        let appearance = match self.config.settings.appearance.as_str() {
+            "light" => Appearance::Light,
+            "dark" => Appearance::Dark,
+            _ => Appearance::System,
+        };
+        ui.set_appearance(appearance);
+
+        if let Some((text, danger)) = self.toast.take() {
+            let toast = ui.toast(text);
+            if danger { drop(toast.danger()); } else { drop(toast.success()); }
+        }
+
+        let mut sidebar_width = self.sidebar_width;
+        ui.column().fill().children(|ui| {
+            ui::title_bar(self, ui);
+            ui::toolbar(self, ui);
+
+            ui.resizable(&mut sidebar_width)
+                .min(180.0)
+                .max(520.0)
+                .first(|ui| ui::sidebar::render(self, ui))
+                .second(|ui| ui::main_area(self, ui));
+
+            ui::status_bar(self, ui);
+        });
+        self.sidebar_width = sidebar_width;
+
+        ui::dialogs(self, ui);
+    }
+
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        if self.restart_bridge {
+            self.restart_bridge = false;
+            self.restart_bridge();
+            if self.bridge.is_none() {
+                self.start_bridge(app.waker());
+            }
+        } else if self.bridge.is_none() {
+            self.start_bridge(app.waker());
+        } else {
+            self.drain_responses();
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) struct IsolatedConfig(pub(crate) std::path::PathBuf);
+    impl IsolatedConfig {
+        pub(crate) fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("rustdb-wb-test-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            #[cfg(unix)]
+            unsafe { std::env::set_var("XDG_CONFIG_HOME", &dir); }
+            #[cfg(windows)]
+            unsafe { std::env::set_var("APPDATA", &dir); }
+            Self(dir)
+        }
+    }
+    impl Drop for IsolatedConfig {
+        fn drop(&mut self) {
+            #[cfg(unix)]
+            unsafe { std::env::remove_var("XDG_CONFIG_HOME"); }
+            #[cfg(windows)]
+            unsafe { std::env::remove_var("APPDATA"); }
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn nested_groups_and_rename_preserve_connection_children() {
+        let _isolated = IsolatedConfig::new();
+        let mut wb = Workbench::new();
+        wb.config.groups = vec![
+            vec!["生产".into(), "华东".into()],
+            vec!["测试".into()],
+        ];
+        wb.config.connections = vec![ConnectionProfile {
+            id: "a".into(),
+            name: "订单库".into(),
+            group: vec!["生产".into(), "华东".into()],
+            ..Default::default()
+        }];
+        wb.rebuild_tree();
+        assert_eq!(wb.nodes.len(), 2);
+        assert_eq!(wb.nodes[0].label, "生产");
+        assert_eq!(wb.nodes[0].children[0].label, "华东");
+        assert_eq!(wb.nodes[0].children[0].children[0].id, "conn:a");
+        assert_eq!(wb.nodes[1].label, "测试");
+
+        wb.find_node_mut("conn:a").unwrap().children.push(DbNode::group("child-x", "X"));
+        wb.rename_group(vec!["生产".into()], vec!["线上".into()]);
+        let online = wb.nodes.iter().find(|n| n.label == "线上").unwrap();
+        assert_eq!(online.children[0].label, "华东");
+        assert_eq!(wb.config.connections[0].group, vec!["线上", "华东"]);
+        assert_eq!(wb.find_node_mut("conn:a").unwrap().children.len(), 1);
+
+        wb.delete_group(vec!["线上".into()]);
+        assert_eq!(wb.config.connections[0].group, vec!["华东"]);
+        assert!(wb.nodes.iter().any(|n| n.label == "华东"));
+    }
+
+    #[test]
+    fn migrates_legacy_driver_paths_and_infers_db_type() {
+        let _isolated = IsolatedConfig::new();
+        let mut cfg: config::AppConfig = serde_json::from_str(r#"{
+            "settings": { "driver_paths": ["/opt/jdbc/opengauss-jdbc.jar"] },
+            "connections": [
+                {"id":"g","name":"高斯","driver":"org.opengauss.Driver","url":"jdbc:opengauss://127.0.0.1:5432/db"}
+            ]
+        }"#).unwrap();
+        migrate_legacy_drivers(&mut cfg);
+        assert_eq!(cfg.connections[0].db_type, "openGauss");
+        assert!(cfg.settings.driver_paths.is_empty());
+        assert_eq!(
+            cfg.settings.driver_bindings["openGauss"],
+            vec!["/opt/jdbc/opengauss-jdbc.jar"]
+        );
+    }
+}

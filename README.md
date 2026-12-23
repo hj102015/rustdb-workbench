@@ -1,0 +1,113 @@
+# RustDB Workbench（Rust 数据库工作台）
+
+RustDB Workbench 是基于 **Rust + CPUI + Java JDBC** 的轻量级跨平台数据库工作台，界面与功能对标 [DBX](https://dbxio.com/)：连接管理、对象树、SQL 编辑器、数据网格、表结构与 DDL、查询历史、导入导出与写入保护。
+
+## 架构与平台适配
+
+| 层 | 实现 | 说明 |
+| --- | --- | --- |
+| UI | Rust + [CPUI 0.4.3](https://cpui.io/zh-cn) | 纯 CPU 软件渲染，无需 GPU / WebView / 浏览器内核；Windows 10+、Linux glibc 2.28+ |
+| 数据库访问 | 独立 Java 进程（JDBC） | 通过 stdin/stdout 换行 JSON（NDJSON）与 Rust 通信，进程内用 `URLClassLoader` 动态加载用户配置的 JDBC 驱动 |
+| 打包 | `rustdb-workbench(.exe)` + `jdbc-bridge.jar` | 不嵌入 JVM，不链接 `libjvm.so`，避免 JNI 与 glibc 版本冲突 |
+
+该设计可同时覆盖：
+
+- Windows 10/11 x64（release 不弹控制台）
+- Linux x86_64（glibc 2.31 及以上）
+- 信创电脑：银河麒麟 V10 SP1 ARM64（glibc 2.31）、统信 UOS 等
+- 任意提供 Java 8+ 运行时与对应 JDBC 驱动的数据库（MySQL、PostgreSQL、Oracle、SQL Server、达梦、人大金仓、openGauss、神通、GBase、ClickHouse、OceanBase、H2、SQLite 等）
+
+## 功能
+
+- **连接管理**：内置常见数据库与信创数据库 JDBC URL 模板；支持无限层级分组（新建/重命名/删除子分组）、只读连接、生产环境标记、连接测试与保存密码开关。
+- **对象浏览器**：连接 → Catalog/Database → Schema → 表/视图/存储过程/函数 → 字段/索引/外键/触发器，按需懒加载，支持关键字搜索与右键菜单。
+- **SQL 编辑器**：多连接切换、执行全部 / 运行选中语句、执行计划、SQL 关键字格式化、多结果集标签、结果排序与 CSV 导出、查询历史。
+- **数据网格**：WHERE / ORDER BY / LIMIT 过滤、分页、排序、行选中、导出 CSV（带 UTF-8 BOM）；单元格修改生成可审查的 `UPDATE` SQL，不直接写库。
+- **表结构**：字段、索引、外键、DDL 视图与复制。
+- **安全**：只读连接拦截写入；生产连接的写入/危险 SQL 二次确认；本地配置仅做简单混淆（非强加密，敏感环境请关闭“记住密码”）。
+
+## 设置（Java 路径与 JDBC 驱动管理）
+
+点击工具栏「设置」或菜单「工具 → 设置 / JDBC 驱动」：
+
+1. **Java 路径**：填写 `java` 可执行文件完整路径（如 `C:\Program Files\Java\jdk-8\bin\java.exe` 或 `/usr/lib/jvm/java-11-openjdk-aarch64/bin/java`），也可填写 JDK 主目录；留空则按 `JAVA_HOME` → `PATH` → 常见安装目录自动检测。点击「测试」可立即验证。
+2. **JDBC 驱动管理**：先选择「数据库类型」（如 `openGauss`、`MySQL 8+`、`达梦 Dameng`），再为该类型添加对应的 `.jar` 文件或目录（可添加多个；目录会递归扫描，并读取 `META-INF/services/java.sql.Driver` 及内置驱动类清单识别驱动类）。每种数据库类型使用独立的类加载器，避免不同版本驱动冲突。
+3. 点击「保存并重启 JDBC 桥接」生效，页面会列出每个类型下已加载的驱动类、JDBC 版本与来源 JAR。
+4. 新建连接时选择数据库类型，会自动使用对应类型关联的 JAR；若该类型未配置 JAR，连接对话框会提示，测试连接会被拦截并引导前往驱动管理。
+
+配置保存在：
+
+- Windows：`%APPDATA%\RustDBWorkbench\config.json`
+- Linux / 银河麒麟：`~/.config/RustDBWorkbench/config.json`
+
+首次启动会自动迁移旧版 `JdbcWorkbench\config.json`，已保存的连接与密码不会丢失。
+
+## 构建
+
+需要 Rust 1.89+（edition 2024）与 JDK 8+（用于编译 `jdbc-bridge.jar`）。
+
+### 调试运行（不执行 release 构建与打包）
+
+直接启动界面，跳过 `jdbc-bridge.jar` 编译与 `dist/` 打包（Java 桥接在无 jar 时自动使用源码模式，需 Java 11+）：
+
+```bash
+./scripts/dev.sh          # 已有最新 debug 二进制时直接启动；源码变更则仅做增量 debug 编译
+./scripts/dev.sh --build  # 强制增量编译后启动
+./scripts/dev.sh --no-build # 只启动已有二进制，不编译
+```
+
+默认设置 `RUSTDBWORKBENCH_DEBUG=1`，将 Java 桥接 stderr 输出到终端；加 `--quiet` 可关闭（旧变量 `JDBCWORKBENCH_DEBUG` 仍兼容）。
+Windows 对应脚本为 `scripts\dev.bat`（支持 `--build`、`--quiet`）。
+
+### Windows x64
+
+```bat
+scripts\build.bat
+```
+
+产物：`dist\RustDBWorkbench-windows-x64\`（`rustdb-workbench.exe`、`jdbc-bridge.jar`、`README.md`）。
+
+### Linux x86_64 / ARM64 原生构建
+
+```bash
+chmod +x scripts/*.sh
+./scripts/build.sh
+```
+
+在目标机器（如银河麒麟 V10 SP1 ARM）上原生构建即可获得兼容 glibc 2.31 的二进制。
+
+> 注意：在 glibc 较新（如 Ubuntu 22.04/24.04，glibc 2.35/2.39）的宿主机上直接 `cargo build --release` 得到的二进制会依赖高版本 glibc 符号，无法在银河麒麟 V10 SP1（glibc 2.31）上运行。面向信创分发必须使用下面的 `package-cross.sh` 或直接在麒麟机上构建。
+
+### 从 x86_64 交叉构建 glibc 2.31 的 x86_64 + ARM64 包
+
+```bash
+cargo install cargo-zigbuild
+rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+./scripts/package-cross.sh
+```
+
+产物：
+
+- `dist/RustDBWorkbench-linux-x86_64-glibc2.31/`
+- `dist/RustDBWorkbench-linux-arm64-glibc2.31/`（适用于银河麒麟 V10 SP1 ARM，glibc 2.31）
+
+若机器只有 JRE 没有 JDK，`jdbc-bridge.jar` 未生成时程序会回退到 Java 11+ 单文件源码启动模式（`java JdbcBridge.java`），运行时无需 `javac`。
+
+## 测试
+
+```bash
+# 单元测试
+cargo test
+
+# 含真实 JDBC 驱动的 Rust ↔ Java ↔ JDBC 端到端测试
+# 将 h2-*.jar 放入 resources/test-drivers/ 或设置环境变量：
+RUSTDBWORKBENCH_TEST_DRIVER=/path/to/driver-dir cargo test
+```
+
+Java 桥接渲染异常时，可设置 `RUSTDBWORKBENCH_DEBUG=1` 将 Java stderr 输出到终端。
+
+## 已知边界
+
+- 多语句拆分按引号与注释处理，不解析存储过程 `BEGIN ... END` 等完整 SQL 语法；此类脚本请单条执行。
+- `DDL` 优先尝试 `SHOW CREATE TABLE`，不支持时依据 JDBC 元数据生成简易 `CREATE TABLE`。
+- 结果集受「每页行数」限制，超大表请使用 WHERE 条件分批查询。

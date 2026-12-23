@@ -1,0 +1,20 @@
+@echo off
+setlocal
+set ROOT=%~dp0..
+cd /d "%ROOT%"
+
+call "%~dp0build-java.bat"
+if errorlevel 1 exit /b 1
+
+cargo build --release
+if errorlevel 1 exit /b 1
+
+set DIST=%ROOT%\dist\RustDBWorkbench-windows-x64
+if exist "%DIST%" rmdir /s /q "%DIST%"
+mkdir "%DIST%"
+copy /y "%ROOT%\target\release\rustdb-workbench.exe" "%DIST%\" >nul
+if exist "%ROOT%\resources\jdbc-bridge.jar" copy /y "%ROOT%\resources\jdbc-bridge.jar" "%DIST%\" >nul
+copy /y "%ROOT%\java\src\main\java\dev\jdbcworkbench\bridge\JdbcBridge.java" "%DIST%\JdbcBridge.java" >nul
+copy /y "%ROOT%\README.md" "%DIST%\" >nul
+echo Packaged: %DIST%
+endlocal

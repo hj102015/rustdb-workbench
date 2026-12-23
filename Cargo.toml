@@ -1,0 +1,23 @@
+[package]
+name = "rustdb-workbench"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Lightweight cross-platform JDBC database workbench built with Rust + CPUI + Java JDBC"
+license = "Apache-2.0"
+
+[dependencies]
+cpui = "0.4.3"
+dirs = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,6 @@
+/target/
+/resources/jdbc-bridge.jar
+/java/build/
+/dist/
+.config.json
+*.log

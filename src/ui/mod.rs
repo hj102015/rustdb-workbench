@@ -1,0 +1,714 @@
+pub mod connections;
+pub mod data_grid;
+pub mod settings;
+pub mod sidebar;
+pub mod sql_editor;
+pub mod structure;
+
+use cpui::{FileDialog, IconName, Ui};
+
+use crate::app::Workbench;
+use crate::model::{Tab, TabKind};
+
+/// Standard row height for database tables and metadata grids.
+pub const GRID_ROW_HEIGHT: f32 = 28.0;
+
+/// Declares a table cell with grid borders (vertical column divider and horizontal row divider).
+/// CPUI's `Table` draws an outer frame and a header separator, but not cell grid lines.
+pub fn grid_cell<R>(
+    row: &mut cpui::TableRow<'_, '_>,
+    last: bool,
+    content: impl FnOnce(&mut Ui<'_>) -> R,
+) -> R {
+    row.cell(|ui| {
+        ui.row().w_fill().h(GRID_ROW_HEIGHT).children(|ui| {
+            let result = ui.column().w_fill().h_fill().children(|ui| {
+                let result = ui.row().w_fill().h_fill().items_center().px(6).children(content);
+                ui.separator();
+                result
+            });
+            if !last {
+                ui.vertical_separator();
+            }
+            result
+        })
+    })
+}
+
+/// Single-layer window bar: menus on the left, window controls on the right,
+/// and empty space drags (double-click toggles maximize) the frameless window.
+pub fn title_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    let bg = ui.theme().background;
+    ui.row().w_fill().drag_window().bg(bg).px(4).py(2).children(|ui| {
+        ui.row().children(|ui| menu_bar(wb, ui));
+        ui.spacer();
+        ui.text("RustDB Workbench").text_sm().muted();
+        ui.spacer();
+        ui.row().gap(0).children(|ui| {
+            if ui.button("").icon(IconName::Minus).icon_only().ghost()
+                .w(36).tab_stop(false).tooltip("最小化").clicked()
+            {
+                ui.minimize_window();
+            }
+            let maximized = ui.window_maximized();
+            if ui.button("")
+                .icon(if maximized { IconName::WindowRestore } else { IconName::WindowMaximize })
+                .icon_only().ghost().w(36).tab_stop(false).maximize_button()
+                .tooltip(if maximized { "还原" } else { "最大化" }).clicked()
+            {
+                ui.set_window_maximized(!maximized);
+            }
+            if ui.button("").icon(IconName::Close).icon_only().ghost()
+                .w(36).tab_stop(false).tooltip("关闭").clicked()
+            {
+                ui.request_close();
+            }
+        });
+    });
+}
+
+fn is_active_sql_tab(wb: &Workbench) -> bool {
+    wb.tabs
+        .get(wb.active_tab)
+        .is_some_and(|t| matches!(t.kind, TabKind::SqlEditor(_)))
+}
+
+pub fn menu_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    let sql_tab = is_active_sql_tab(wb);
+    ui.menu_bar().children(|ui| {
+        ui.menu("文件").children(|ui| {
+            if ui.menu_item("新建连接…").icon(IconName::Plus).clicked() {
+                wb.begin_new_connection(Vec::new());
+                ui.open_dialog("connection");
+            }
+            if ui.menu_item("新建分组…").icon(IconName::FolderPlus).clicked() {
+                wb.group_dialog = Some(crate::app::GroupDialog {
+                    mode: crate::app::GroupDialogMode::Create,
+                    path: String::new(),
+                    original: Vec::new(),
+                });
+                ui.open_dialog("group");
+            }
+            if ui.menu_item("新建 SQL 查询").icon(IconName::FileCode).clicked() {
+                wb.open_sql_tab(wb.active_conn_id(), String::new());
+            }
+            ui.menu_separator();
+            if ui.menu_item("打开 SQL 文件…").icon(IconName::FileOpen).clicked() {
+                wb.pending_sql_open = true;
+            }
+            if ui.menu_item("保存当前 SQL 为…").icon(IconName::Save).disabled(!sql_tab).clicked() {
+                wb.pending_sql_save = true;
+            }
+            ui.menu_separator();
+            if ui.menu_item("退出").clicked() {
+                ui.quit();
+            }
+        });
+        ui.menu("编辑").children(|ui| {
+            if ui.menu_item("格式化 SQL").icon(IconName::Wrench).disabled(!sql_tab).clicked() {
+                if let Some(tab) = wb.tabs.get_mut(wb.active_tab) {
+                    if let TabKind::SqlEditor(editor) = &mut tab.kind {
+                        editor.sql = crate::util::format_sql(&editor.sql);
+                    }
+                }
+            }
+            if ui.menu_item("清空结果").disabled(!sql_tab).clicked() {
+                if let Some(tab) = wb.tabs.get_mut(wb.active_tab) {
+                    if let TabKind::SqlEditor(editor) = &mut tab.kind {
+                        editor.result = None;
+                        editor.status = "就绪".into();
+                    }
+                }
+            }
+        });
+        ui.menu("视图").children(|ui| {
+            for (key, label) in [("system", "跟随系统"), ("light", "浅色主题"), ("dark", "深色主题")] {
+                if ui.menu_item(label).clicked() {
+                    wb.config.settings.appearance = key.into();
+                    wb.settings_appearance_edit = key.into();
+                    wb.persist();
+                }
+            }
+            ui.menu_separator();
+            if ui.menu_item("刷新对象树").icon(IconName::Refresh).clicked() {
+                let connected: Vec<crate::config::ConnectionProfile> = wb
+                    .config
+                    .connections
+                    .iter()
+                    .filter(|c| wb.connected.contains(&c.id))
+                    .cloned()
+                    .collect();
+                for conn in connected {
+                    wb.disconnect_profile(&conn.id);
+                    wb.connect_profile(&conn);
+                }
+            }
+        });
+        ui.menu("工具").children(|ui| {
+            if ui.menu_item("连接管理").icon(IconName::Plug).clicked() {
+                wb.open_connections_tab();
+            }
+            if ui.menu_item("查询历史").icon(IconName::History).clicked() {
+                wb.open_or_focus_tab(
+                    |k| matches!(k, TabKind::History),
+                    |id| crate::model::Tab::new(id, "查询历史", TabKind::History),
+                );
+            }
+            if ui.menu_item("设置 / JDBC 驱动").icon(IconName::Settings).clicked() {
+                wb.open_settings_tab();
+            }
+            ui.menu_separator();
+            if ui.menu_item("重启 Java JDBC 桥接").icon(IconName::Refresh).clicked() {
+                wb.restart_bridge = true;
+            }
+        });
+        ui.menu("帮助").children(|ui| {
+            if ui.menu_item("关于 RustDB Workbench").icon(IconName::Info).clicked() {
+                wb.open_or_focus_tab(
+                    |k| matches!(k, TabKind::About),
+                    |id| crate::model::Tab::new(id, "关于", TabKind::About),
+                );
+            }
+        });
+    });
+}
+
+pub fn chrono_stamp() -> String {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs().to_string())
+        .unwrap_or_else(|_| "1".into())
+}
+
+pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    if wb.pending_sql_open {
+        wb.pending_sql_open = false;
+        ui.show_file_dialog("open_sql", FileDialog::open_file().filter("SQL 脚本", &["sql"]));
+    }
+    if wb.pending_sql_save {
+        wb.pending_sql_save = false;
+        ui.show_file_dialog("save_sql", FileDialog::save_file().file_name("query.sql"));
+    }
+    if let Some(paths) = ui.file_dialog_result("open_sql") {
+        if let Some(path) = paths.first() {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                wb.open_sql_tab(wb.active_conn_id(), text);
+                wb.status = format!("已打开 {}", path.display());
+            }
+        }
+    }
+    if let Some(paths) = ui.file_dialog_result("save_sql") {
+        if let Some(path) = paths.first() {
+            let sql = wb.tabs.get(wb.active_tab).and_then(|t| match &t.kind {
+                TabKind::SqlEditor(e) => Some(e.sql.clone()),
+                _ => None,
+            });
+            if let Some(sql) = sql {
+                if let Err(e) = std::fs::write(path, sql) {
+                    wb.toast = Some((format!("保存失败: {e}"), true));
+                } else {
+                    wb.status = format!("已保存 {}", path.display());
+                }
+            }
+        }
+    }
+
+    ui.row().w_fill().gap(8).px(10).py(6).children(|ui| {
+        if ui.button("新建连接").icon(IconName::Plus).clicked() {
+            wb.begin_new_connection(Vec::new());
+            ui.open_dialog("connection");
+        }
+
+        let connections: Vec<(String, String)> = wb
+            .config
+            .connections
+            .iter()
+            .map(|c| {
+                let label = if c.group.is_empty() {
+                    c.name.clone()
+                } else {
+                    format!("{} / {}", crate::config::join_group_path(&c.group), c.name)
+                };
+                (c.id.clone(), label)
+            })
+            .collect();
+        let mut conn_choice = wb.active_conn_id().unwrap_or_default();
+        if !connections.is_empty() {
+            ui.select(&mut conn_choice, &connections).w(190);
+            if conn_choice != wb.active_conn_id().unwrap_or_default() {
+                if let Some(tab) = wb.tabs.get_mut(wb.active_tab) {
+                    if let TabKind::SqlEditor(editor) = &mut tab.kind {
+                        editor.conn_id = Some(conn_choice);
+                    }
+                }
+            }
+        } else {
+            ui.text("尚未配置连接").muted();
+        }
+
+        if ui.button("新建查询").icon(IconName::FileCode).clicked() {
+            wb.open_sql_tab(wb.active_conn_id(), String::new());
+        }
+        if ui.button("执行").icon(IconName::Play).primary()
+            .disabled(!is_active_sql_tab(wb)).clicked()
+        {
+            run_active_sql(wb);
+        }
+        if ui.button("连接管理").icon(IconName::Plug).clicked() {
+            wb.open_connections_tab();
+        }
+        ui.spacer();
+        if ui.button("设置").icon(IconName::Settings).clicked() {
+            wb.open_settings_tab();
+        }
+    });
+}
+
+pub fn run_active_sql(wb: &mut Workbench) {
+    let tab_id = wb.tabs.get(wb.active_tab).map(|t| t.id);
+    let Some(tab_id) = tab_id else { return };
+    let sql = match wb.tabs.get(tab_id) {
+        Some(t) => match &t.kind {
+            TabKind::SqlEditor(e) => e.sql.clone(),
+            _ => return,
+        },
+        None => return,
+    };
+    let statements = crate::util::split_statements(&sql);
+    let chosen = if statements.len() > 1 {
+        statements.join(";\n")
+    } else {
+        sql
+    };
+    wb.send_sql(tab_id, chosen, false, false);
+}
+
+/// CPUI's `tabs` selects by tab id, while `wb.active_tab` is an index into `wb.tabs`.
+/// Map the selected (or closed) id back to a valid index after updating `tabs`.
+fn resolve_active_index(tabs: &[Tab], previous: usize, selected_id: usize) -> usize {
+    tabs.iter()
+        .position(|t| t.id == selected_id)
+        .unwrap_or_else(|| previous.min(tabs.len().saturating_sub(1)))
+}
+
+pub fn main_area(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    let tab_list: Vec<(usize, String)> = wb.tabs.iter().map(|t| (t.id, t.title.clone())).collect();
+    let mut selected_id = wb.tabs.get(wb.active_tab).map(|t| t.id).unwrap_or(0);
+    let mut closed = None;
+    ui.tabs(&mut selected_id, &tab_list).closable(&mut closed);
+    if let Some(closed_id) = closed {
+        if let Some(pos) = wb.tabs.iter().position(|t| t.id == closed_id) {
+            wb.tabs.remove(pos);
+        }
+    }
+    wb.active_tab = resolve_active_index(&wb.tabs, wb.active_tab, selected_id);
+
+    let active_id = wb.tabs.get(wb.active_tab).map(|t| t.id);
+    if let Some(active_id) = active_id {
+        match &wb.tabs[wb.active_tab].kind {
+            TabKind::SqlEditor(_) => sql_editor::render(wb, active_id, ui),
+            TabKind::DataGrid(_) => data_grid::render(wb, active_id, ui),
+            TabKind::Structure(_) => structure::render(wb, active_id, ui),
+            TabKind::Settings => settings::render(wb, ui),
+            TabKind::Connections => connections::render(wb, ui),
+            TabKind::History => history(wb, ui),
+            TabKind::About => about(wb, ui),
+        }
+    }
+}
+
+fn history(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    let items = wb.config.query_history.clone();
+    ui.column().w_fill().h_fill().gap(8).p(12).children(|ui| {
+        ui.row().w_fill().gap(8).children(|ui| {
+            ui.heading("查询历史");
+            ui.spacer();
+            if ui.button("清空历史").small().clicked() {
+                wb.config.query_history.clear();
+                wb.persist();
+            }
+        });
+        if items.is_empty() {
+            ui.empty("暂无查询记录").description("执行过的 SQL 会显示在这里");
+        } else {
+            ui.scroll().w_fill().h_fill().children(|ui| {
+                for (i, sql) in items.iter().enumerate() {
+                    ui.key(i, |ui| {
+                        ui.card().w_fill().children(|ui| {
+                            ui.column().w_fill().gap(6).p(10).children(|ui| {
+                                ui.text(format!("#{}", i + 1)).text_sm().muted();
+                                ui.text(sql).mono().selectable();
+                                ui.row().gap(8).children(|ui| {
+                                    if ui.button("复制到编辑器").small().clicked() {
+                                        wb.open_sql_tab(wb.active_conn_id(), sql.clone());
+                                    }
+                                    if ui.button("复制 SQL").small().clicked() {
+                                        ui.copy_text(sql);
+                                    }
+                                });
+                            });
+                        });
+                    });
+                }
+            });
+        }
+    });
+}
+
+fn about(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    ui.column().w_fill().gap(10).p(20).children(|ui| {
+        ui.heading("RustDB Workbench");
+        ui.text("RustDB Workbench 是基于 Rust + CPUI + Java JDBC 的轻量级跨平台数据库工作台。")
+            .muted();
+        ui.text("纯 CPU 软件渲染，不依赖 GPU 与浏览器内核；通过独立 Java 进程执行 JDBC，避免 JNI 与 glibc 兼容问题。");
+        ui.separator();
+        ui.text(format!("桥接版本: {}", wb.info.bridge_version));
+        ui.text(format!("Java: {} ({})", wb.info.java_version, wb.info.java_vendor));
+        ui.text(format!("系统: {} / {}", wb.info.os_name, wb.info.os_arch));
+        ui.text(format!("已加载 JDBC 驱动: {}", wb.drivers.len()));
+        ui.text(format!("配置文件: {}", crate::config::config_path().display())).muted();
+    });
+}
+
+pub fn status_bar(wb: &Workbench, ui: &mut Ui<'_>) {
+    ui.row().w_fill().gap(12).px(10).py(4).children(|ui| {
+        let alive = wb.bridge.as_ref().map(|b| b.is_alive()).unwrap_or(false);
+        let dot = if alive {
+            "● JDBC 桥接运行中"
+        } else {
+            "○ JDBC 桥接未启动"
+        };
+        ui.text(dot).text_sm();
+        if !alive {
+            if let Some(err) = wb.bridge.as_ref().and_then(|b| b.last_error()) {
+                ui.text(err).text_sm().muted();
+            }
+        }
+        ui.text(&wb.status).text_sm().muted();
+        ui.spacer();
+        ui.text(format!(
+            "Java {} · {} 驱动 · {} 连接",
+            wb.info.java_version,
+            wb.drivers.len(),
+            wb.connected.len()
+        ))
+        .text_sm()
+        .muted();
+    });
+}
+
+pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    // CPUI only shows a dialog after `open_dialog`, even when its trigger is app state.
+    if wb.confirm_sql.is_some() && !ui.is_dialog_open("confirm-sql") {
+        ui.open_dialog("confirm-sql");
+    }
+    if let Some(confirm) = wb.confirm_sql.clone() {
+        if ui.dialog_dismissed("confirm-sql") {
+            wb.confirm_sql = None;
+        }
+        let confirmed = ui
+            .alert_dialog("confirm-sql", "确认执行写入语句？")
+            .description(format!(
+                "即将在连接 {} 上执行写入或高风险 SQL：\n{}\n\n请确认已核对语句。",
+                confirm.conn_id,
+                truncate(&confirm.sql, 260)
+            ))
+            .confirm("继续执行")
+            .danger()
+            .confirmed();
+        if confirmed {
+            wb.confirm_sql = None;
+            if let Some(mutation) = confirm.mutation {
+                wb.dispatch_mutation(confirm.tab_id, confirm.conn_id, confirm.sql, mutation);
+            } else {
+                wb.dispatch_sql(confirm.tab_id, confirm.conn_id, confirm.sql, confirm.explain);
+            }
+        }
+    }
+
+    if wb.delete_connection_id.is_some() && !ui.is_dialog_open("delete-connection") {
+        ui.open_dialog("delete-connection");
+    }
+    if let Some(id) = wb.delete_connection_id.clone() {
+        if ui.dialog_dismissed("delete-connection") {
+            wb.delete_connection_id = None;
+        }
+        let confirmed = ui
+            .alert_dialog("delete-connection", "删除连接？")
+            .description("该连接配置将从本地配置文件中移除。")
+            .confirm("删除")
+            .danger()
+            .confirmed();
+        if confirmed {
+            wb.delete_connection_id = None;
+            wb.delete_connection(&id);
+        }
+    }
+
+    if wb.delete_group_path.is_some() && !ui.is_dialog_open("delete-group") {
+        ui.open_dialog("delete-group");
+    }
+    if let Some(path) = wb.delete_group_path.clone() {
+        if ui.dialog_dismissed("delete-group") {
+            wb.delete_group_path = None;
+        }
+        let confirmed = ui
+            .alert_dialog("delete-group", "删除分组？")
+            .description(format!(
+                "将删除分组「{}」及其子分组；其中的连接会移动到上级分组，不会被删除。",
+                crate::config::join_group_path(&path)
+            ))
+            .confirm("删除")
+            .danger()
+            .confirmed();
+        if confirmed {
+            wb.delete_group_path = None;
+            wb.delete_group(path);
+        }
+    }
+
+    if let Some(mut dialog) = wb.group_dialog.clone() {
+        if ui.dialog_dismissed("group") {
+            wb.group_dialog = None;
+        }
+        let title = match dialog.mode {
+            crate::app::GroupDialogMode::Create => "新建分组",
+            crate::app::GroupDialogMode::Rename => "重命名分组",
+        };
+        let mut submit = false;
+        ui.dialog("group").title(title).children(|ui| {
+            ui.column().w_fill().gap(10).children(|ui| {
+                ui.field("分组路径").children(|ui| {
+                    ui.text_input(&mut dialog.path)
+                        .placeholder("例如 生产 / 华东 / 核心")
+                        .autofocus();
+                });
+                ui.text("使用 / 分隔可创建任意层级分组。")
+                    .text_sm()
+                    .muted();
+                ui.row().w_fill().gap(8).children(|ui| {
+                    ui.spacer();
+                    if ui.button("取消").small().clicked() {
+                        wb.group_dialog = None;
+                        ui.close_dialog("group");
+                    }
+                    if ui.button("确定").primary().small().clicked() {
+                        submit = true;
+                    }
+                });
+            });
+        });
+        if submit {
+            let path = crate::config::split_group_path(&dialog.path);
+            match dialog.mode {
+                crate::app::GroupDialogMode::Create => wb.create_group(path),
+                crate::app::GroupDialogMode::Rename => wb.rename_group(dialog.original, path),
+            }
+            wb.group_dialog = None;
+            ui.close_dialog("group");
+        } else {
+            wb.group_dialog = Some(dialog);
+        }
+    }
+
+    if wb.delete_table.is_some() && !ui.is_dialog_open("delete-table") {
+        ui.open_dialog("delete-table");
+    }
+    if let Some(node) = wb.delete_table.clone() {
+        if ui.dialog_dismissed("delete-table") {
+            wb.delete_table = None;
+        }
+        let quote = wb
+            .conn_quote
+            .get(&node.conn_id)
+            .cloned()
+            .unwrap_or_else(|| "\"".into());
+        let target = crate::util::qualified_ident(&node.catalog, &node.schema, &node.name, &quote);
+        let verb = if node.kind == crate::model::NodeKind::View
+            || node.object_type.eq_ignore_ascii_case("VIEW")
+            || node.object_type.eq_ignore_ascii_case("SYSTEM VIEW")
+        {
+            "DROP VIEW"
+        } else {
+            "DROP TABLE"
+        };
+        let confirmed = ui
+            .alert_dialog("delete-table", "删除表 / 视图？")
+            .description(format!(
+                "即将执行：\n{verb} {target};\n\n表结构与数据将被数据库删除，且不可撤销。相关的打开标签页会被关闭。"
+            ))
+            .confirm("删除")
+            .danger()
+            .confirmed();
+        if confirmed {
+            wb.delete_table = None;
+            wb.request_delete_table(&node);
+        }
+    }
+
+    if wb.create_table_dialog.is_some() && !ui.is_dialog_open("create-table") {
+        ui.open_dialog("create-table");
+    }
+    if let Some(mut dialog) = wb.create_table_dialog.clone() {
+        if ui.dialog_dismissed("create-table") {
+            wb.create_table_dialog = None;
+        }
+        let mut submit = false;
+        let mut cancel = false;
+        let mut remove_column = None;
+        let quote = wb
+            .conn_quote
+            .get(&dialog.conn_id)
+            .cloned()
+            .unwrap_or_else(|| "\"".into());
+        let mysql = wb.is_mysql_like(&dialog.conn_id);
+        ui.dialog("create-table").title("新建表").children(|ui| {
+            ui.column().w_fill().gap(10).children(|ui| {
+                ui.field("表名").children(|ui| {
+                    ui.text_input(&mut dialog.name).placeholder("例如 sys_user").mono().autofocus();
+                });
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.text("列定义").text_sm().muted();
+                    ui.spacer();
+                    if ui.button("添加列").icon(IconName::Plus).small().clicked() {
+                        dialog.columns.push(crate::model::ColumnEditor {
+                            mode: crate::model::ColumnEditMode::Add,
+                            name: String::new(),
+                            type_name: "VARCHAR(64)".into(),
+                            type_idx: 0,
+                            nullable: true,
+                            primary_key: false,
+                            default_value: String::new(),
+                            remark: String::new(),
+                        });
+                    }
+                    if ui.button("重新生成 SQL").icon(IconName::Refresh).small().clicked() {
+                        Workbench::regenerate_create_sql(&mut dialog, &quote, mysql);
+                    }
+                });
+                ui.scroll().h(160).w_fill().children(|ui| {
+                    ui.column().w_fill().gap(4).children(|ui| {
+                        for i in 0..dialog.columns.len() {
+                            let col = &mut dialog.columns[i];
+                            ui.row().w_fill().gap(4).items_center().children(|ui| {
+                                ui.text_input(&mut col.name).placeholder("列名").mono().w(120);
+                                ui.text_input(&mut col.type_name).mono().w(110);
+                                ui.checkbox(&mut col.primary_key, "PK");
+                                ui.checkbox(&mut col.nullable, "空");
+                                if ui.button("").icon(IconName::Trash).ghost().small().clicked() {
+                                    remove_column = Some(i);
+                                }
+                            });
+                        }
+                    });
+                });
+                ui.field("CREATE TABLE 语句（可直接编辑）").children(|ui| {
+                    let resp = ui.textarea(&mut dialog.sql).mono().h(140).response();
+                    if resp.changed() {
+                        dialog.sql_edited = true;
+                    }
+                });
+                ui.row().w_fill().gap(8).children(|ui| {
+                    ui.spacer();
+                    if ui.button("取消").small().clicked() {
+                        cancel = true;
+                    }
+                    if ui.button("创建表").primary().small().clicked() {
+                        submit = true;
+                    }
+                });
+            });
+        });
+        if let Some(i) = remove_column {
+            if i < dialog.columns.len() {
+                dialog.columns.remove(i);
+            }
+        }
+        if cancel {
+            wb.create_table_dialog = None;
+            ui.close_dialog("create-table");
+        } else if submit {
+            let tab_id = wb.active_tab;
+            wb.request_create_table(tab_id, &dialog);
+            wb.create_table_dialog = None;
+            ui.close_dialog("create-table");
+        } else {
+            wb.create_table_dialog = Some(dialog);
+        }
+    }
+
+    if wb.connection_dialog.is_some() {
+        connections::connection_dialog(wb, ui);
+    }
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let take: String = s.chars().take(max).collect();
+        format!("{take}…")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{SqlTab, Tab};
+
+    #[test]
+    fn tab_ids_map_back_to_valid_indices_after_close() {
+        // Simulate closing tabs and opening new ones so ids are no longer contiguous with indices.
+        let tabs = vec![
+            Tab::new(0, "SQL 编辑器", TabKind::SqlEditor(SqlTab::default())),
+            Tab::new(4, "设置", TabKind::Settings),
+            Tab::new(7, "连接管理", TabKind::Connections),
+        ];
+        assert_eq!(resolve_active_index(&tabs, 0, 7), 2);
+        assert_eq!(resolve_active_index(&tabs, 2, 4), 1);
+        // A stale/unknown selected id falls back to the nearest valid index.
+        assert_eq!(resolve_active_index(&tabs, 2, 99), 2);
+        assert_eq!(resolve_active_index(&[], 0, 0), 0);
+    }
+
+    #[test]
+    fn renders_settings_and_connections_after_tab_id_gaps() {
+        use cpui::{Context, Offscreen, Theme};
+
+        use crate::app::tests::IsolatedConfig;
+
+        let _isolated = IsolatedConfig::new();
+        let mut wb = Workbench::new();
+        wb.tabs = vec![
+            Tab::new(0, "SQL 编辑器", TabKind::SqlEditor(SqlTab::default())),
+            Tab::new(5, "设置", TabKind::Settings),
+            Tab::new(9, "连接管理", TabKind::Connections),
+        ];
+        wb.active_tab = 2;
+        wb.next_tab_id = 10;
+
+        let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+        let mut ctx = Context::new(Theme::dark());
+        for expected in ["连接管理", "设置"] {
+            ctx.frame(&mut target, &mut wb);
+            ctx.frame(&mut target, &mut wb);
+            assert_eq!(wb.tabs[wb.active_tab].title, expected);
+            let snap = target.snapshot();
+            // Sample the main content area; a blank page would be a single flat color.
+            let mut colors = std::collections::HashSet::new();
+            let width = snap.width as usize;
+            for y in (140..700).step_by(12) {
+                for x in (340..1240).step_by(12) {
+                    let off = y * width + x;
+                    if let Some(&pixel) = snap.pixels.get(off) {
+                        colors.insert(pixel);
+                    }
+                }
+            }
+            assert!(colors.len() > 4, "{} tab rendered blank", expected);
+            if expected == "连接管理" {
+                wb.active_tab = 1;
+            }
+        }
+    }
+}
