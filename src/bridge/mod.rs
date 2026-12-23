@@ -168,6 +168,12 @@ impl BridgeClient {
         Ok(id)
     }
 
+    /// Asks the bridge to interrupt the statement running on `session`.
+    /// The reply is informational only, so it is not tracked as a pending action.
+    pub fn cancel(&self, session: &str) -> Result<u64, String> {
+        self.send("cancel", json!({ "session": session }))
+    }
+
     pub fn shutdown(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.stdin.take();

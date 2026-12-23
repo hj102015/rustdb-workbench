@@ -18,9 +18,20 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  test:
+    name: Unit and UI tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo test
+        run: cargo test
+
   windows:
     name: Windows x64
     runs-on: windows-latest
+    # Never rebuild for the bot's own artifact commit: that would loop forever.
+    if: github.actor != 'github-actions[bot]'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -33,7 +44,7 @@ jobs:
         run: call scripts\build.bat
       - name: Archive artifacts
         shell: pwsh
-        run: Compress-Archive -Path "dist\RustDBWorkbench-windows-x64\*" -DestinationPath "dist-windows-x64.zip"
+        run: Compress-Archive -Path "dist\RustDBWorkbench-windows-x64" -DestinationPath "dist-windows-x64.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: dist-windows-x64
@@ -43,6 +54,7 @@ jobs:
   linux:
     name: Linux ${{ matrix.platform }} (glibc 2.31)
     runs-on: ubuntu-latest
+    if: github.actor != 'github-actions[bot]'
     strategy:
       fail-fast: false
       matrix:
@@ -68,6 +80,9 @@ jobs:
       - name: Cross compile release binary
         run: cargo zigbuild --release --target ${{ matrix.target }}
       - name: Package and archive
+        env:
+          # zigbuild keeps the `.2.31` suffix out of the target directory name.
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           DIST="dist/RustDBWorkbench-${{ matrix.platform }}"
@@ -85,7 +100,8 @@ jobs:
 
   commit-and-push:
     name: Commit and push dist/
-    needs: [windows, linux]
+    needs: [test, windows, linux]
+    if: github.actor != 'github-actions[bot]' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -103,6 +119,7 @@ jobs:
           PUSH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          rm -rf dist
           mkdir -p dist
           for archive in artifacts/*/*; do
             case "$archive" in
@@ -110,6 +127,8 @@ jobs:
               *.tar.gz) tar -xzf "$archive" -C dist ;;
             esac
           done
+          # The Windows zip now contains the platform folder; normalise the tar layout too.
+          find dist -maxdepth 2 -type f | sort | head -40
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f dist/

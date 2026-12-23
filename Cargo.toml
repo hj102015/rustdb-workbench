@@ -5,6 +5,11 @@ edition = "2024"
 rust-version = "1.89"
 description = "Lightweight cross-platform JDBC database workbench built with Rust + CPUI + Java JDBC"
 license = "Apache-2.0"
+repository = "https://github.com/hj102015/rustdb-workbench"
+homepage = "https://github.com/hj102015/rustdb-workbench"
+readme = "README.md"
+keywords = ["jdbc", "database", "gui", "sql", "workbench"]
+categories = ["gui", "database"]
 
 [dependencies]
 cpui = "0.4.3"

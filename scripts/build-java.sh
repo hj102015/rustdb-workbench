@@ -9,9 +9,15 @@ BUILD="$ROOT/java/build/classes"
 OUT="$ROOT/resources/jdbc-bridge.jar"
 
 if ! command -v "$JAVAC" >/dev/null 2>&1; then
-    echo "javac 未找到：跳过 jdbc-bridge.jar 编译，运行时将使用 Java 11+ 单文件源码模式。" >&2
-    echo "如需生成 jar，请安装 JDK 8+ 或设置 JAVAC=/path/to/javac。" >&2
-    exit 0
+    echo "错误：未找到 javac，无法生成 jdbc-bridge.jar。" >&2
+    echo "请安装 JDK 8+（运行时只需要 JRE 11+，构建发布包必须有 JDK），或设置 JAVAC=/path/to/javac。" >&2
+    echo "仅本地调试可直接运行 scripts/dev.sh，无需构建 jar。" >&2
+    exit 1
+fi
+
+if ! command -v "$JAR" >/dev/null 2>&1; then
+    echo "错误：未找到 jar 工具，无法打包 jdbc-bridge.jar（需要 JDK）。" >&2
+    exit 1
 fi
 
 rm -rf "$BUILD"

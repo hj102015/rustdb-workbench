@@ -163,18 +163,54 @@ pub fn config_path() -> PathBuf {
     config_dir().join("config.json")
 }
 
-pub fn load_config() -> AppConfig {
+/// Outcome of the startup configuration load, so the UI can warn the user
+/// instead of silently starting with an empty profile list.
+#[derive(Debug, Clone, Default)]
+pub struct LoadReport {
+    /// Set when an unreadable/corrupt config was moved aside before falling back to defaults.
+    pub broken_backup: Option<PathBuf>,
+    /// Set when the previous config could not be preserved (neither parsed nor backed up).
+    pub broken_error: Option<String>,
+}
+
+pub fn load_config_report() -> (AppConfig, LoadReport) {
     let path = config_path();
+    let mut report = LoadReport::default();
     let Ok(text) = fs::read_to_string(&path) else {
-        return AppConfig::default();
+        return (AppConfig::default(), report);
     };
-    let mut cfg: AppConfig = serde_json::from_str(&text).unwrap_or_default();
+    let mut cfg: AppConfig = match serde_json::from_str(&text) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            // Never let a later save overwrite the user's connections with defaults:
+            // keep the original file next to the new one.
+            let backup = path.with_file_name(format!("config.broken-{}.json", unix_secs()));
+            match fs::copy(&path, &backup) {
+                Ok(_) => report.broken_backup = Some(backup),
+                Err(err) => report.broken_error = Some(format!("{e}；备份失败: {err}")),
+            }
+            AppConfig::default()
+        }
+    };
     for conn in &mut cfg.connections {
         if !conn.password.is_empty() {
             conn.password = deobfuscate(&conn.password);
         }
     }
-    cfg
+    (cfg, report)
+}
+
+pub fn load_config() -> AppConfig {
+    load_config_report().0
+}
+
+/// Seconds-resolution suffix used for backup file names.
+fn unix_secs() -> String {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+        .to_string()
 }
 
 pub fn save_config(cfg: &AppConfig) -> std::io::Result<()> {
@@ -188,12 +224,17 @@ pub fn save_config(cfg: &AppConfig) -> std::io::Result<()> {
     }
     let text = serde_json::to_string_pretty(&copy)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
-    fs::write(config_path(), text)?;
+    // Write then rename so an interrupted save can never leave a half-written config,
+    // which would otherwise be treated as corrupt on the next start.
+    let path = config_path();
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, text)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(config_path(), fs::Permissions::from_mode(0o600));
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
     }
+    fs::rename(&tmp, &path)?;
     Ok(())
 }
 
@@ -212,9 +253,14 @@ fn obfuscate(plain: &str) -> String {
 
 fn deobfuscate(encoded: &str) -> String {
     const KEY: &[u8] = b"JdbcWorkbench-0.1";
+    // Hand-edited or corrupted configs may hold plain text here; decode only when the
+    // value is well-formed hex so slicing can never land inside a multi-byte character.
+    if encoded.len() % 2 != 0 || !encoded.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return encoded.to_string();
+    }
     let bytes: Vec<u8> = (0..encoded.len())
         .step_by(2)
-        .filter_map(|i| u8::from_str_radix(&encoded[i..(i + 2).min(encoded.len())], 16).ok())
+        .filter_map(|i| u8::from_str_radix(&encoded[i..i + 2], 16).ok())
         .collect();
     let mut out = Vec::with_capacity(bytes.len());
     for (i, b) in bytes.iter().enumerate() {
@@ -232,6 +278,14 @@ mod tests {
         let p = "p@ssw0rd-中文-!@#$%";
         assert_eq!(deobfuscate(&obfuscate(p)), p);
         assert_ne!(obfuscate(p), p);
+    }
+
+    #[test]
+    fn deobfuscate_keeps_plain_text_that_is_not_hex() {
+        // Hand-edited configs must not crash the startup path.
+        assert_eq!(deobfuscate("明文密码"), "明文密码");
+        assert_eq!(deobfuscate("p@ss"), "p@ss");
+        assert_eq!(deobfuscate("abc"), "abc");
     }
 
     #[test]

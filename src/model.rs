@@ -307,5 +307,6 @@ pub enum PendingAction {
     StructureFks(usize),
     StructureDdl(usize),
     Ping(String),
+    Cancel(String),
     SchemaMutation(MutationContext),
 }

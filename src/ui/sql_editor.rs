@@ -37,6 +37,17 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
             if ui.button("执行计划").icon(IconName::Wrench).small().clicked() {
                 wb.send_sql(tab_id, sql.clone(), false, true);
             }
+            let running = status.starts_with("执行中");
+            if ui.button("停止")
+                .icon(IconName::Stop)
+                .small()
+                .disabled(!running)
+                .clicked()
+            {
+                if let Some(id) = conn_id.clone() {
+                    wb.cancel_query(&id);
+                }
+            }
             if ui.button("格式化").small().clicked() {
                 sql = util::format_sql(&sql);
             }

@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.Driver;
+import java.sql.DriverManager;
 import java.sql.DriverPropertyInfo;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
@@ -44,6 +45,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 
@@ -76,6 +78,19 @@ public final class JdbcBridge {
         new JdbcBridge().serve();
     }
 
+    /**
+     * Serializes request execution on one worker thread while the reader thread stays free to
+     * accept `cancel`, so a long-running statement no longer freezes every other command.
+     */
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(
+            new java.util.concurrent.ThreadFactory() {
+                public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "jdbc-worker");
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
+
     private void serve() throws Exception {
         BufferedReader in = new BufferedReader(
                 new InputStreamReader(System.in, StandardCharsets.UTF_8));
@@ -85,32 +100,45 @@ public final class JdbcBridge {
             if (line.isEmpty()) {
                 continue;
             }
-            long id = -1;
+            long id;
+            String cmd;
+            Map<String, Object> params;
             try {
-                Object parsed = Json.parse(line);
-                Map<String, Object> req = Json.asObject(parsed);
+                Map<String, Object> req = Json.asObject(Json.parse(line));
                 id = Json.asLong(req.get("id"), -1);
-                String cmd = Json.asString(req.get("cmd"), "");
-                Map<String, Object> params = Json.asObject(req.get("params"));
-                Object data = dispatch(cmd, params);
-                Map<String, Object> resp = new LinkedHashMap<String, Object>();
-                resp.put("id", id);
-                resp.put("ok", Boolean.TRUE);
-                resp.put("data", data == null ? new LinkedHashMap<String, Object>() : data);
-                OUT.println(Json.stringify(resp));
+                cmd = Json.asString(req.get("cmd"), "");
+                params = Json.asObject(req.get("params"));
             } catch (Throwable t) {
-                Map<String, Object> resp = new LinkedHashMap<String, Object>();
-                resp.put("id", id);
-                resp.put("ok", Boolean.FALSE);
-                resp.put("error", String.valueOf(t.getMessage() == null ? t.toString() : t.getMessage()));
-                if (t instanceof SQLException) {
-                    SQLException se = (SQLException) t;
-                    resp.put("sqlState", String.valueOf(se.getSQLState()));
-                    resp.put("vendorCode", se.getErrorCode());
-                }
-                OUT.println(Json.stringify(resp));
-                t.printStackTrace(System.err);
+                writeError(-1, t);
+                continue;
             }
+            if ("cancel".equals(cmd)) {
+                // Runs on the reader thread; must never join the worker queue.
+                try {
+                    writeOk(id, cancelRequest(params));
+                } catch (Throwable t) {
+                    writeError(id, t);
+                }
+                continue;
+            }
+            final long requestId = id;
+            final String requestCmd = cmd;
+            final Map<String, Object> requestParams = params;
+            worker.execute(new Runnable() {
+                public void run() {
+                    try {
+                        writeOk(requestId, dispatch(requestCmd, requestParams));
+                    } catch (Throwable t) {
+                        writeError(requestId, t);
+                    }
+                }
+            });
+        }
+        worker.shutdown();
+        try {
+            worker.awaitTermination(5, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
         }
         for (Session s : sessions.values()) {
             s.close();
@@ -118,6 +146,37 @@ public final class JdbcBridge {
         sessions.clear();
         closeDriverGroups();
         networkTimeoutExecutor.shutdownNow();
+    }
+
+    private static void writeOk(long id, Object data) {
+        Map<String, Object> resp = new LinkedHashMap<String, Object>();
+        resp.put("id", id);
+        resp.put("ok", Boolean.TRUE);
+        resp.put("data", data == null ? new LinkedHashMap<String, Object>() : data);
+        OUT.println(Json.stringify(resp));
+    }
+
+    private static void writeError(long id, Throwable t) {
+        Map<String, Object> resp = new LinkedHashMap<String, Object>();
+        resp.put("id", id);
+        resp.put("ok", Boolean.FALSE);
+        resp.put("error", String.valueOf(t.getMessage() == null ? t.toString() : t.getMessage()));
+        if (t instanceof SQLException) {
+            SQLException se = (SQLException) t;
+            resp.put("sqlState", String.valueOf(se.getSQLState()));
+            resp.put("vendorCode", se.getErrorCode());
+        }
+        OUT.println(Json.stringify(resp));
+        t.printStackTrace(System.err);
+    }
+
+    /** Interrupts the statement currently executing on the requested session, if any. */
+    private Object cancelRequest(Map<String, Object> p) {
+        Session s = sessions.get(Json.asString(p.get("session"), "default"));
+        boolean cancelled = s != null && s.cancelRunning();
+        Map<String, Object> r = new LinkedHashMap<String, Object>();
+        r.put("cancelled", cancelled);
+        return r;
     }
 
     private Object dispatch(String cmd, Map<String, Object> p) throws Exception {
@@ -181,8 +240,11 @@ public final class JdbcBridge {
         }
         Session s = requireSession(p);
         if ("disconnect".equals(cmd)) {
+            String sessionId = Json.asString(p.get("session"), "default");
             s.close();
-            sessions.remove(s.id);
+            // Remove by the request key: sessions are stored under the caller's session id,
+            // never under `Session.id`, so reusing s.id would leak the closed entry.
+            sessions.remove(sessionId);
             return Collections.emptyMap();
         }
         if ("ping".equals(cmd)) {
@@ -782,6 +844,11 @@ public final class JdbcBridge {
         Connection conn;
         boolean readOnly;
         String url;
+        /** Lower-cased `DatabaseMetaData.getDatabaseProductName()`; drives dialect choices. */
+        String product = "";
+        int majorVersion = 0;
+        /** Statement currently executing, so `cancel` can interrupt it from another thread. */
+        volatile Statement running;
 
         Session(DriverRegistry registry, ExecutorService timeoutExecutor) {
             this.id = "session";
@@ -808,6 +875,15 @@ public final class JdbcBridge {
             if (!props.containsKey("connectTimeout") && loginTimeout > 0) {
                 props.setProperty("connectTimeout", String.valueOf(loginTimeout * 1000));
             }
+            if (loginTimeout > 0) {
+                // `connectTimeout` above is a MySQL property; DriverManager covers the
+                // drivers that honour the JDBC-wide login timeout (Oracle, SQL Server, ...).
+                try {
+                    DriverManager.setLoginTimeout((int) Math.min(loginTimeout, 600));
+                } catch (Throwable ignored) {
+                    // Security manager or unsupported runtime.
+                }
+            }
             conn = driver.connect(url, props);
             if (conn == null) {
                 throw new SQLException("Driver " + driver.getClass().getName()
@@ -815,6 +891,14 @@ public final class JdbcBridge {
             }
             conn.setReadOnly(readOnly);
             conn.setAutoCommit(true);
+            try {
+                DatabaseMetaData md = conn.getMetaData();
+                String name = md.getDatabaseProductName();
+                product = name == null ? "" : name.toLowerCase(Locale.ROOT);
+                majorVersion = md.getDatabaseMajorVersion();
+            } catch (Throwable ignored) {
+                // Dialect detection is best effort.
+            }
             int networkTimeout = (int) (Json.asLong(p.get("timeout"), 30) * 1000);
             if (networkTimeout > 0) {
                 try {
@@ -822,6 +906,19 @@ public final class JdbcBridge {
                 } catch (Throwable ignored) {
                     // Some embedded drivers do not support network timeouts.
                 }
+            }
+        }
+
+        boolean cancelRunning() {
+            Statement st = running;
+            if (st == null) {
+                return false;
+            }
+            try {
+                st.cancel();
+                return true;
+            } catch (Throwable t) {
+                return false;
             }
         }
 
@@ -1122,30 +1219,74 @@ public final class JdbcBridge {
             String schema = Json.asString(p.get("schema"), null);
             String table = Json.asString(p.get("table"), "");
             if (table.isEmpty()) throw new SQLException("Table name is empty");
-            StringBuilder sql = new StringBuilder("SELECT * FROM ")
+            StringBuilder base = new StringBuilder("SELECT * FROM ")
                     .append(quoteIdent(catalog, schema, table));
             String where = Json.asString(p.get("where"), null);
             String orderBy = Json.asString(p.get("orderBy"), null);
             long limit = Json.asLong(p.get("limit"), 0);
             long offset = Json.asLong(p.get("offset"), 0);
             if (where != null && !where.trim().isEmpty()) {
-                sql.append(" WHERE ").append(where.trim());
+                base.append(" WHERE ").append(where.trim());
             }
-            if (orderBy != null && !orderBy.trim().isEmpty()) {
-                sql.append(" ORDER BY ").append(orderBy.trim());
-            }
-            if (limit > 0) {
-                sql.append(" LIMIT ").append(limit);
-                if (offset > 0) sql.append(" OFFSET ").append(offset);
-            }
-            return executeSql(sql.toString(), Math.max(limit, Json.asLong(p.get("maxRows"), 500)),
+            String sql = pagedQuery(base.toString(), orderBy, limit, offset);
+            return executeSql(sql, Math.max(limit, Json.asLong(p.get("maxRows"), 500)),
                     Json.asLong(p.get("timeout"), 30), (int) Json.asLong(p.get("fetchSize"), 200),
                     false, false, readOnly);
+        }
+
+        /**
+         * Appends the dialect-specific row window. LIMIT/OFFSET is only valid on MySQL,
+         * PostgreSQL, SQLite, H2, ClickHouse and friends; Oracle, SQL Server and DB2 need
+         * different syntax or the data grid fails outright on those servers.
+         */
+        String pagedQuery(String base, String orderBy, long limit, long offset) {
+            String order = orderBy == null ? "" : orderBy.trim();
+            boolean hasOrder = !order.isEmpty();
+            String ordered = hasOrder ? base + " ORDER BY " + order : base;
+            if (limit <= 0) {
+                return ordered;
+            }
+            if (product.contains("oracle")) {
+                if (majorVersion >= 12) {
+                    // Oracle 12c+ supports the standard row limiting clause.
+                    return ordered + " OFFSET " + offset + " ROWS FETCH NEXT " + limit + " ROWS ONLY";
+                }
+                // 11g and older: ROWNUM wrapper. With an offset an extra `rn_limit`
+                // column is unavoidable because we cannot enumerate the columns here.
+                String inner = hasOrder ? base + " ORDER BY " + order : base;
+                if (offset <= 0) {
+                    return "SELECT * FROM (" + inner + ") WHERE ROWNUM <= " + limit;
+                }
+                return "SELECT * FROM (SELECT inner_q.*, ROWNUM rn_limit FROM (" + inner
+                        + ") inner_q WHERE ROWNUM <= " + (offset + limit) + ") WHERE rn_limit > " + offset;
+            }
+            if (product.contains("microsoft") || product.contains("sql server")) {
+                // OFFSET/FETCH requires an ORDER BY on SQL Server 2012+.
+                return ordered + (hasOrder ? "" : " ORDER BY (SELECT NULL)")
+                        + " OFFSET " + offset + " ROWS FETCH NEXT " + limit + " ROWS ONLY";
+            }
+            if (product.contains("db2")) {
+                return ordered + " OFFSET " + offset + " ROWS FETCH NEXT " + limit + " ROWS ONLY";
+            }
+            return ordered + " LIMIT " + limit + (offset > 0 ? " OFFSET " + offset : "");
         }
 
         Map<String, Object> explain(String sql, long timeout) throws SQLException {
             String trimmed = sql.trim();
             while (trimmed.endsWith(";")) trimmed = trimmed.substring(0, trimmed.length() - 1).trim();
+            if (product.contains("oracle")) {
+                executeSql("EXPLAIN PLAN FOR " + trimmed, 10, timeout, 0, false, false, false);
+                try {
+                    return executeSql("SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY())",
+                            200, timeout, 100, false, false, true);
+                } catch (SQLException e) {
+                    throw new SQLException("执行计划已写入 PLAN_TABLE，但读取失败（需要 SELECT ON PLAN_TABLE 权限）: "
+                            + e.getMessage(), e.getSQLState(), e.getErrorCode());
+                }
+            }
+            if (product.contains("microsoft") || product.contains("sql server")) {
+                throw new SQLException("SQL Server 暂不支持一键执行计划，请用 SET SHOWPLAN_ALL ON 批处理查看");
+            }
             return executeSql("EXPLAIN " + trimmed, 200, timeout, 100, false, false, true);
         }
 
@@ -1155,8 +1296,14 @@ public final class JdbcBridge {
             if (sql == null || sql.trim().isEmpty()) {
                 throw new SQLException("SQL is empty");
             }
-            if (readOnlyGuard && !isSelectOnly(sql)) {
-                throw new SQLException("Connection is read-only: write statements are blocked");
+            if (readOnlyGuard) {
+                // Check every statement: `SELECT 1; DROP TABLE t` must never pass on the
+                // strength of its first keyword.
+                for (String stmtSql : splitStatements(sql)) {
+                    if (!isSelectOnly(stmtSql)) {
+                        throw new SQLException("Connection is read-only: write statements are blocked");
+                    }
+                }
             }
             long start = System.currentTimeMillis();
             List<String> statements = allowMultiple
@@ -1172,6 +1319,7 @@ public final class JdbcBridge {
                                 ResultSet.CONCUR_READ_ONLY,
                                 Statement.RETURN_GENERATED_KEYS)
                         : conn.createStatement();
+                running = st;
                 try {
                     st.setQueryTimeout((int) Math.max(1, timeout));
                     if (fetchSize > 0) {
@@ -1211,7 +1359,8 @@ public final class JdbcBridge {
                         }
                     }
                 } finally {
-                    st.close();
+                    running = null;
+                    try { st.close(); } catch (Throwable ignored) {}
                 }
             }
             Map<String, Object> out = Json.map();
@@ -1333,11 +1482,80 @@ public final class JdbcBridge {
             return q + name.replace(q, q + q) + q;
         }
 
+        private static final Set<String> WRITE_KEYWORDS = new LinkedHashSet<String>(
+                Arrays.asList("INSERT", "UPDATE", "DELETE", "MERGE", "UPSERT", "REPLACE",
+                        "CREATE", "DROP", "ALTER", "TRUNCATE", "RENAME", "GRANT", "REVOKE",
+                        "CALL", "EXEC", "EXECUTE", "DO", "LOCK", "VACUUM", "REINDEX",
+                        "ATTACH", "DETACH", "LOAD", "COPY", "SET", "BEGIN", "COMMIT",
+                        "ROLLBACK", "SAVEPOINT"));
+
+        /**
+         * Keywords of a statement, ignoring string literals, quoted identifiers and comments,
+         * so `SELECT 'DROP TABLE t'` is never mistaken for a write.
+         */
+        static List<String> keywords(String sql) {
+            List<String> out = new ArrayList<String>();
+            char quote = 0;
+            boolean lineComment = false;
+            boolean blockComment = false;
+            int n = sql.length();
+            for (int i = 0; i < n; i++) {
+                char c = sql.charAt(i);
+                char next = i + 1 < n ? sql.charAt(i + 1) : 0;
+                if (lineComment) {
+                    if (c == '\n') lineComment = false;
+                    continue;
+                }
+                if (blockComment) {
+                    if (c == '*' && next == '/') { i++; blockComment = false; }
+                    continue;
+                }
+                if (quote != 0) {
+                    if (c == quote) {
+                        if (next == quote) i++;
+                        else quote = 0;
+                    }
+                    continue;
+                }
+                if (c == '-' && next == '-') { i++; lineComment = true; continue; }
+                if (c == '/' && next == '*') { i++; blockComment = true; continue; }
+                if (c == '\'' || c == '"' || c == '`') { quote = c; continue; }
+                if (Character.isLetter(c) && c < 128) {
+                    int start = i;
+                    while (i < n && sql.charAt(i) < 128
+                            && (Character.isLetterOrDigit(sql.charAt(i)) || sql.charAt(i) == '_')) {
+                        i++;
+                    }
+                    out.add(sql.substring(start, i).toUpperCase(Locale.ROOT));
+                    i--;
+                }
+            }
+            return out;
+        }
+
         private static boolean isSelectOnly(String sql) {
-            String s = stripComments(sql).trim().toUpperCase(Locale.ROOT);
-            return s.startsWith("SELECT") || s.startsWith("WITH") || s.startsWith("SHOW")
-                    || s.startsWith("DESCRIBE") || s.startsWith("DESC") || s.startsWith("EXPLAIN")
-                    || s.startsWith("PRAGMA") || s.startsWith("VALUES");
+            List<String> words = keywords(sql);
+            if (words.isEmpty()) {
+                return true;
+            }
+            String first = words.get(0);
+            if ("EXPLAIN".equals(first)) {
+                // PostgreSQL's EXPLAIN ANALYZE executes the statement for real.
+                return words.size() < 2 || !"ANALYZE".equals(words.get(1));
+            }
+            if ("WITH".equals(first)) {
+                // A CTE may terminate in INSERT / UPDATE / DELETE / MERGE.
+                for (String w : words) {
+                    if (WRITE_KEYWORDS.contains(w)) return false;
+                }
+                return true;
+            }
+            if ("SELECT".equals(first)) {
+                // `SELECT ... INTO new_table` creates a table.
+                return !words.contains("INTO");
+            }
+            return "SHOW".equals(first) || "DESCRIBE".equals(first) || "DESC".equals(first)
+                    || "PRAGMA".equals(first) || "VALUES".equals(first);
         }
 
         static List<String> splitStatements(String sql) {

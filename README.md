@@ -21,10 +21,10 @@ RustDB Workbench 是基于 **Rust + CPUI + Java JDBC** 的轻量级跨平台数�
 
 - **连接管理**：内置常见数据库与信创数据库 JDBC URL 模板；支持无限层级分组（新建/重命名/删除子分组）、只读连接、生产环境标记、连接测试与保存密码开关。
 - **对象浏览器**：连接 → Catalog/Database → Schema → 表/视图/存储过程/函数 → 字段/索引/外键/触发器，按需懒加载，支持关键字搜索与右键菜单。
-- **SQL 编辑器**：多连接切换、执行全部 / 运行选中语句、执行计划、SQL 关键字格式化、多结果集标签、结果排序与 CSV 导出、查询历史。
+- **SQL 编辑器**：多连接切换、执行全部 / 运行选中语句、执行计划、SQL 关键字格式化、多结果集标签、结果排序与 CSV 导出、查询历史；执行中可点「停止」通过 `Statement.cancel()` 中断语句。
 - **数据网格**：WHERE / ORDER BY / LIMIT 过滤、分页、排序、行选中、导出 CSV（带 UTF-8 BOM）；单元格修改生成可审查的 `UPDATE` SQL，不直接写库。
 - **表结构**：字段、索引、外键、DDL 视图与复制。
-- **安全**：只读连接拦截写入；生产连接的写入/危险 SQL 二次确认；本地配置仅做简单混淆（非强加密，敏感环境请关闭“记住密码”）。
+- **安全**：只读连接逐条校验脚本中的每条语句（含 `WITH ... DELETE`、`EXPLAIN ANALYZE`、`SELECT ... INTO`、`SELECT 1; DROP ...` 等绕法）；生产连接的写入/危险 SQL 二次确认；本地配置仅做简单混淆（非强加密，敏感环境请关闭“记住密码”）。配置解析失败时会先把原文件备份为 `config.broken-<时间戳>.json` 再以空配置启动，不会静默覆盖。
 
 ## 设置（Java 路径与 JDBC 驱动管理）
 
@@ -44,7 +44,7 @@ RustDB Workbench 是基于 **Rust + CPUI + Java JDBC** 的轻量级跨平台数�
 
 ## 构建
 
-需要 Rust 1.89+（edition 2024）与 JDK 8+（用于编译 `jdbc-bridge.jar`）。
+需要 Rust 1.89+（edition 2024）与 JDK 8+（用于编译 `jdbc-bridge.jar`）。发布打包脚本在找不到 `javac` 或 jar 未生成时会直接报错退出；仅本地调试可用 `scripts/dev.sh`（运行时只需要 JRE 11+ 的源码模式）。
 
 ### 调试运行（不执行 release 构建与打包）
 
@@ -108,6 +108,10 @@ Java 桥接渲染异常时，可设置 `RUSTDBWORKBENCH_DEBUG=1` 将 Java stderr
 
 ## 已知边界
 
+- 多语句按分号顺序逐条执行，不开启事务、不回滚：第 3 条失败时前 2 条已生效，请谨慎执行混合脚本。
 - 多语句拆分按引号与注释处理，不解析存储过程 `BEGIN ... END` 等完整 SQL 语法；此类脚本请单条执行。
+- 数据网格分页按方言生成：MySQL/PostgreSQL/SQLite/H2 等用 `LIMIT/OFFSET`，Oracle 12c+/SQL Server 2012+/DB2 用 `OFFSET ... FETCH`，Oracle 11g 用 `ROWNUM` 包装（带偏移时会多出一列 `RN_LIMIT`）。
+- 执行计划：MySQL/PostgreSQL/Oracle 支持一键查看（Oracle 需 `PLAN_TABLE` 查询权限），SQL Server 请使用 `SET SHOWPLAN_ALL ON` 批处理。
 - `DDL` 优先尝试 `SHOW CREATE TABLE`，不支持时依据 JDBC 元数据生成简易 `CREATE TABLE`。
 - 结果集受「每页行数」限制，超大表请使用 WHERE 条件分批查询。
+- 取消语句依赖驱动的 `Statement.cancel()` 实现；元数据类请求（对象树、字段列表）无法中断。

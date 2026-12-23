@@ -13,6 +13,11 @@ cd "$ROOT"
 
 "$(dirname "$0")/build-java.sh"
 
+if [ ! -f resources/jdbc-bridge.jar ]; then
+    echo "错误：resources/jdbc-bridge.jar 未生成，发布包缺少 JDBC 桥接。" >&2
+    exit 1
+fi
+
 for TARGET in x86_64-unknown-linux-gnu.2.31 aarch64-unknown-linux-gnu.2.31; do
     cargo zigbuild --release --target "$TARGET"
 done
@@ -23,7 +28,7 @@ package() {
     rm -rf "$DIST"
     mkdir -p "$DIST"
     cp "target/${TARGET%.2.31}/release/rustdb-workbench" "$DIST/"
-    if [ -f resources/jdbc-bridge.jar ]; then cp resources/jdbc-bridge.jar "$DIST/"; fi
+    cp resources/jdbc-bridge.jar "$DIST/"
     cp java/src/main/java/dev/jdbcworkbench/bridge/JdbcBridge.java "$DIST/JdbcBridge.java"
     cp README.md "$DIST/"
     echo "Packaged: $DIST (glibc 2.31)"

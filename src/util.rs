@@ -61,26 +61,118 @@ pub fn strip_comments(sql: &str) -> String {
 }
 
 pub fn first_keyword(sql: &str) -> String {
-    let clean = strip_comments(sql);
-    clean
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .trim_matches(|c: char| !c.is_ascii_alphabetic())
-        .to_ascii_uppercase()
+    keywords(sql).into_iter().next().unwrap_or_default()
 }
 
+/// Alphabetic keywords of a statement, skipping string literals, quoted identifiers
+/// and comments. Used for the read-only / dangerous checks so that a keyword inside
+/// `'...'` never changes the verdict.
+fn keywords(sql: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = sql.chars().peekable();
+    let mut quote: Option<char> = None;
+    let mut line_comment = false;
+    let mut block_comment = false;
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        if line_comment {
+            if c == '\n' {
+                line_comment = false;
+            }
+            continue;
+        }
+        if block_comment {
+            if c == '*' && next == Some('/') {
+                chars.next();
+                block_comment = false;
+            }
+            continue;
+        }
+        if let Some(q) = quote {
+            if c == q {
+                if next == Some(q) {
+                    chars.next();
+                } else {
+                    quote = None;
+                }
+            }
+            continue;
+        }
+        if c == '-' && next == Some('-') {
+            chars.next();
+            line_comment = true;
+            continue;
+        }
+        if c == '/' && next == Some('*') {
+            chars.next();
+            block_comment = true;
+            continue;
+        }
+        if c == '\'' || c == '"' || c == '`' {
+            quote = Some(c);
+            continue;
+        }
+        if c.is_ascii_alphabetic() {
+            let mut word = String::new();
+            word.push(c.to_ascii_uppercase());
+            while let Some(&nc) = chars.peek() {
+                if nc.is_ascii_alphanumeric() || nc == '_' {
+                    word.push(chars.next().unwrap().to_ascii_uppercase());
+                } else {
+                    break;
+                }
+            }
+            out.push(word);
+        }
+    }
+    out
+}
+
+const WRITE_KEYWORDS: &[&str] = &[
+    "INSERT", "UPDATE", "DELETE", "MERGE", "UPSERT", "REPLACE", "CREATE", "DROP", "ALTER",
+    "TRUNCATE", "RENAME", "GRANT", "REVOKE", "CALL", "EXEC", "EXECUTE", "DO", "LOCK",
+    "VACUUM", "REINDEX", "ATTACH", "DETACH", "LOAD", "COPY", "SET", "BEGIN", "COMMIT",
+    "ROLLBACK", "SAVEPOINT",
+];
+
+fn is_write_keyword(word: &str) -> bool {
+    WRITE_KEYWORDS.contains(&word)
+}
+
+/// Whether a single statement only reads. `WITH` may end in a write on PostgreSQL,
+/// and `EXPLAIN ANALYZE` actually executes the statement, so both need a closer look.
+fn statement_is_readonly(stmt: &str) -> bool {
+    let words = keywords(stmt);
+    let Some(first) = words.first().map(String::as_str) else {
+        return true;
+    };
+    match first {
+        "WITH" => !words.iter().any(|w| is_write_keyword(w)),
+        "EXPLAIN" => words.get(1).map(String::as_str) != Some("ANALYZE"),
+        "SELECT" | "SHOW" | "DESCRIBE" | "DESC" | "PRAGMA" | "VALUES" => true,
+        _ => false,
+    }
+}
+
+/// Every statement in the script must be read-only; a trailing `; DROP ...`
+/// must not slip through on the strength of the first keyword.
 pub fn sql_is_readonly(sql: &str) -> bool {
-    matches!(
-        first_keyword(sql).as_str(),
-        "SELECT" | "WITH" | "SHOW" | "DESCRIBE" | "DESC" | "EXPLAIN" | "PRAGMA" | "VALUES"
-    )
+    split_statements(sql)
+        .iter()
+        .all(|stmt| statement_is_readonly(stmt))
 }
 
 /// Dangerous operations that deserve a confirmation dialog on production connections.
 pub fn sql_is_dangerous(sql: &str) -> bool {
-    let kw = first_keyword(sql);
-    matches!(kw.as_str(), "DROP" | "TRUNCATE" | "ALTER" | "DELETE" | "UPDATE" | "GRANT" | "REVOKE" | "REPLACE")
+    split_statements(sql).iter().any(|stmt| {
+        let words = keywords(stmt);
+        match words.first().map(String::as_str) {
+            Some("DROP" | "TRUNCATE" | "ALTER" | "DELETE" | "UPDATE" | "GRANT" | "REVOKE"
+            | "REPLACE" | "MERGE" | "UPSERT") => true,
+            Some("WITH") => words.iter().any(|w| is_write_keyword(w)),
+            _ => false,
+        }
+    })
 }
 
 /// Split a SQL script into statements, respecting quotes and comments.
@@ -444,6 +536,25 @@ mod tests {
         assert!(sql_is_dangerous("DELETE FROM t"));
         assert!(sql_is_dangerous("DELETE FROM t WHERE id = 1"));
         assert!(!sql_is_dangerous("SELECT * FROM t"));
+    }
+
+    #[test]
+    fn readonly_check_covers_every_statement() {
+        // A write hidden behind a leading SELECT must not pass the read-only guard.
+        assert!(!sql_is_readonly("SELECT 1; DROP TABLE t;"));
+        assert!(!sql_is_readonly("SELECT 1;\nDELETE FROM t"));
+        assert!(sql_is_readonly("SELECT 1; SELECT 2;"));
+        // Keywords inside literals and comments are not statements.
+        assert!(sql_is_readonly("SELECT 'DROP TABLE t' AS note"));
+        assert!(sql_is_readonly("-- DELETE FROM t\nSELECT 1"));
+    }
+
+    #[test]
+    fn readonly_check_handles_with_and_explain_analyze() {
+        assert!(sql_is_readonly("WITH x AS (SELECT 1) SELECT * FROM x"));
+        assert!(!sql_is_readonly("WITH x AS (SELECT 1) DELETE FROM t"));
+        assert!(!sql_is_readonly("EXPLAIN ANALYZE DELETE FROM t"));
+        assert!(sql_is_readonly("EXPLAIN SELECT * FROM t"));
     }
 
     #[test]

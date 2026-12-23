@@ -13,8 +13,10 @@ mkdir "%BUILD%"
 
 "%JAVAC%" -version >nul 2>&1
 if errorlevel 1 (
-    echo javac not found: skip jdbc-bridge.jar, Java 11+ source mode will be used.
-    exit /b 0
+    echo ERROR: javac not found, cannot build jdbc-bridge.jar.
+    echo Install a JDK 8+ ^(a JRE 11+ is enough only at runtime^) or set JAVAC.
+    echo For local debugging use scripts\dev.bat, which does not need the jar.
+    exit /b 1
 )
 dir /s /b "%ROOT%\java\src\main\java\*.java" > "%BUILD%\sources.txt"
 "%JAVAC%" --release 8 -encoding UTF-8 -d "%BUILD%" @"%BUILD%\sources.txt"

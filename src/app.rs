@@ -184,7 +184,7 @@ pub fn migrate_legacy_drivers(cfg: &mut config::AppConfig) -> bool {
 
 impl Workbench {
     pub fn new() -> Self {
-        let mut config = config::load_config();
+        let (mut config, load_report) = config::load_config_report();
         let migrated = migrate_legacy_drivers(&mut config);
         let settings_java_edit = config.settings.java_path.clone();
         let settings_driver_type = config
@@ -245,6 +245,19 @@ impl Workbench {
         wb.rebuild_tree();
         if migrated {
             wb.persist();
+        }
+        if let Some(path) = load_report.broken_backup {
+            // Tell the user their profiles are gone but recoverable, instead of
+            // silently starting empty and overwriting the file later.
+            let msg = format!(
+                "配置文件解析失败，已备份为 {}，当前以空配置启动；请检查后重命名恢复",
+                path.display()
+            );
+            wb.status = msg.clone();
+            wb.toast = Some((msg, true));
+        } else if let Some(err) = load_report.broken_error {
+            wb.status = format!("配置文件解析失败且无法备份: {err}");
+            wb.toast = Some((wb.status.clone(), true));
         }
         wb
     }
@@ -703,6 +716,16 @@ impl Workbench {
             }
             PendingAction::Ping(conn_id) => {
                 self.status = format!("连接 {conn_id} 健康检查完成");
+            }
+            PendingAction::Cancel(_) => {
+                let cancelled = resp.data.get("cancelled").and_then(Value::as_bool).unwrap_or(false);
+                let (msg, danger) = if cancelled {
+                    ("已发送取消请求".to_string(), false)
+                } else {
+                    ("没有正在执行的语句可取消".to_string(), true)
+                };
+                self.status = msg.clone();
+                self.toast = Some((msg, danger));
             }
             PendingAction::SchemaMutation(ctx) => {
                 self.status = ctx.success_message.clone();
@@ -1361,6 +1384,24 @@ impl Workbench {
         } else {
             self.send("execute", json!({ "session": conn_id, "sql": sql, "maxRows": max_rows,
                 "timeout": timeout }), PendingAction::Execute(tab_id));
+        }
+    }
+
+    /// Interrupts the statement running on `conn_id` (Java bridge `Statement.cancel`).
+    pub fn cancel_query(&mut self, conn_id: &str) {
+        let Some(bridge) = self.bridge.as_ref() else {
+            self.toast = Some(("Java JDBC 桥接未启动".into(), true));
+            return;
+        };
+        match bridge.cancel(conn_id) {
+            Ok(id) => {
+                self.pending.insert(id, PendingAction::Cancel(conn_id.to_string()));
+                self.status = "已请求取消当前语句…".into();
+            }
+            Err(e) => {
+                self.status = e.clone();
+                self.toast = Some((e, true));
+            }
         }
     }
 
