@@ -107,6 +107,61 @@ fn rust_java_jdbc_roundtrip() {
 }
 
 #[test]
+fn export_sql_writes_schema_and_data() {
+    let Some(driver) = driver_dir() else {
+        eprintln!("skip: no JDBC driver configured");
+        return;
+    };
+    let settings = Settings {
+        driver_bindings: [("H2".to_string(), vec![driver])].into_iter().collect(),
+        ..Settings::default()
+    };
+    let bridge = BridgeClient::new(Waker::new(|| {}));
+    let (configure_id, _info_id) = bridge.restart(&settings).expect("start bridge");
+    let mut h = Harness { bridge, queue: VecDeque::new() };
+    assert!(h.wait_for(configure_id).ok);
+
+    let id = h.send("connect", json!({
+        "session": "export",
+        "dbType": "H2",
+        "url": "jdbc:h2:mem:export;DB_CLOSE_DELAY=-1",
+        "driver": "org.h2.Driver",
+        "user": "sa",
+        "password": ""
+    }));
+    assert!(h.wait_for(id).ok);
+
+    let id = h.send("execute", json!({
+        "session": "export",
+        "sql": "CREATE TABLE exp_people(id INT PRIMARY KEY, name VARCHAR(50)); \
+                INSERT INTO exp_people VALUES (1, 'O''Brien'), (2, NULL);"
+    }));
+    assert!(h.wait_for(id).ok);
+
+    let file = std::env::temp_dir().join(format!("rustdb-wb-export-{}.sql", std::process::id()));
+    let id = h.send("export_sql", json!({
+        "session": "export",
+        "schema": "PUBLIC",
+        "tables": ["EXP_PEOPLE"],
+        "types": ["TABLE"],
+        "includeSchema": true,
+        "includeData": true,
+        "file": file.to_string_lossy()
+    }));
+    let resp = h.wait_for(id);
+    assert!(resp.ok, "export_sql failed: {:?}", resp.error);
+    assert_eq!(resp.data["rows"], 2);
+    assert_eq!(resp.data["failed"].as_array().unwrap().len(), 0);
+
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("CREATE TABLE IF NOT EXISTS"), "ddl: {text}");
+    assert!(text.contains("INSERT INTO"), "data: {text}");
+    assert!(text.contains("O''Brien"), "quotes: {text}");
+    assert!(text.contains("NULL"), "null: {text}");
+    let _ = std::fs::remove_file(&file);
+}
+
+#[test]
 fn restart_reloads_newly_added_driver_jars() {
     // Mirrors "add a JAR in Settings, apply": the running bridge must pick it up at once.
     let Some(driver) = driver_dir() else {

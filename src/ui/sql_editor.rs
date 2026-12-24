@@ -3,6 +3,7 @@ use cpui::{IconName, Ui};
 use crate::app::Workbench;
 use crate::model::TabKind;
 use crate::ui::data_grid::render_grid;
+use crate::ui::sql_assist;
 use crate::util;
 
 pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
@@ -17,6 +18,11 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     let mut selected_row = editor.selected_row;
     let status = editor.status.clone();
     let result = editor.result.clone();
+    let mut completion_open = editor.completion_open;
+    let mut completion_selected = editor.completion_selected;
+    let mut completion_count = editor.completion_count;
+    let mut suppress_start = editor.completion_suppress_start;
+    let mut open_requested = false;
     let connections: Vec<(String, String)> = wb
         .config
         .connections
@@ -48,6 +54,9 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     wb.cancel_query(&id);
                 }
             }
+            if ui.button("补全").small().tooltip("Ctrl+Space").clicked() {
+                open_requested = true;
+            }
             if ui.button("格式化").small().clicked() {
                 sql = util::format_sql(&sql);
             }
@@ -77,14 +86,142 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
             .vertical()
             .min(120.0)
             .first(|ui| {
-                let input = ui.textarea(&mut sql).mono().h_fill().response();
-                let selection = ui.text_selection(&input);
-                if ui.button("运行选中").small().clicked() {
-                    let chosen = selection
-                        .map(|s| util::statement_at(&sql, s.range()))
-                        .unwrap_or_else(|| sql.clone());
-                    wb.send_sql(tab_id, chosen, false, false);
-                }
+                ui.column().w_fill().h_fill().gap(4).children(|ui| {
+                    // Claim navigation keys before the text area so the panel, not the caret,
+                    // reacts to them. Enter/Tab are only claimed when candidates exist.
+                    let keys = if completion_open {
+                        sql_assist::take_keys(ui, completion_count > 0)
+                    } else {
+                        Default::default()
+                    };
+
+                    let spans = sql_assist::highlight_sql(ui, &sql);
+                    let mut element = ui.textarea(&mut sql).mono().w_fill().h_fill();
+                    for (range, color) in spans {
+                        element = element.highlight(range, color);
+                    }
+                    let input = element.response();
+                    let caret = ui
+                        .text_selection(&input)
+                        .map(|selection| selection.caret)
+                        .unwrap_or(sql.len());
+                    let focused = input.focused();
+                    let ctx = sql_assist::context(&sql, caret);
+                    // Only build candidates when they could be shown; this keeps typing cheap.
+                    let wants_items =
+                        completion_open || ctx.prefix.len() >= 2 || ctx.qualifier.is_some();
+                    let items = if wants_items {
+                        sql_assist::suggestions(wb, conn_id.as_deref(), &sql, caret)
+                    } else {
+                        Vec::new()
+                    };
+
+                    let ctrl_space = sql_assist::toggle_pressed(ui) && focused;
+                    if ctrl_space || open_requested {
+                        completion_open = true;
+                        completion_selected = 0;
+                        suppress_start = usize::MAX;
+                        if open_requested {
+                            ui.focus(&input);
+                        }
+                    }
+
+                    let mut accept = None;
+                    if completion_open {
+                        if keys.escape {
+                            completion_open = false;
+                            suppress_start = ctx.start;
+                        } else if keys.up && !items.is_empty() {
+                            completion_selected =
+                                (completion_selected + items.len() - 1) % items.len();
+                        } else if keys.down && !items.is_empty() {
+                            completion_selected = (completion_selected + 1) % items.len();
+                        } else if keys.enter || keys.tab {
+                            accept = items
+                                .get(completion_selected)
+                                .cloned()
+                                .or_else(|| items.first().cloned());
+                        }
+                    }
+
+                    if let Some(item) = &accept {
+                        sql_assist::apply_choice(ui, &input, &sql, caret, item);
+                        ui.focus(&input);
+                        completion_open = false;
+                        completion_selected = 0;
+                        // Keep the panel from reopening on the word just inserted.
+                        suppress_start = ctx.start;
+                    } else if completion_open && items.is_empty() && !ctrl_space && !open_requested {
+                        completion_open = false;
+                    } else if !completion_open && focused {
+                        // Typing two characters, or a dot, opens the panel automatically.
+                        let auto = (ctx.prefix.len() >= 2 && ctx.start != suppress_start)
+                            || (ctx.qualifier.is_some() && ctx.prefix.is_empty());
+                        if auto
+                            && !items.is_empty()
+                            && !sql_assist::in_literal_or_comment(&sql, caret)
+                        {
+                            completion_open = true;
+                            completion_selected = 0;
+                        }
+                    }
+
+                    if completion_open && !items.is_empty() {
+                        let shown = 12;
+                        let selected = completion_selected.min(items.len() - 1);
+                        let start = selected
+                            .saturating_sub(shown - 1)
+                            .min(items.len().saturating_sub(shown));
+                        let mut clicked = None;
+                        ui.row().w_fill().gap(4).px(8).py(3).items_center().children(|ui| {
+                            ui.text(format!("补全 · {}", items[selected].detail))
+                                .text_sm()
+                                .muted();
+                            for (offset, item) in items.iter().skip(start).take(shown).enumerate() {
+                                let index = start + offset;
+                                let mut button = ui.button(&item.text).small();
+                                if index == selected {
+                                    button = button.primary();
+                                }
+                                if button.clicked() {
+                                    clicked = Some(index);
+                                }
+                            }
+                            ui.spacer();
+                            ui.text("↑↓ 选择 · Tab/Enter 接受 · Esc 关闭")
+                                .text_sm()
+                                .muted();
+                        });
+                        if let Some(index) = clicked {
+                            if let Some(item) = items.get(index) {
+                                sql_assist::apply_choice(ui, &input, &sql, caret, item);
+                                ui.focus(&input);
+                                completion_open = false;
+                                completion_selected = 0;
+                                suppress_start = ctx.start;
+                            }
+                        }
+                    }
+
+                    // Losing focus (for example after clicking a toolbar button) closes the panel.
+                    if completion_open && !focused && !open_requested {
+                        completion_open = false;
+                    }
+                    completion_count = items.len();
+
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        if ui.button("运行选中").small().clicked() {
+                            let selection = ui.text_selection(&input);
+                            let chosen = selection
+                                .map(|s| util::statement_at(&sql, s.range()))
+                                .unwrap_or_else(|| sql.clone());
+                            wb.send_sql(tab_id, chosen, false, false);
+                        }
+                        ui.text("Ctrl+Space 补全 · Tab/Enter 接受 · Esc 关闭")
+                            .text_sm()
+                            .muted();
+                    });
+                });
             })
             .second(|ui| {
                 ui.column().w_fill().h_fill().gap(4).children(|ui| {
@@ -139,6 +276,10 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
             e.split = split;
             e.column_widths = column_widths;
             e.selected_row = selected_row;
+            e.completion_open = completion_open;
+            e.completion_selected = completion_selected;
+            e.completion_count = completion_count;
+            e.completion_suppress_start = suppress_start;
         }
     }
 }

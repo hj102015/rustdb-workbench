@@ -18,6 +18,7 @@ enum TreeAction {
     NewConnection(Vec<String>),
     NewTable(DbNode),
     DropTable(DbNode),
+    ExportSql(DbNode),
     Activate(DbNode),
     ExpandNode(String),
     RefreshNode(String),
@@ -163,6 +164,9 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 TreeAction::DropTable(node) => {
                     wb.delete_table = Some(node);
                 }
+                TreeAction::ExportSql(node) => {
+                    wb.begin_export_sql(&node);
+                }
             }
         }
     });
@@ -275,6 +279,9 @@ fn declare_node(
                 if ui.menu_item("查看结构 / DDL").icon(IconName::Layers).clicked() {
                     actions.push(TreeAction::OpenStructure(n.clone()));
                 }
+                if ui.menu_item("导出 SQL…").icon(IconName::Save).clicked() {
+                    actions.push(TreeAction::ExportSql(n.clone()));
+                }
                 ui.menu_separator();
                 if ui.menu_item(if n.kind == NodeKind::View { "删除视图…" } else { "删除表…" })
                     .icon(IconName::Trash).danger().clicked()
@@ -288,6 +295,9 @@ fn declare_node(
                 }
                 if ui.menu_item("新建表…").icon(IconName::Plus).clicked() {
                     actions.push(TreeAction::NewTable(node.clone()));
+                }
+                if ui.menu_item("导出 SQL…").icon(IconName::Save).clicked() {
+                    actions.push(TreeAction::ExportSql(node.clone()));
                 }
                 if ui.menu_item("刷新").icon(IconName::Refresh).clicked() {
                     actions.push(TreeAction::RefreshNode(node.id.clone()));

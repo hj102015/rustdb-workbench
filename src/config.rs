@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -148,9 +148,23 @@ pub struct AppConfig {
     /// Persisted group paths, including empty groups.
     #[serde(default)]
     pub groups: Vec<Vec<String>>,
-    #[serde(default)]
+    /// Legacy query history. Only read to migrate into `history.json`; never written back.
+    #[serde(default, skip_serializing)]
     pub query_history: Vec<String>,
 }
+
+/// Portable bundle written by "导出配置" and read by "导入配置".
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ConnectionBundle {
+    #[serde(default = "bundle_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub connections: Vec<ConnectionProfile>,
+    #[serde(default)]
+    pub groups: Vec<Vec<String>>,
+}
+
+fn bundle_version() -> u32 { 1 }
 
 pub fn config_dir() -> PathBuf {
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -166,6 +180,84 @@ pub fn config_dir() -> PathBuf {
 
 pub fn config_path() -> PathBuf {
     config_dir().join("config.json")
+}
+
+/// Query history lives in its own file so it never bloats `config.json`.
+pub fn history_path() -> PathBuf {
+    config_dir().join("history.json")
+}
+
+#[derive(Serialize, Deserialize)]
+struct HistoryFile {
+    #[serde(default)]
+    entries: Vec<String>,
+}
+
+pub fn load_history() -> Vec<String> {
+    let Ok(text) = fs::read_to_string(history_path()) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<HistoryFile>(&text)
+        .map(|f| f.entries)
+        .unwrap_or_default()
+}
+
+pub fn save_history(entries: &[String]) -> std::io::Result<()> {
+    let dir = config_dir();
+    fs::create_dir_all(&dir)?;
+    let text = serde_json::to_string_pretty(&HistoryFile { entries: entries.to_vec() })
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let path = history_path();
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+/// Writes the selected connections (with passwords obfuscated, same as `config.json`)
+/// plus the group paths to a portable JSON file.
+pub fn export_connections(
+    path: &Path,
+    connections: &[ConnectionProfile],
+    groups: &[Vec<String>],
+) -> std::io::Result<usize> {
+    let mut bundle = ConnectionBundle {
+        version: 1,
+        connections: connections.to_vec(),
+        groups: groups.to_vec(),
+    };
+    for conn in &mut bundle.connections {
+        if !conn.password.is_empty() {
+            conn.password = obfuscate(&conn.password);
+        }
+    }
+    let text = serde_json::to_string_pretty(&bundle)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    fs::write(path, text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(bundle.connections.len())
+}
+
+/// Reads an exported bundle and restores the obfuscated passwords.
+pub fn load_connection_bundle(path: &Path) -> Result<ConnectionBundle, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("无法读取文件: {e}"))?;
+    let mut bundle: ConnectionBundle =
+        serde_json::from_str(&text).map_err(|e| format!("不是有效的连接配置文件: {e}"))?;
+    for conn in &mut bundle.connections {
+        if !conn.password.is_empty() {
+            conn.password = deobfuscate(&conn.password);
+        }
+    }
+    Ok(bundle)
 }
 
 /// Outcome of the startup configuration load, so the UI can warn the user
@@ -291,6 +383,35 @@ mod tests {
         assert_eq!(deobfuscate("明文密码"), "明文密码");
         assert_eq!(deobfuscate("p@ss"), "p@ss");
         assert_eq!(deobfuscate("abc"), "abc");
+    }
+
+    #[test]
+    fn connection_bundle_roundtrip_obfuscates_password() {
+        let path = std::env::temp_dir().join(format!(
+            "rustdb-wb-bundle-{}-{}.json",
+            std::process::id(),
+            unix_secs()
+        ));
+        let conns = vec![ConnectionProfile {
+            id: "c1".into(),
+            name: "测试".into(),
+            password: "秘密-pass".into(),
+            ..Default::default()
+        }];
+        assert_eq!(export_connections(&path, &conns, &[vec!["生产".into()]]).unwrap(), 1);
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("秘密-pass"));
+        let loaded = load_connection_bundle(&path).unwrap();
+        assert_eq!(loaded.connections[0].password, "秘密-pass");
+        assert_eq!(loaded.groups, vec![vec!["生产".to_string()]]);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn legacy_query_history_is_read_but_not_saved() {
+        let cfg: AppConfig = serde_json::from_str(r#"{"query_history":["select 1"]}"#).unwrap();
+        assert_eq!(cfg.query_history, vec!["select 1"]);
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("query_history"));
     }
 
     #[test]

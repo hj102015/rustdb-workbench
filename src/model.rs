@@ -84,6 +84,14 @@ pub struct SqlTab {
     pub split: f32,
     pub column_widths: Vec<f32>,
     pub selected_row: Option<usize>,
+    /// SQL 补全面板是否打开。
+    pub completion_open: bool,
+    /// 补全面板中当前选中的条目。
+    pub completion_selected: usize,
+    /// 上一帧的候选数量，用于决定是否拦截 Enter/Tab。
+    pub completion_count: usize,
+    /// 按 Esc 关闭补全时所在单词的起点；同一单词内不再自动弹出。
+    pub completion_suppress_start: usize,
 }
 
 impl Default for SqlTab {
@@ -99,6 +107,10 @@ impl Default for SqlTab {
             split: 220.0,
             column_widths: Vec::new(),
             selected_row: None,
+            completion_open: false,
+            completion_selected: 0,
+            completion_count: 0,
+            completion_suppress_start: usize::MAX,
         }
     }
 }
@@ -298,6 +310,7 @@ pub enum PendingAction {
     Catalogs(String),
     Schemas(String, String),
     Objects(String, String, String),
+    CompletionColumns(String),
     OpenTable(usize),
     DataColumns(usize),
     Query(usize),
@@ -309,5 +322,7 @@ pub enum PendingAction {
     StructureDdl(usize),
     Ping(String),
     Cancel(String),
+    /// Export a schema or table as a .sql file (structure and/or data).
+    ExportSql,
     SchemaMutation(MutationContext),
 }

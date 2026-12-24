@@ -95,6 +95,39 @@ pub struct CreateTableForm {
     pub sql_edited: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnIoMode {
+    Export,
+    Import,
+}
+
+/// State of the "导出配置 / 导入配置" dialog.
+#[derive(Debug, Clone)]
+pub struct ConnectionIo {
+    pub mode: ConnIoMode,
+    /// Selected connection ids in `config.connections` (export) or in `bundle` (import).
+    pub selected: BTreeSet<String>,
+    pub bundle: Option<config::ConnectionBundle>,
+    pub error: Option<String>,
+}
+
+/// State of the "导出 SQL" dialog for a schema/catalog or a single table.
+#[derive(Debug, Clone)]
+pub struct ExportSqlDialog {
+    pub conn_id: String,
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    /// Object-tree node whose `objects` response fills `tables` when it was not loaded yet.
+    pub parent_id: String,
+    /// (table name, object type) pairs.
+    pub tables: Vec<(String, String)>,
+    pub selected: BTreeSet<String>,
+    pub include_schema: bool,
+    pub include_data: bool,
+    /// True while the table list is still being fetched from JDBC metadata.
+    pub loading: bool,
+}
+
 pub struct Workbench {
     pub config: AppConfig,
     pub bridge: Option<BridgeClient>,
@@ -104,6 +137,8 @@ pub struct Workbench {
     pub connected: HashSet<String>,
     pub conn_quote: HashMap<String, String>,
     pub conn_product: HashMap<String, String>,
+    /// 小写表名 -> 列信息，供 SQL 补全使用（来自数据页、结构页与按需加载）。
+    pub column_cache: BTreeMap<String, Vec<ColumnInfo>>,
     pub selected_node: Option<String>,
     pub tree_search: String,
     pub tabs: Vec<Tab>,
@@ -138,6 +173,13 @@ pub struct Workbench {
     pub toast: Option<(String, bool)>,
     pub pending_sql_open: bool,
     pub pending_sql_save: bool,
+    /// Query history persisted in `history.json` instead of `config.json`.
+    pub history: Vec<String>,
+    pub conn_io: Option<ConnectionIo>,
+    pub conn_io_pending_save: bool,
+    pub conn_io_pending_open: bool,
+    pub export_sql: Option<ExportSqlDialog>,
+    pub export_sql_pending: bool,
     /// Reload waiting for confirmation because the data tab has unsaved changes.
     pub pending_data_reload: Option<DataReloadRequest>,
 }
@@ -222,6 +264,15 @@ impl Workbench {
         let settings_timeout_edit = config.settings.query_timeout.to_string();
         let settings_confirm_production_edit = config.settings.confirm_production;
         let settings_save_passwords_edit = config.settings.save_passwords;
+        // Move history out of config.json the first time this version starts, then keep
+        // it in its own file so saving connections never rewrites the history.
+        let legacy_history = std::mem::take(&mut config.query_history);
+        let mut history = config::load_history();
+        if !config::history_path().exists() && !legacy_history.is_empty() {
+            history = legacy_history;
+            let _ = config::save_history(&history);
+            let _ = config::save_config(&config);
+        }
         let mut wb = Self {
             config,
             bridge: None,
@@ -231,6 +282,7 @@ impl Workbench {
             connected: HashSet::new(),
             conn_quote: HashMap::new(),
             conn_product: HashMap::new(),
+            column_cache: BTreeMap::new(),
             selected_node: None,
             tree_search: String::new(),
             tabs: vec![Tab::new(0, "SQL 编辑器", TabKind::SqlEditor(SqlTab::default()))],
@@ -263,6 +315,12 @@ impl Workbench {
             toast: None,
             pending_sql_open: false,
             pending_sql_save: false,
+            history,
+            conn_io: None,
+            conn_io_pending_save: false,
+            conn_io_pending_open: false,
+            export_sql: None,
+            export_sql_pending: false,
             pending_data_reload: None,
         };
         wb.rebuild_tree();
@@ -287,6 +345,10 @@ impl Workbench {
 
     pub fn persist(&self) {
         let _ = config::save_config(&self.config);
+    }
+
+    pub fn save_history(&self) {
+        let _ = config::save_history(&self.history);
     }
 
     pub fn send(&mut self, cmd: &str, params: Value, action: PendingAction) {
@@ -328,6 +390,7 @@ impl Workbench {
         self.connected.clear();
         self.conn_quote.clear();
         self.conn_product.clear();
+        self.column_cache.clear();
         for root in &mut self.nodes {
             reset_loaded_children(root);
         }
@@ -518,6 +581,11 @@ impl Workbench {
             }
             PendingAction::Objects(conn_id, parent, _schema) => {
                 let objects = parse_list::<crate::bridge::protocol::DbObject>(&resp.data);
+                let export_waiting = self
+                    .export_sql
+                    .as_ref()
+                    .is_some_and(|d| d.loading && d.parent_id == parent);
+                let mut export_tables = None;
                 let Some(node) = self.find_node_mut(&parent) else { return };
                 node.children.retain(|c| matches!(c.kind, NodeKind::Catalog | NodeKind::Schema));
                 node.children_loaded = true;
@@ -560,24 +628,62 @@ impl Workbench {
                         children: Vec::new(),
                     });
                 }
+                if export_waiting {
+                    export_tables = Some(collect_table_nodes(node));
+                }
+                if let (Some(tables), Some(dialog)) = (export_tables, self.export_sql.as_mut()) {
+                    if dialog.parent_id == parent {
+                        dialog.selected = tables.iter().map(|(name, _)| name.clone()).collect();
+                        dialog.tables = tables;
+                        dialog.loading = false;
+                    }
+                }
             }
             PendingAction::OpenTable(tab_id) => {
                 let result = parse_query(&resp.data);
+                let mut cache_entry = None;
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                     if let TabKind::DataGrid(ref mut grid) = tab.kind {
+                        if let Some(block) = result.first_grid() {
+                            // The page already carries the column names; reuse them for completion.
+                            cache_entry = Some((
+                                grid.table.to_ascii_lowercase(),
+                                block
+                                    .columns
+                                    .iter()
+                                    .map(|c| ColumnInfo {
+                                        name: c.name.clone(),
+                                        type_name: c.type_name.clone(),
+                                        ..Default::default()
+                                    })
+                                    .collect::<Vec<_>>(),
+                            ));
+                        }
                         grid.result = Some(result);
                         grid.status = format!("已加载 {} 行", grid.result.as_ref().map(|r| r.first_grid().map(|b| b.rows.len()).unwrap_or(0)).unwrap_or(0));
                     }
+                }
+                if let Some((table, cols)) = cache_entry {
+                    self.column_cache.insert(table, cols);
                 }
             }
             PendingAction::DataColumns(tab_id) => {
                 let cols = parse_list::<ColumnInfo>(&resp.data);
                 let pks: Vec<String> = cols.iter().filter(|c| c.primary_key).map(|c| c.name.clone()).collect();
+                let mut cache_entry = None;
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                     if let TabKind::DataGrid(ref mut grid) = tab.kind {
                         grid.pk_columns = pks;
+                        cache_entry = Some((grid.table.to_ascii_lowercase(), cols));
                     }
                 }
+                if let Some((table, cols)) = cache_entry {
+                    self.column_cache.insert(table, cols);
+                }
+            }
+            PendingAction::CompletionColumns(table) => {
+                let cols = parse_list::<ColumnInfo>(&resp.data);
+                self.column_cache.insert(table, cols);
             }
             PendingAction::Query(tab_id) | PendingAction::Execute(tab_id) | PendingAction::Explain(tab_id) => {
                 let result = parse_query(&resp.data);
@@ -602,20 +708,25 @@ impl Workbench {
                 };
                 if let Some(sql) = sql {
                     if !sql.trim().is_empty() {
-                        self.config.query_history.insert(0, sql);
-                        self.config.query_history.truncate(200);
-                        self.persist();
+                        self.history.insert(0, sql);
+                        self.history.truncate(200);
+                        self.save_history();
                     }
                 }
                 self.status = format!("SQL 执行完成（{secs:.2}s）");
             }
             PendingAction::StructureColumns(tab_id) => {
                 let cols = parse_list::<ColumnInfo>(&resp.data);
+                let mut cache_entry = None;
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                     if let TabKind::Structure(ref mut s) = tab.kind {
                         s.columns = cols;
                         s.status = format!("{} 个字段", s.columns.len());
+                        cache_entry = Some((s.table.to_ascii_lowercase(), s.columns.clone()));
                     }
+                }
+                if let Some((table, cols)) = cache_entry {
+                    self.column_cache.insert(table, cols);
                 }
             }
             PendingAction::StructureIndexes(tab_id) => {
@@ -654,6 +765,36 @@ impl Workbench {
                 };
                 self.status = msg.clone();
                 self.toast = Some((msg, danger));
+            }
+            PendingAction::ExportSql => {
+                let file = resp.data.get("file").and_then(Value::as_str).unwrap_or("");
+                let tables = resp.data.get("tables").and_then(Value::as_u64).unwrap_or(0);
+                let rows = resp.data.get("rows").and_then(Value::as_u64).unwrap_or(0);
+                let bytes = resp.data.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+                let failed = resp
+                    .data
+                    .get("failed")
+                    .and_then(Value::as_array)
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                let mut msg = format!("已导出 {tables} 个对象、{rows} 行数据到 {file}（{} KB）", bytes / 1024);
+                if failed > 0 {
+                    let names = resp
+                        .data
+                        .get("failed")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .take(3)
+                                .collect::<Vec<_>>()
+                                .join("；")
+                        })
+                        .unwrap_or_default();
+                    msg.push_str(&format!("；{failed} 个对象失败：{names}"));
+                }
+                self.status = msg.clone();
+                self.toast = Some((msg, failed > 0));
             }
             PendingAction::SchemaMutation(ctx) => {
                 self.status = ctx.success_message.clone();
@@ -1215,6 +1356,49 @@ impl Workbench {
         self.send_open_table(tab_id);
     }
 
+    /// Table and view names loaded in the object tree, for SQL completion.
+    pub fn table_names(&self, conn_id: Option<&str>) -> Vec<(String, Option<String>)> {
+        fn walk(node: &DbNode, conn: Option<&str>, out: &mut Vec<(String, Option<String>)>) {
+            if matches!(node.kind, NodeKind::Table | NodeKind::View)
+                && conn.map_or(true, |c| node.conn_id == c)
+            {
+                out.push((node.name.to_ascii_lowercase(), node.schema.clone()));
+            }
+            for child in &node.children {
+                walk(child, conn, out);
+            }
+        }
+        let mut out = Vec::new();
+        for root in &self.nodes {
+            walk(root, conn_id, &mut out);
+        }
+        // Tables whose columns were cached still complete even if the tree is collapsed.
+        for name in self.column_cache.keys() {
+            if !out.iter().any(|(known, _)| known == name) {
+                out.push((name.clone(), None));
+            }
+        }
+        out
+    }
+
+    /// Makes column metadata available to completion, requesting it once per table.
+    pub fn request_completion_columns(&mut self, conn_id: &str, table: &str) {
+        let key = table.to_ascii_lowercase();
+        if self.column_cache.contains_key(&key) || self.bridge.is_none() {
+            return;
+        }
+        let found = find_table_node(&self.nodes, conn_id, &key)
+            .map(|n| (n.catalog.clone(), n.schema.clone(), n.name.clone()));
+        let (catalog, schema, name) = found.unwrap_or((None, None, table.to_string()));
+        // An empty entry marks the table as requested so repeated Ctrl+Space stays cheap.
+        self.column_cache.insert(key.clone(), Vec::new());
+        self.send(
+            "columns",
+            json!({ "session": conn_id, "catalog": catalog, "schema": schema, "table": name }),
+            PendingAction::CompletionColumns(key),
+        );
+    }
+
     /// Whether a data tab holds unsaved grid edits (cells, inserted or deleted rows).
     pub fn data_tab_has_unsaved(&self, tab_id: usize) -> bool {
         self.tabs
@@ -1667,21 +1851,226 @@ impl Workbench {
         self.persist();
         self.status = "已删除分组（连接已移至上级）".into();
     }
+
+    /* ----------------------- 连接配置导入 / 导出 ----------------------- */
+
+    pub fn begin_connection_export(&mut self) {
+        let selected = self
+            .config
+            .connections
+            .iter()
+            .map(|c| c.id.clone())
+            .collect();
+        self.conn_io = Some(ConnectionIo {
+            mode: ConnIoMode::Export,
+            selected,
+            bundle: None,
+            error: None,
+        });
+    }
+
+    pub fn begin_connection_import(&mut self) {
+        self.conn_io_pending_open = true;
+    }
+
+    pub fn load_connection_import(&mut self, path: &std::path::Path) {
+        match config::load_connection_bundle(path) {
+            Ok(bundle) => {
+                if bundle.connections.is_empty() {
+                    self.toast = Some(("该文件不包含任何连接".into(), true));
+                    return;
+                }
+                let selected = bundle.connections.iter().map(|c| c.id.clone()).collect();
+                let count = bundle.connections.len();
+                self.conn_io = Some(ConnectionIo {
+                    mode: ConnIoMode::Import,
+                    selected,
+                    bundle: Some(bundle),
+                    error: None,
+                });
+                self.status = format!("已读取 {count} 个连接，请选择要导入的项");
+            }
+            Err(e) => {
+                self.status = e.clone();
+                self.toast = Some((e, true));
+            }
+        }
+    }
+
+    pub fn export_connection_file(&mut self, path: &std::path::Path) {
+        let Some(io) = self.conn_io.clone() else { return };
+        if io.mode != ConnIoMode::Export {
+            return;
+        }
+        let conns: Vec<ConnectionProfile> = self
+            .config
+            .connections
+            .iter()
+            .filter(|c| io.selected.contains(&c.id))
+            .cloned()
+            .collect();
+        if conns.is_empty() {
+            self.toast = Some(("请至少选择一个连接".into(), true));
+            return;
+        }
+        match config::export_connections(path, &conns, &self.config.groups) {
+            Ok(count) => {
+                let msg = format!("已导出 {count} 个连接配置到 {}", path.display());
+                self.status = msg.clone();
+                self.toast = Some((msg, false));
+                self.conn_io = None;
+            }
+            Err(e) => {
+                let msg = format!("导出失败: {e}");
+                self.status = msg.clone();
+                self.toast = Some((msg, true));
+            }
+        }
+    }
+
+    /// Merge the selected connections: same id replaces the existing profile, new ids are added.
+    pub fn apply_connection_import(&mut self) {
+        let Some(io) = self.conn_io.clone() else { return };
+        if io.mode != ConnIoMode::Import {
+            return;
+        }
+        let Some(bundle) = io.bundle else { return };
+        let mut added = 0;
+        let mut updated = 0;
+        for conn in bundle.connections {
+            if !io.selected.contains(&conn.id) {
+                continue;
+            }
+            if self.connected.contains(&conn.id) {
+                self.disconnect_profile(&conn.id);
+            }
+            if let Some(existing) = self.config.connections.iter_mut().find(|c| c.id == conn.id) {
+                *existing = conn;
+                updated += 1;
+            } else {
+                self.config.connections.push(conn);
+                added += 1;
+            }
+        }
+        for group in bundle.groups {
+            let mut prefix = Vec::new();
+            for part in group {
+                prefix.push(part);
+                if !self.config.groups.contains(&prefix) {
+                    self.config.groups.push(prefix.clone());
+                }
+            }
+        }
+        self.config.groups.sort();
+        self.config.groups.dedup();
+        self.rebuild_tree();
+        self.persist();
+        self.conn_io = None;
+        let msg = format!("导入完成：新增 {added} 个，覆盖 {updated} 个连接");
+        self.status = msg.clone();
+        self.toast = Some((msg, false));
+    }
+
+    /* --------------------------- 导出 SQL 脚本 --------------------------- */
+
+    pub fn begin_export_sql(&mut self, node: &DbNode) {
+        let tables = collect_table_nodes(node);
+        // A schema/catalog whose children were never expanded has no table list yet;
+        // load it in the background and fill the dialog when `objects` returns.
+        let loading = tables.is_empty()
+            && matches!(node.kind, NodeKind::Catalog | NodeKind::Schema)
+            && !node.children_loaded;
+        let selected = tables.iter().map(|(name, _)| name.clone()).collect();
+        self.export_sql = Some(ExportSqlDialog {
+            conn_id: node.conn_id.clone(),
+            catalog: node.catalog.clone(),
+            schema: node.schema.clone(),
+            parent_id: node.id.clone(),
+            tables,
+            selected,
+            include_schema: true,
+            include_data: true,
+            loading,
+        });
+        if loading {
+            self.ensure_node_loaded(&node.id);
+        }
+    }
+
+    pub fn send_export_sql(&mut self, file: String) {
+        let Some(dialog) = self.export_sql.clone() else { return };
+        if !dialog.include_schema && !dialog.include_data {
+            self.toast = Some(("请至少选择“表结构”或“数据”".into(), true));
+            return;
+        }
+        let mut tables = Vec::new();
+        let mut types = Vec::new();
+        for (name, object_type) in &dialog.tables {
+            if dialog.selected.contains(name) {
+                tables.push(name.clone());
+                types.push(object_type.clone());
+            }
+        }
+        if tables.is_empty() {
+            self.toast = Some(("请至少选择一张表".into(), true));
+            return;
+        }
+        let count = tables.len();
+        self.export_sql = None;
+        self.send(
+            "export_sql",
+            json!({
+                "session": dialog.conn_id,
+                "catalog": dialog.catalog,
+                "schema": dialog.schema,
+                "tables": tables,
+                "types": types,
+                "includeSchema": dialog.include_schema,
+                "includeData": dialog.include_data,
+                "file": file,
+                "timeout": self.config.settings.query_timeout,
+            }),
+            PendingAction::ExportSql,
+        );
+        self.status = format!("正在导出 {count} 个对象…");
+    }
 }
 
-fn empty_child(parent: &str, label: &str) -> DbNode {
-    DbNode {
-        id: format!("{parent}/empty"),
-        label: label.into(),
-        kind: NodeKind::Placeholder,
-        conn_id: String::new(),
-        catalog: None,
-        schema: None,
-        name: String::new(),
-        object_type: String::new(),
-        children_loaded: true,
-        children: Vec::new(),
+/// Table/view names below a tree node, used to prefill the SQL export dialog.
+fn collect_table_nodes(node: &DbNode) -> Vec<(String, String)> {
+    fn walk(node: &DbNode, out: &mut Vec<(String, String)>) {
+        match node.kind {
+            NodeKind::Table | NodeKind::View => {
+                if !out.iter().any(|(name, _)| name == &node.name) {
+                    out.push((node.name.clone(), node.object_type.clone()));
+                }
+            }
+            _ => {
+                for child in &node.children {
+                    walk(child, out);
+                }
+            }
+        }
     }
+    let mut out = Vec::new();
+    walk(node, &mut out);
+    out
+}
+
+/// Finds a table/view node by connection and name, for completion metadata requests.
+fn find_table_node<'a>(nodes: &'a [DbNode], conn_id: &str, table: &str) -> Option<&'a DbNode> {
+    for node in nodes {
+        if matches!(node.kind, NodeKind::Table | NodeKind::View)
+            && node.conn_id == conn_id
+            && node.name.eq_ignore_ascii_case(table)
+        {
+            return Some(node);
+        }
+        if let Some(found) = find_table_node(&node.children, conn_id, table) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 impl App for Workbench {
@@ -1784,6 +2173,73 @@ pub(crate) mod tests {
         wb.delete_group(vec!["线上".into()]);
         assert_eq!(wb.config.connections[0].group, vec!["华东"]);
         assert!(wb.nodes.iter().any(|n| n.label == "华东"));
+    }
+
+    #[test]
+    fn import_connections_overwrites_same_id_and_adds_new() {
+        let _isolated = IsolatedConfig::new();
+        let mut wb = Workbench::new();
+        wb.config.connections = vec![ConnectionProfile {
+            id: "a".into(),
+            name: "旧名称".into(),
+            ..Default::default()
+        }];
+        let path = std::env::temp_dir().join(format!(
+            "rustdb-wb-import-{}-{}.json",
+            std::process::id(),
+            crate::ui::chrono_stamp()
+        ));
+        let bundle = vec![
+            ConnectionProfile { id: "a".into(), name: "新名称".into(), ..Default::default() },
+            ConnectionProfile { id: "b".into(), name: "新增".into(), ..Default::default() },
+        ];
+        config::export_connections(&path, &bundle, &[vec!["测试".into()]]).unwrap();
+        wb.load_connection_import(&path);
+        wb.apply_connection_import();
+        assert_eq!(wb.config.connections.len(), 2);
+        assert_eq!(wb.config.connections[0].name, "新名称");
+        assert!(wb.config.connections.iter().any(|c| c.id == "b"));
+        assert!(wb.config.groups.contains(&vec!["测试".to_string()]));
+        assert!(wb.nodes.iter().any(|n| n.label == "测试"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn export_sql_dialog_collects_schema_tables_and_views() {
+        let _isolated = IsolatedConfig::new();
+        let mut wb = Workbench::new();
+        let mut schema = DbNode {
+            id: "conn:c/cat:db/sch:public".into(),
+            label: "public".into(),
+            kind: NodeKind::Schema,
+            conn_id: "c".into(),
+            catalog: Some("db".into()),
+            schema: Some("public".into()),
+            name: "public".into(),
+            object_type: String::new(),
+            children_loaded: true,
+            children: Vec::new(),
+        };
+        for (name, kind, object_type) in [("t1", NodeKind::Table, "TABLE"), ("v1", NodeKind::View, "VIEW")] {
+            schema.children.push(DbNode {
+                id: format!("{}/obj:{object_type}:{name}", schema.id),
+                label: name.into(),
+                kind,
+                conn_id: "c".into(),
+                catalog: Some("db".into()),
+                schema: Some("public".into()),
+                name: name.into(),
+                object_type: object_type.into(),
+                children_loaded: false,
+                children: Vec::new(),
+            });
+        }
+        wb.begin_export_sql(&schema);
+        let dialog = wb.export_sql.unwrap();
+        assert_eq!(dialog.tables.len(), 2);
+        assert!(dialog.selected.contains("t1"));
+        assert!(dialog.selected.contains("v1"));
+        assert!(dialog.include_schema && dialog.include_data);
     }
 
     #[test]

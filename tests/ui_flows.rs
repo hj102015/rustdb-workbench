@@ -7,6 +7,7 @@ use rustdb_workbench::app::{DriverStatus, Workbench};
 use rustdb_workbench::bridge::protocol::{
     ColumnInfo, ColumnMeta, DriverInfo, QueryResult, ResultSetBlock,
 };
+use rustdb_workbench::config::ConnectionProfile;
 use rustdb_workbench::model::{
     ColumnEditor, ColumnEditMode, DataTab, SqlTab, StructureTab, Tab, TabKind,
 };
@@ -109,6 +110,32 @@ fn colors_in_main(target: &Offscreen) -> usize {
         }
     }
     colors.len()
+}
+
+#[test]
+fn connection_export_dialog_lists_connections_and_clears_selection() {
+    let _iso = Isolated::new("conn-io");
+    let mut wb = Workbench::new();
+    wb.config.connections = vec![
+        ConnectionProfile { id: "a".into(), name: "订单库".into(), ..Default::default() },
+        ConnectionProfile { id: "b".into(), name: "报表库".into(), ..Default::default() },
+    ];
+    wb.open_connections_tab();
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "导出配置", Some(Role::Button)));
+    let io = wb.conn_io.as_ref().expect("export dialog state");
+    assert_eq!(io.selected.len(), 2);
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "全不选", Some(Role::Button)));
+    assert!(wb.conn_io.as_ref().unwrap().selected.is_empty());
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "全选", Some(Role::Button)));
+    assert_eq!(wb.conn_io.as_ref().unwrap().selected.len(), 2);
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "取消", Some(Role::Button)));
+    assert!(wb.conn_io.is_none());
 }
 
 #[test]
@@ -457,6 +484,55 @@ fn refresh_with_unsaved_edits_asks_before_discarding() {
     match &wb.tabs[0].kind {
         TabKind::DataGrid(g) => assert!(g.drafts.is_empty(), "edits must be dropped after confirming"),
         _ => panic!("not a data grid"),
+    }
+}
+
+#[test]
+fn sql_editor_completion_accepts_with_enter() {
+    let _iso = Isolated::new("sql-completion");
+    let mut wb = Workbench::new();
+    wb.tabs = vec![Tab::new(0, "SQL", TabKind::SqlEditor(SqlTab {
+        sql: "SEL".into(),
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "补全", Some(Role::Button)));
+
+    // The panel offers the keyword to accept.
+    assert_eq!(node_ids(&ctx, "SELECT", Some(Role::Button)).len(), 1);
+
+    ctx.input.keys.push(cpui::Key::Enter);
+    render(&mut ctx, &mut target, &mut wb);
+    match &wb.tabs[0].kind {
+        TabKind::SqlEditor(e) => {
+            assert_eq!(e.sql, "SELECT");
+            assert!(!e.completion_open, "panel closes after accepting");
+        }
+        _ => panic!("not a SQL editor"),
+    }
+}
+
+#[test]
+fn sql_editor_completion_click_inserts_function_call() {
+    let _iso = Isolated::new("sql-completion-click");
+    let mut wb = Workbench::new();
+    wb.tabs = vec![Tab::new(0, "SQL", TabKind::SqlEditor(SqlTab {
+        sql: "COU".into(),
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "补全", Some(Role::Button)));
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "COUNT()", Some(Role::Button)));
+    match &wb.tabs[0].kind {
+        TabKind::SqlEditor(e) => {
+            assert_eq!(e.sql, "COUNT(", "function inserts its opening parenthesis");
+            assert!(!e.completion_open);
+        }
+        _ => panic!("not a SQL editor"),
     }
 }
 

@@ -2,6 +2,7 @@ pub mod connections;
 pub mod data_grid;
 pub mod settings;
 pub mod sidebar;
+pub mod sql_assist;
 pub mod sql_editor;
 pub mod structure;
 
@@ -213,6 +214,56 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
         }
     }
 
+    if wb.conn_io_pending_save {
+        wb.conn_io_pending_save = false;
+        ui.show_file_dialog(
+            "export_connections",
+            FileDialog::save_file().file_name("connections.json"),
+        );
+    }
+    if wb.conn_io_pending_open {
+        wb.conn_io_pending_open = false;
+        ui.show_file_dialog(
+            "import_connections",
+            FileDialog::open_file().filter("连接配置", &["json"]),
+        );
+    }
+    if let Some(paths) = ui.file_dialog_result("export_connections") {
+        if let Some(path) = paths.first() {
+            wb.export_connection_file(path);
+        }
+    }
+    if let Some(paths) = ui.file_dialog_result("import_connections") {
+        if let Some(path) = paths.first() {
+            wb.load_connection_import(path);
+        }
+    }
+    if wb.export_sql_pending {
+        wb.export_sql_pending = false;
+        let name = wb
+            .export_sql
+            .as_ref()
+            .map(|d| {
+                let base = d
+                    .schema
+                    .clone()
+                    .or_else(|| d.catalog.clone())
+                    .or_else(|| d.tables.first().map(|(name, _)| name.clone()))
+                    .unwrap_or_else(|| "export".into());
+                format!("{base}.sql")
+            })
+            .unwrap_or_else(|| "export.sql".into());
+        ui.show_file_dialog(
+            "export_sql",
+            FileDialog::save_file().file_name(&name).filter("SQL 脚本", &["sql"]),
+        );
+    }
+    if let Some(paths) = ui.file_dialog_result("export_sql") {
+        if let Some(path) = paths.first() {
+            wb.send_export_sql(path.to_string_lossy().to_string());
+        }
+    }
+
     ui.row().w_fill().gap(8).px(10).py(6).children(|ui| {
         if ui.button("新建连接").icon(IconName::Plus).clicked() {
             wb.begin_new_connection(Vec::new());
@@ -318,14 +369,14 @@ pub fn main_area(wb: &mut Workbench, ui: &mut Ui<'_>) {
 }
 
 fn history(wb: &mut Workbench, ui: &mut Ui<'_>) {
-    let items = wb.config.query_history.clone();
+    let items = wb.history.clone();
     ui.column().w_fill().h_fill().gap(8).p(12).children(|ui| {
         ui.row().w_fill().gap(8).children(|ui| {
             ui.heading("查询历史");
             ui.spacer();
             if ui.button("清空历史").small().clicked() {
-                wb.config.query_history.clear();
-                wb.persist();
+                wb.history.clear();
+                wb.save_history();
             }
         });
         if items.is_empty() {
@@ -625,7 +676,12 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     });
                 });
                 ui.field("CREATE TABLE 语句（可直接编辑）").children(|ui| {
-                    let resp = ui.textarea(&mut dialog.sql).mono().h(140).response();
+                    let spans = crate::ui::sql_assist::highlight_sql(ui, &dialog.sql);
+                    let mut element = ui.textarea(&mut dialog.sql).mono().h(140);
+                    for (range, color) in spans {
+                        element = element.highlight(range, color);
+                    }
+                    let resp = element.response();
                     if resp.changed() {
                         dialog.sql_edited = true;
                     }
@@ -659,8 +715,116 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
         }
     }
 
+    if wb.conn_io.is_some() && !ui.is_dialog_open("conn-io") {
+        ui.open_dialog("conn-io");
+    }
+    connections::connection_io_dialog(wb, ui);
+
+    if wb.export_sql.is_some() && !ui.is_dialog_open("export-sql") {
+        ui.open_dialog("export-sql");
+    }
+    export_sql_dialog(wb, ui);
+
     if wb.connection_dialog.is_some() {
         connections::connection_dialog(wb, ui);
+    }
+}
+
+fn export_sql_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    if wb.export_sql.is_none() {
+        return;
+    }
+    if ui.dialog_dismissed("export-sql") {
+        wb.export_sql = None;
+        return;
+    }
+    let Some(mut dialog) = wb.export_sql.clone() else { return };
+    let mut start = false;
+    let mut cancel = false;
+    let target = dialog
+        .schema
+        .clone()
+        .or_else(|| dialog.catalog.clone())
+        .unwrap_or_else(|| "当前连接".into());
+    let tables = dialog.tables.clone();
+    ui.dialog("export-sql").title("导出 SQL").children(|ui| {
+        ui.column().w_fill().gap(10).children(|ui| {
+            ui.text(format!("导出对象：{target}"))
+                .text_sm()
+                .muted();
+            ui.row().gap(16).children(|ui| {
+                ui.checkbox(&mut dialog.include_schema, "表结构");
+                ui.checkbox(&mut dialog.include_data, "数据");
+            });
+            ui.text("表结构使用 CREATE TABLE IF NOT EXISTS；Oracle / SQL Server / DB2 保留原生 CREATE。")
+                .text_sm()
+                .muted();
+            if dialog.loading && tables.is_empty() {
+                ui.text("正在读取表列表…").text_sm().muted();
+            } else if tables.is_empty() {
+                ui.empty("没有可导出的表").description("请先展开并加载该库的对象");
+            } else {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text(format!("已选 {} / {} 个对象", dialog.selected.len(), tables.len()))
+                        .text_sm()
+                        .muted();
+                    ui.spacer();
+                    if ui.button("全选").small().clicked() {
+                        dialog.selected = tables.iter().map(|(name, _)| name.clone()).collect();
+                    }
+                    if ui.button("全不选").small().clicked() {
+                        dialog.selected.clear();
+                    }
+                });
+                ui.scroll().h(220).w_fill().children(|ui| {
+                    ui.column().w_fill().gap(2).children(|ui| {
+                        for (name, kind) in &tables {
+                            let label = if kind.eq_ignore_ascii_case("VIEW")
+                                || kind.eq_ignore_ascii_case("SYSTEM VIEW")
+                            {
+                                format!("{name}（视图）")
+                            } else {
+                                name.clone()
+                            };
+                            let mut checked = dialog.selected.contains(name);
+                            ui.checkbox(&mut checked, label.as_str());
+                            if checked != dialog.selected.contains(name) {
+                                if checked {
+                                    dialog.selected.insert(name.clone());
+                                } else {
+                                    dialog.selected.remove(name);
+                                }
+                            }
+                        }
+                    });
+                });
+            }
+            ui.separator();
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.spacer();
+                if ui.button("取消").small().clicked() {
+                    cancel = true;
+                }
+                if ui.button("选择文件并导出")
+                    .primary()
+                    .small()
+                    .disabled(dialog.selected.is_empty())
+                    .clicked()
+                {
+                    start = true;
+                }
+            });
+        });
+    });
+    if cancel {
+        wb.export_sql = None;
+        ui.close_dialog("export-sql");
+    } else if start {
+        wb.export_sql = Some(dialog);
+        wb.export_sql_pending = true;
+        ui.close_dialog("export-sql");
+    } else {
+        wb.export_sql = Some(dialog);
     }
 }
 

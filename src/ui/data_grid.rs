@@ -636,12 +636,16 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
             let mut apply = false;
             ui.row().w_fill().gap(6).px(8).py(3).items_center().children(|ui| {
                 ui.text("WHERE").text_sm().muted().w(52);
-                let resp = ui
+                let spans = crate::ui::sql_assist::highlight_sql(ui, &where_clause);
+                let mut element = ui
                     .text_input(&mut where_clause)
                     .placeholder("例如 id > 100")
                     .mono()
-                    .w_fill()
-                    .response();
+                    .w_fill();
+                for (range, color) in spans {
+                    element = element.highlight(range, color);
+                }
+                let resp = element.response();
                 if resp.submitted() {
                     apply = true;
                 }

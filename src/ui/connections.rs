@@ -92,6 +92,13 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 wb.begin_new_connection(Vec::new());
                 ui.open_dialog("connection");
             }
+            if ui.button("导出配置").icon(IconName::Save).small().clicked() {
+                wb.begin_connection_export();
+                ui.open_dialog("conn-io");
+            }
+            if ui.button("导入配置").icon(IconName::FileOpen).small().clicked() {
+                wb.begin_connection_import();
+            }
         });
         ui.table(&cols, items.len()).h_fill().selected(&mut selected).show(|row, i| {
             let c = &items[i];
@@ -400,8 +407,126 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
     });
 }
 
-fn parse_props(text: &str) -> Vec<(String, String)> {
-    text.lines()
+/// "导出配置 / 导入配置" dialog: pick which saved connections to include.
+pub fn connection_io_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    if wb.conn_io.is_none() {
+        return;
+    }
+    if ui.dialog_dismissed("conn-io") {
+        wb.conn_io = None;
+        return;
+    }
+    let Some(mut io) = wb.conn_io.clone() else { return };
+    let entries: Vec<(String, String)> = match io.mode {
+        crate::app::ConnIoMode::Export => wb
+            .config
+            .connections
+            .iter()
+            .map(|c| {
+                let label = if c.group.is_empty() {
+                    c.name.clone()
+                } else {
+                    format!("{} / {}", join_group_path(&c.group), c.name)
+                };
+                (c.id.clone(), label)
+            })
+            .collect(),
+        crate::app::ConnIoMode::Import => io
+            .bundle
+            .as_ref()
+            .map(|b| {
+                b.connections
+                    .iter()
+                    .map(|c| {
+                        let suffix = if c.url.is_empty() { String::new() } else { format!("  ({})", c.url) };
+                        (c.id.clone(), format!("{}{suffix}", c.name))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    let export = io.mode == crate::app::ConnIoMode::Export;
+    let title = if export { "导出连接配置" } else { "导入连接配置" };
+    let mut submit = false;
+    let mut cancel = false;
+    ui.dialog("conn-io").title(title).children(|ui| {
+        ui.column().w_fill().gap(8).children(|ui| {
+            ui.text(if export {
+                "选择要写入配置文件的连接（包含密码，沿用本地混淆）。"
+            } else {
+                "选择要导入的连接；ID 相同的连接会被覆盖，其余为新增。"
+            })
+            .text_sm()
+            .muted();
+            if entries.is_empty() {
+                ui.empty("没有可选择的连接");
+            } else {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text(format!("已选 {} / {} 个连接", io.selected.len(), entries.len()))
+                        .text_sm()
+                        .muted();
+                    ui.spacer();
+                    if ui.button("全选").small().clicked() {
+                        io.selected = entries.iter().map(|(id, _)| id.clone()).collect();
+                    }
+                    if ui.button("全不选").small().clicked() {
+                        io.selected.clear();
+                    }
+                });
+                ui.scroll().h(260).w_fill().children(|ui| {
+                    ui.column().w_fill().gap(2).children(|ui| {
+                        for (id, label) in &entries {
+                            let mut checked = io.selected.contains(id);
+                            ui.checkbox(&mut checked, label.as_str());
+                            if checked != io.selected.contains(id) {
+                                if checked {
+                                    io.selected.insert(id.clone());
+                                } else {
+                                    io.selected.remove(id);
+                                }
+                            }
+                        }
+                    });
+                });
+            }
+            ui.separator();
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.spacer();
+                if ui.button("取消").small().clicked() {
+                    cancel = true;
+                }
+                if ui
+                    .button(if export { "导出…" } else { "导入" })
+                    .primary()
+                    .small()
+                    .disabled(io.selected.is_empty())
+                    .clicked()
+                {
+                    submit = true;
+                }
+            });
+        });
+    });
+    if cancel {
+        wb.conn_io = None;
+        ui.close_dialog("conn-io");
+    } else if submit {
+        if export {
+            // Keep the selection until the save dialog returns; close the picker now.
+            wb.conn_io = Some(io);
+            wb.conn_io_pending_save = true;
+            ui.close_dialog("conn-io");
+        } else {
+            wb.conn_io = Some(io);
+            wb.apply_connection_import();
+            ui.close_dialog("conn-io");
+        }
+    } else {
+        wb.conn_io = Some(io);
+    }
+}
+
+fn parse_props(text: &str) -> Vec<(String, String)> {    text.lines()
         .filter_map(|line| {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {

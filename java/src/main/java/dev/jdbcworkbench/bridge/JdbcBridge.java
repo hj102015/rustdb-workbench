@@ -299,6 +299,9 @@ public final class JdbcBridge {
         if ("open_table".equals(cmd)) {
             return s.openTable(p);
         }
+        if ("export_sql".equals(cmd)) {
+            return s.exportSql(p);
+        }
         if ("query".equals(cmd)) {
             return s.executeSql(Json.asString(p.get("sql"), ""),
                     Json.asLong(p.get("maxRows"), 500),
@@ -1258,8 +1261,183 @@ public final class JdbcBridge {
             return m;
         }
 
-        Map<String, Object> openTable(Map<String, Object> p) throws SQLException {
+        /** Export tables/views to a .sql file: optional DDL and/or INSERT rows. */
+        Map<String, Object> exportSql(Map<String, Object> p) throws Exception {
             String catalog = Json.asString(p.get("catalog"), null);
+            String schema = Json.asString(p.get("schema"), null);
+            List<String> names = new ArrayList<String>(Json.asStringList(p.get("tables")));
+            List<String> types = Json.asStringList(p.get("types"));
+            boolean includeSchema = Json.asBool(p.get("includeSchema"), true);
+            boolean includeData = Json.asBool(p.get("includeData"), true);
+            String file = Json.asString(p.get("file"), "");
+            if (file.isEmpty()) throw new SQLException("导出文件路径为空");
+            if (!includeSchema && !includeData) throw new SQLException("请至少选择表结构或数据");
+            if (names.isEmpty()) {
+                for (Map<String, Object> o : objects(catalog, schema,
+                        Arrays.asList("TABLE", "VIEW"))) {
+                    String name = Json.asString(o.get("name"), "");
+                    if (!name.isEmpty()) {
+                        names.add(name);
+                        types.add(Json.asString(o.get("type"), "TABLE"));
+                    }
+                }
+            }
+            List<String> failed = new ArrayList<String>();
+            long rows = 0;
+            java.io.Writer out = new java.io.BufferedWriter(
+                    new java.io.OutputStreamWriter(new java.io.FileOutputStream(file),
+                            StandardCharsets.UTF_8));
+            try {
+                out.write("-- RustDB Workbench SQL export\n");
+                out.write("-- generated: " + new Timestamp(System.currentTimeMillis()) + "\n\n");
+                for (int i = 0; i < names.size(); i++) {
+                    String name = names.get(i);
+                    String type = i < types.size() ? types.get(i) : "TABLE";
+                    try {
+                        out.write("-- ------------------------------\n-- " + name
+                                + "\n-- ------------------------------\n");
+                        if (includeSchema) {
+                            String ddlSql = Json.asString(
+                                    ddl(catalog, schema, name, type).get("sql"), "").trim();
+                            ddlSql = addIfNotExists(ddlSql);
+                            if (!ddlSql.isEmpty()) {
+                                out.write(ddlSql);
+                                if (!ddlSql.endsWith(";")) out.write(";");
+                                out.write("\n\n");
+                            }
+                        }
+                        if (includeData) {
+                            rows += writeInserts(out, catalog, schema, name);
+                        }
+                    } catch (Throwable t) {
+                        failed.add(name + ": " + t.getMessage());
+                    }
+                }
+                out.flush();
+            } finally {
+                try { out.close(); } catch (Throwable ignored) {}
+            }
+            Map<String, Object> result = Json.map();
+            result.put("file", file);
+            result.put("tables", names.size() - failed.size());
+            result.put("rows", rows);
+            result.put("bytes", new File(file).length());
+            result.put("failed", failed);
+            return result;
+        }
+
+        /**
+         * Adds `IF NOT EXISTS` where the dialect supports it. Oracle, SQL Server and DB2
+         * keep the plain CREATE emitted by their metadata so the script stays valid.
+         */
+        private String addIfNotExists(String sql) {
+            String s = sql == null ? "" : sql.trim();
+            if (s.isEmpty() || s.toUpperCase(Locale.ROOT).contains("IF NOT EXISTS")) return s;
+            boolean supported = product.contains("mysql") || product.contains("mariadb")
+                    || product.contains("postgres") || product.contains("sqlite")
+                    || product.contains("h2") || product.contains("clickhouse");
+            if (!supported) return s;
+            String upper = s.toUpperCase(Locale.ROOT);
+            for (String prefix : new String[] { "CREATE TABLE", "CREATE VIEW" }) {
+                if (upper.startsWith(prefix)) {
+                    return s.substring(0, prefix.length()) + " IF NOT EXISTS"
+                            + s.substring(prefix.length());
+                }
+            }
+            return s;
+        }
+
+        private long writeInserts(java.io.Writer out, String catalog, String schema, String table)
+                throws Exception {
+            String q = quoteIdent(catalog, schema, table);
+            Statement st = conn.createStatement(
+                    ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY);
+            long rows = 0;
+            try {
+                try {
+                    st.setFetchSize(product.contains("mysql") ? Integer.MIN_VALUE : 1000);
+                } catch (Throwable ignored) {
+                    // Drivers without streaming support fall back to their default.
+                }
+                ResultSet rs = st.executeQuery("SELECT * FROM " + q);
+                try {
+                    ResultSetMetaData md = rs.getMetaData();
+                    int count = md.getColumnCount();
+                    StringBuilder cols = new StringBuilder();
+                    for (int i = 1; i <= count; i++) {
+                        if (i > 1) cols.append(", ");
+                        cols.append(quoteSimple(md.getColumnName(i)));
+                    }
+                    String head = "INSERT INTO " + q + " (" + cols + ") VALUES (";
+                    while (rs.next()) {
+                        StringBuilder line = new StringBuilder(head);
+                        for (int i = 1; i <= count; i++) {
+                            if (i > 1) line.append(", ");
+                            line.append(literal(rs.getObject(i)));
+                        }
+                        line.append(");\n");
+                        out.write(line.toString());
+                        rows++;
+                        if (rows % 500 == 0) out.flush();
+                    }
+                } finally {
+                    try { rs.close(); } catch (Throwable ignored) {}
+                }
+            } finally {
+                try { st.close(); } catch (Throwable ignored) {}
+            }
+            out.write("\n");
+            return rows;
+        }
+
+        private String literal(Object value) throws Exception {
+            if (value == null) return "NULL";
+            if (value instanceof byte[]) return hexLiteral((byte[]) value);
+            if (value instanceof Boolean) {
+                boolean word = product.contains("postgres") || product.contains("h2")
+                        || product.contains("sqlite");
+                if (word) return ((Boolean) value) ? "TRUE" : "FALSE";
+                return ((Boolean) value) ? "1" : "0";
+            }
+            if (value instanceof BigDecimal) return ((BigDecimal) value).toPlainString();
+            if (value instanceof Number) return String.valueOf(value);
+            if (value instanceof Timestamp || value instanceof Time
+                    || value instanceof java.sql.Date) {
+                return quoteLiteral(String.valueOf(value));
+            }
+            if (value instanceof java.sql.Blob) {
+                java.sql.Blob blob = (java.sql.Blob) value;
+                return hexLiteral(blob.getBytes(1, (int) blob.length()));
+            }
+            if (value instanceof java.sql.Clob) {
+                java.sql.Clob clob = (java.sql.Clob) value;
+                return quoteLiteral(clob.getSubString(1, (int) clob.length()));
+            }
+            if (value instanceof java.io.Reader) {
+                java.io.Reader reader = (java.io.Reader) value;
+                StringBuilder sb = new StringBuilder();
+                char[] buf = new char[4096];
+                int n;
+                while ((n = reader.read(buf)) != -1) sb.append(buf, 0, n);
+                reader.close();
+                return quoteLiteral(sb.toString());
+            }
+            return quoteLiteral(String.valueOf(value));
+        }
+
+        private String hexLiteral(byte[] bytes) {
+            String hex = hex(bytes);
+            if (product.contains("sqlserver")) return "0x" + hex;
+            if (product.contains("oracle")) return "HEXTORAW('" + hex + "')";
+            if (product.contains("postgres")) return "'\\x" + hex + "'";
+            return "X'" + hex + "'";
+        }
+
+        private static String quoteLiteral(String text) {
+            return "'" + text.replace("'", "''") + "'";
+        }
+
+        Map<String, Object> openTable(Map<String, Object> p) throws SQLException {            String catalog = Json.asString(p.get("catalog"), null);
             String schema = Json.asString(p.get("schema"), null);
             String table = Json.asString(p.get("table"), "");
             if (table.isEmpty()) throw new SQLException("Table name is empty");

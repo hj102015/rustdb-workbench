@@ -19,9 +19,10 @@ RustDB Workbench 是基于 **Rust + CPUI + Java JDBC** 的轻量级跨平台数�
 
 ## 功能
 
-- **连接管理**：内置常见数据库与信创数据库 JDBC URL 模板；支持无限层级分组（新建/重命名/删除子分组）、只读连接、生产环境标记、连接测试与保存密码开关。
+- **连接管理**：内置常见数据库与信创数据库 JDBC URL 模板；支持无限层级分组（新建/重命名/删除子分组）、只读连接、生产环境标记、连接测试与保存密码开关。支持按某个 / 部分 / 全部连接**导出配置**与**导入配置**：导出文件包含密码（沿用本地混淆），导入时 ID 相同覆盖、不同新增。
 - **对象浏览器**：连接 → Catalog/Database → Schema → 表/视图/存储过程/函数，按需懒加载，支持关键字搜索与右键菜单。表与视图在树中是叶子节点，不展开列/索引；字段、索引、外键与 DDL 统一在「结构」标签页查看（右键「查看结构 / DDL」或数据页「结构」按钮打开）。
-- **SQL 编辑器**：多连接切换、执行全部 / 运行选中语句、执行计划、SQL 关键字格式化、多结果集标签、结果排序与 CSV 导出、查询历史；执行中可点「停止」通过 `Statement.cancel()` 中断语句。
+- **SQL 导出**：右键库 / Schema 或单张表选择「导出 SQL…」，可勾选要导出的表以及「表结构」「数据」。表结构统一输出 `CREATE TABLE IF NOT EXISTS`（Oracle / SQL Server / DB2 等不支持该语法的方言保留原生 `CREATE`），数据逐表生成 `INSERT`；VIEW 也可导出结构或数据。
+- **SQL 编辑器**：多连接切换、执行全部 / 运行选中语句、执行计划、SQL 关键字格式化、多结果集标签、结果排序与 CSV 导出、查询历史；执行中可点「停止」通过 `Statement.cancel()` 中断语句。编辑器带 SQL 语法高亮，以及基于关键字、函数、对象树表名与列信息（`别名.` 触发）的补全：输入两个字符或按 `Ctrl+Space` 自动弹出，`↑/↓` 选择、`Tab`/`Enter` 接受、`Esc` 关闭；数据页的 WHERE 输入框与「新建表」的 CREATE TABLE 语句同样有高亮。查询历史单独保存在 `history.json`，最多保留 200 条，不再写入 `config.json`。
 - **数据网格**：WHERE / ORDER BY / LIMIT 过滤、分页、排序、行选中、导出 CSV（带 UTF-8 BOM）。单元格编辑支持单击/双击进入，Enter / Shift+Enter 上下移动，Tab / Shift+Tab 左右移动，Esc 取消；右键菜单或工具栏可「恢复本格原值」「设为 NULL」「设为空字符串」；支持新增行与删除行。保存时统一生成可审查的 `UPDATE` / `INSERT` / `DELETE`，不直接写库；刷新、翻页、修改筛选前若有未保存的修改会先确认，避免草稿错位到别的行。
 - **表结构**：字段、索引、外键、DDL 视图与复制。
 - **安全**：只读连接逐条校验脚本中的每条语句（含 `WITH ... DELETE`、`EXPLAIN ANALYZE`、`SELECT ... INTO`、`SELECT 1; DROP ...` 等绕法）；生产连接的写入/危险 SQL 二次确认；本地配置仅做简单混淆（非强加密，敏感环境请关闭“记住密码”）。配置解析失败时会先把原文件备份为 `config.broken-<时间戳>.json` 再以空配置启动，不会静默覆盖。
@@ -38,10 +39,10 @@ RustDB Workbench 是基于 **Rust + CPUI + Java JDBC** 的轻量级跨平台数�
 
 配置保存在：
 
-- Windows：`%APPDATA%\RustDBWorkbench\config.json`
-- Linux / 银河麒麟：`~/.config/RustDBWorkbench/config.json`
+- Windows：`%APPDATA%\RustDBWorkbench\config.json`（查询历史在 `history.json`）
+- Linux / 银河麒麟：`~/.config/RustDBWorkbench/config.json`（查询历史在 `history.json`）
 
-首次启动会自动迁移旧版 `JdbcWorkbench\config.json`，已保存的连接与密码不会丢失。
+首次启动会自动迁移旧版 `JdbcWorkbench\config.json`，已保存的连接与密码不会丢失；旧版 `config.json` 中的查询历史会一次性迁移到 `history.json`，之后不再写回配置文件。
 
 ## 构建
 
@@ -137,3 +138,4 @@ Java 桥接渲染异常时，可设置 `RUSTDBWORKBENCH_DEBUG=1` 将 Java stderr
 - `DDL` 优先尝试 `SHOW CREATE TABLE`，不支持时依据 JDBC 元数据生成简易 `CREATE TABLE`。
 - 结果集受「每页行数」限制，超大表请使用 WHERE 条件分批查询。
 - 取消语句依赖驱动的 `Statement.cancel()` 实现；元数据类请求（对象树、字段列表）无法中断。
+- SQL 补全的列补全依赖表元数据：打开过数据页/结构页的表直接可用；未打开的表在输入 `别名.` 后会在后台请求一次 `columns`，返回后再次触发补全即可看到列名。
