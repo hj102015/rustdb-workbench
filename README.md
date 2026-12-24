@@ -1,6 +1,6 @@
 # RustDB Workbench（Rust 数据库工作台）
 
-RustDB Workbench 是基于 **Rust + CPUI + Java JDBC** 的轻量级跨平台数据库工作台，界面与功能对标 [DBX](https://dbxio.com/)：连接管理、对象树、SQL 编辑器、数据网格、表结构与 DDL、查询历史、导入导出与写入保护。
+RustDB Workbench 是基于 **Rust + CPUI + Java JDBC** 的轻量级跨平台数据库工作台：连接管理、对象树、SQL 编辑器、数据网格、表结构与 DDL、查询历史、导入导出与写入保护。
 
 ## 架构与平台适配
 
