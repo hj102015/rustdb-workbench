@@ -91,11 +91,17 @@ jobs:
           cp resources/jdbc-bridge.jar "$DIST/"
           cp java/src/main/java/dev/jdbcworkbench/bridge/JdbcBridge.java "$DIST/JdbcBridge.java"
           cp README.md "$DIST/"
+          bash scripts/package-deb.sh "$DIST"
           tar -czf "dist-${{ matrix.platform }}.tar.gz" -C dist "RustDBWorkbench-${{ matrix.platform }}"
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.platform }}
           path: dist-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.platform }}
+          path: dist/rustdb-workbench_*_*.deb
           if-no-files-found: error
 
   commit-and-push:

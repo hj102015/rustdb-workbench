@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=RustDB Workbench
+Name[zh_CN]=RustDB 数据库工作台
+GenericName=Database Workbench
+GenericName[zh_CN]=数据库工作台
+Comment=Lightweight JDBC database workbench
+Comment[zh_CN]=轻量级 JDBC 数据库工作台
+Exec=rustdb-workbench
+Icon=rustdb-workbench
+Terminal=false
+Categories=Development;Database;
+Keywords=sql;database;jdbc;mysql;postgresql;oracle;
+StartupNotify=true
+StartupWMClass=rustdb-workbench

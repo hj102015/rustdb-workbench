@@ -159,7 +159,7 @@ pub fn menu_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             }
             ui.menu_separator();
             if ui.menu_item("重启 Java JDBC 桥接").icon(IconName::Refresh).clicked() {
-                wb.restart_bridge = true;
+                wb.restart_bridge();
             }
         });
         ui.menu("帮助").children(|ui| {
@@ -398,6 +398,28 @@ pub fn status_bar(wb: &Workbench, ui: &mut Ui<'_>) {
 }
 
 pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    // A refresh / page / filter change waits here when the data grid has unsaved edits.
+    if wb.pending_data_reload.is_some() && !ui.is_dialog_open("discard-data") {
+        ui.open_dialog("discard-data");
+    }
+    if let Some(req) = wb.pending_data_reload.clone() {
+        if ui.dialog_dismissed("discard-data") {
+            wb.pending_data_reload = None;
+        }
+        let confirmed = ui
+            .alert_dialog("discard-data", "放弃未保存的数据修改？")
+            .description(
+                "当前数据页有未保存的单元格修改、新增行或删除行。\n继续刷新 / 翻页 / 更改筛选会丢弃这些修改。",
+            )
+            .confirm("放弃并继续")
+            .danger()
+            .confirmed();
+        if confirmed {
+            wb.pending_data_reload = None;
+            wb.apply_data_reload(req);
+        }
+    }
+
     // CPUI only shows a dialog after `open_dialog`, even when its trigger is app state.
     if wb.confirm_sql.is_some() && !ui.is_dialog_open("confirm-sql") {
         ui.open_dialog("confirm-sql");

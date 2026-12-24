@@ -236,12 +236,15 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     .as_ref()
                     .map(|p| p.db_type.clone())
                     .unwrap_or_default();
-                let expected = preset_by_label(&db_type)
-                    .map(|(_, class, _)| class)
-                    .unwrap_or("");
+                let expected = wb.driver_class_for(&db_type);
+                let custom = wb.custom_driver_class(&db_type).is_some();
                 match wb.driver_status(&db_type) {
                     crate::app::DriverStatus::Ready => {
-                        format!("「{db_type}」驱动 JAR 已就绪，将自动使用对应类型的驱动")
+                        if custom {
+                            format!("「{db_type}」驱动已就绪，将使用自定义驱动类 {expected}")
+                        } else {
+                            format!("「{db_type}」驱动 JAR 已就绪，将自动使用对应类型的驱动")
+                        }
                     }
                     crate::app::DriverStatus::MissingJar => format!(
                         "「{db_type}」尚未配置 JAR，请到「设置 / JDBC 驱动管理」添加"
@@ -418,11 +421,12 @@ fn send_connect_request(wb: &mut Workbench, profile: &ConnectionProfile, test: b
         }
     }
     let session = if test { "__test__" } else { profile.id.as_str() };
+    let driver = wb.effective_driver(&profile.db_type, &profile.driver);
     let params = json!({
         "session": session,
         "dbType": profile.db_type,
         "url": profile.url,
-        "driver": profile.driver,
+        "driver": driver,
         "user": profile.user,
         "password": profile.password,
         "properties": serde_json::Value::Object(props),

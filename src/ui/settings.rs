@@ -8,7 +8,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
     ui.scroll().w_fill().h_fill().children(|ui| {
         ui.column().w_fill().gap(14).p(16).children(|ui| {
             ui.heading("设置");
-            ui.text("Java 运行时与 JDBC 驱动路径只需配置一次，保存后自动重启 JDBC 桥接。")
+            ui.text("Java 运行时与 JDBC 驱动路径只需配置一次；点击「保存并重启 JDBC 桥接」会立即生效，无需重启工具。")
                 .muted();
 
             // ---- Java path ----
@@ -57,7 +57,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
             ui.card().w_fill().children(|ui| {
                 ui.column().w_fill().gap(10).p(12).children(|ui| {
                     ui.text("JDBC 驱动管理").font_medium();
-                    ui.text("先选择数据库类型，再为该类型添加 JAR 或目录（可添加多个，目录会递归扫描）。每种类型独立加载，创建连接时自动使用对应类型关联的 JAR。")
+                    ui.text("先选择数据库类型，再为该类型添加 JAR 或目录（可添加多个，目录会递归扫描）。驱动类默认使用内置值，可改成厂商 JAR 中的类名；典型场景是 JAR 中没有 META-INF/services 描述或类名与内置不一致。")
                         .text_sm()
                         .muted();
 
@@ -90,16 +90,40 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
                         ui.text("数据库类型").w(96).text_sm().muted();
                         if ui.select(&mut selected, &types).w(220).changed() {
-                            wb.settings_driver_type = type_keys[selected].clone();
+                            wb.select_driver_type(type_keys[selected].clone());
                         }
                     });
                     let db_type = wb.settings_driver_type.clone();
-                    let expected = preset_by_label(&db_type)
+                    let preset_default = preset_by_label(&db_type)
                         .map(|(_, class, _)| class)
                         .unwrap_or("");
+                    let edited_class = wb.settings_driver_class_edit.trim().to_string();
+                    let expected = if edited_class.is_empty() {
+                        preset_default.to_string()
+                    } else {
+                        edited_class.clone()
+                    };
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.text("驱动类").w(96).text_sm().muted();
+                        ui.text_input(&mut wb.settings_driver_class_edit)
+                            .mono()
+                            .w(360)
+                            .placeholder(if preset_default.is_empty() {
+                                "驱动类全名，例如 com.vendor.Driver"
+                            } else {
+                                preset_default
+                            });
+                        if preset_default.is_empty() {
+                            ui.text("留空则按 JDBC URL 自动匹配").text_sm().muted();
+                        } else {
+                            ui.text(format!("留空则使用内置默认 {}", preset_default))
+                                .text_sm()
+                                .muted();
+                        }
+                    });
                     ui.text(format!(
                         "预期驱动类: {}",
-                        if expected.is_empty() { "（自定义）" } else { expected }
+                        if expected.is_empty() { "（自定义）" } else { expected.as_str() }
                     ))
                     .text_sm()
                     .muted();
@@ -107,7 +131,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         DriverStatus::Ready => format!("驱动已就绪：{}", expected),
                         DriverStatus::MissingJar => "尚未关联 JAR：创建该类型连接时会提醒配置".into(),
                         DriverStatus::MissingClass => {
-                            format!("已关联路径，但未发现驱动类 {}", expected)
+                            format!("已关联路径，但未发现驱动类 {}（可在此修改驱动类）", expected)
                         }
                     };
                     ui.text(status).text_sm();
@@ -164,6 +188,14 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     }
                     if wb.settings_driver_bindings.get(&db_type)
                         != wb.config.settings.driver_bindings.get(&db_type)
+                        || wb.settings_driver_class_edit.trim()
+                            != wb
+                                .config
+                                .settings
+                                .driver_classes
+                                .get(&db_type)
+                                .map(|s| s.trim())
+                                .unwrap_or("")
                     {
                         ui.text("驱动关联有未保存的变更，请点击「保存并重启 JDBC 桥接」")
                             .text_sm()
@@ -267,9 +299,13 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
 }
 
 fn apply_settings(wb: &mut Workbench) {
+    wb.store_driver_class_edit();
     wb.config.settings.java_path = wb.settings_java_edit.trim().to_string();
     wb.config.settings.driver_bindings = wb.settings_driver_bindings.clone();
+    wb.config.settings.driver_classes = wb.settings_driver_classes.clone();
     wb.persist();
-    wb.restart_bridge = true;
+    // Restart right here: CPUI only runs `App::update` on wake events, so a deferred restart
+    // never happened and the newly added JARs stayed invisible until the tool was restarted.
     wb.status = "正在应用 Java / JDBC 驱动设置…".into();
+    wb.restart_bridge();
 }

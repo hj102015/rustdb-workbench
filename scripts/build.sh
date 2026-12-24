@@ -29,3 +29,9 @@ cp resources/jdbc-bridge.jar "$DIST/"
 cp java/src/main/java/dev/jdbcworkbench/bridge/JdbcBridge.java "$DIST/JdbcBridge.java"
 cp README.md "$DIST/"
 echo "Packaged: $DIST"
+
+if command -v dpkg-deb >/dev/null 2>&1; then
+    "$(dirname "$0")/package-deb.sh" "$DIST"
+else
+    echo "提示：未找到 dpkg-deb，跳过 .deb 打包（$DIST 仍可直接运行）" >&2
+fi

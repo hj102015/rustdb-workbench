@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::bridge::protocol::{ColumnInfo, ForeignKeyInfo, IndexInfo, QueryResult};
 
@@ -133,6 +133,12 @@ pub struct DataTab {
     pub cell_input: String,
     /// Unsaved cell edits, keyed by (row index in `block.rows`, column index).
     pub drafts: BTreeMap<(usize, usize), Option<String>>,
+    /// New rows added in the grid, one value per result column (None = still empty).
+    pub new_rows: Vec<Vec<Option<String>>>,
+    /// Unsaved edits inside `new_rows`, keyed by (new row index, column index).
+    pub insert_drafts: BTreeMap<(usize, usize), Option<String>>,
+    /// Existing rows marked for deletion (indices into `block.rows`).
+    pub deleted_rows: BTreeSet<usize>,
 }
 
 impl Default for DataTab {
@@ -161,6 +167,9 @@ impl Default for DataTab {
             edit_cell: None,
             cell_input: String::new(),
             drafts: BTreeMap::new(),
+            new_rows: Vec::new(),
+            insert_drafts: BTreeMap::new(),
+            deleted_rows: BTreeSet::new(),
         }
     }
 }

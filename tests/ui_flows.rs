@@ -305,6 +305,162 @@ fn data_grid_ctrl_s_generates_update_and_confirmation() {
 }
 
 #[test]
+fn data_grid_insert_and_delete_statements() {
+    let _iso = Isolated::new("data-insert");
+    let mut wb = Workbench::new();
+    wb.conn_quote.insert("test".into(), "`".into());
+    wb.connected.insert("test".into());
+    wb.tabs = vec![Tab::new(0, "数据 · users", TabKind::DataGrid(DataTab {
+        conn_id: "test".into(),
+        catalog: Some("qiluoopen".into()),
+        table: "users".into(),
+        result: Some(QueryResult {
+            statements: vec![ResultSetBlock {
+                columns: vec![
+                    ColumnMeta { name: "id".into(), ..Default::default() },
+                    ColumnMeta { name: "name".into(), ..Default::default() },
+                ],
+                rows: vec![vec![Some("1".into()), Some("Alice".into())]],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        pk_columns: vec!["id".into()],
+        editing: true,
+        new_rows: vec![vec![None, None]],
+        insert_drafts: [((0usize, 1usize), Some("Bob".to_string()))].into_iter().collect(),
+        deleted_rows: [0usize].into_iter().collect(),
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "保存 (Ctrl+S)", Some(Role::Button)));
+    let confirm = wb.confirm_sql.as_ref().expect("confirmation dialog SQL");
+    assert!(
+        confirm.sql.contains("INSERT INTO `qiluoopen`.`users` (`name`) VALUES ('Bob')"),
+        "{}",
+        confirm.sql
+    );
+    assert!(
+        confirm.sql.contains("DELETE FROM `qiluoopen`.`users` WHERE `id` = '1'"),
+        "{}",
+        confirm.sql
+    );
+}
+
+#[test]
+fn data_grid_tab_and_enter_move_the_cell_editor() {
+    let _iso = Isolated::new("data-keys");
+    let mut wb = Workbench::new();
+    wb.conn_quote.insert("test".into(), "`".into());
+    wb.tabs = vec![Tab::new(0, "数据 · users", TabKind::DataGrid(DataTab {
+        conn_id: "test".into(),
+        table: "users".into(),
+        result: Some(QueryResult {
+            statements: vec![ResultSetBlock {
+                columns: vec![
+                    ColumnMeta { name: "id".into(), ..Default::default() },
+                    ColumnMeta { name: "name".into(), ..Default::default() },
+                ],
+                rows: vec![
+                    vec![Some("1".into()), Some("Alice".into())],
+                    vec![Some("2".into()), Some("Carol".into())],
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        pk_columns: vec!["id".into()],
+        editing: true,
+        edit_cell: Some((0, 0)),
+        cell_input: "1".into(),
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+    let editor = |wb: &Workbench| match &wb.tabs[0].kind {
+        TabKind::DataGrid(g) => (g.edit_cell, g.cell_input.clone()),
+        _ => panic!("not a data grid"),
+    };
+    assert_eq!(editor(&wb), (Some((0, 0)), "1".into()));
+
+    // Tab commits and moves one column right.
+    ctx.input.keys.push(cpui::Key::Tab);
+    render(&mut ctx, &mut target, &mut wb);
+    assert_eq!(editor(&wb), (Some((0, 1)), "Alice".into()));
+
+    // Enter commits and moves one row down in the same column.
+    ctx.input.keys.push(cpui::Key::Enter);
+    render(&mut ctx, &mut target, &mut wb);
+    assert_eq!(editor(&wb), (Some((1, 1)), "Carol".into()));
+
+    // Shift+Enter moves back up.
+    ctx.input.shift = true;
+    ctx.input.keys.push(cpui::Key::Enter);
+    render(&mut ctx, &mut target, &mut wb);
+    ctx.input.shift = false;
+    assert_eq!(editor(&wb), (Some((0, 1)), "Alice".into()));
+
+    // Escape stops editing without touching the value.
+    ctx.input.keys.push(cpui::Key::Escape);
+    render(&mut ctx, &mut target, &mut wb);
+    assert_eq!(editor(&wb).0, None);
+    match &wb.tabs[0].kind {
+        TabKind::DataGrid(g) => assert!(g.drafts.is_empty()),
+        _ => panic!("not a data grid"),
+    }
+}
+
+#[test]
+fn refresh_with_unsaved_edits_asks_before_discarding() {
+    let _iso = Isolated::new("data-guard");
+    let mut wb = Workbench::new();
+    wb.conn_quote.insert("test".into(), "`".into());
+    let mut drafts = std::collections::BTreeMap::new();
+    drafts.insert((0, 1), Some("Bob".into()));
+    wb.tabs = vec![Tab::new(0, "数据 · users", TabKind::DataGrid(DataTab {
+        conn_id: "test".into(),
+        catalog: Some("qiluoopen".into()),
+        table: "users".into(),
+        result: Some(QueryResult {
+            statements: vec![ResultSetBlock {
+                columns: vec![
+                    ColumnMeta { name: "id".into(), ..Default::default() },
+                    ColumnMeta { name: "name".into(), ..Default::default() },
+                ],
+                rows: vec![vec![Some("1".into()), Some("Alice".into())]],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        pk_columns: vec!["id".into()],
+        editing: true,
+        drafts,
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "刷新", Some(Role::Button)));
+    assert!(wb.pending_data_reload.is_some(), "reload must wait for confirmation");
+    assert_eq!(
+        node_ids(&ctx, "放弃未保存的数据修改？", Some(Role::Dialog)).len(),
+        1,
+        "discard dialog must be visible"
+    );
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "放弃并继续", Some(Role::Button)));
+    assert!(wb.pending_data_reload.is_none());
+    match &wb.tabs[0].kind {
+        TabKind::DataGrid(g) => assert!(g.drafts.is_empty(), "edits must be dropped after confirming"),
+        _ => panic!("not a data grid"),
+    }
+}
+
+#[test]
 fn sql_editor_format_and_run_selection() {
     let _iso = Isolated::new("sql");
     let mut wb = Workbench::new();
@@ -400,10 +556,11 @@ fn settings_preferences_save_persists_values() {
     render(&mut ctx, &mut target, &mut wb);
 
     let inputs = text_inputs(&ctx);
-    // 0 = sidebar search, 1 = java path, 2 = driver paths, 3 = page size, 4 = timeout.
-    assert!(inputs.len() >= 5, "expected settings inputs");
-    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[3], "321"));
-    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[4], "77"));
+    // 0 = sidebar search, 1 = java path, 2 = driver class, 3 = driver paths,
+    // 4 = page size, 5 = timeout.
+    assert!(inputs.len() >= 6, "expected settings inputs");
+    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[4], "321"));
+    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[5], "77"));
     assert_eq!(wb.settings_page_size_edit, "321");
     assert_eq!(wb.settings_timeout_edit, "77");
     assert!(click_label(&mut ctx, &mut target, &mut wb, "保存偏好", Some(Role::Button)));
@@ -503,9 +660,10 @@ fn driver_manager_maps_database_type_to_jar_paths() {
     render(&mut ctx, &mut target, &mut wb);
 
     let inputs = text_inputs(&ctx);
-    // 0 = sidebar search, 1 = java path, 2 = driver path, 3 = page size, 4 = timeout.
-    assert!(inputs.len() >= 5, "expected settings inputs");
-    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[2], "/opt/jdbc/opengauss-jdbc.jar"));
+    // 0 = sidebar search, 1 = java path, 2 = driver class, 3 = driver path,
+    // 4 = page size, 5 = timeout.
+    assert!(inputs.len() >= 6, "expected settings inputs");
+    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[3], "/opt/jdbc/opengauss-jdbc.jar"));
     assert!(click_label(&mut ctx, &mut target, &mut wb, "添加路径", Some(Role::Button)));
     assert_eq!(
         wb.settings_driver_bindings["openGauss"],
@@ -522,6 +680,43 @@ fn driver_manager_maps_database_type_to_jar_paths() {
     wb.drivers.push(DriverInfo {
         group: "openGauss".into(),
         class_name: "org.opengauss.Driver".into(),
+        ..Default::default()
+    });
+    assert_eq!(wb.driver_status("openGauss"), DriverStatus::Ready);
+}
+
+#[test]
+fn driver_manager_custom_class_is_saved_and_used() {
+    let _iso = Isolated::new("driver-class");
+    let mut wb = Workbench::new();
+    wb.open_settings_tab();
+    wb.select_driver_type("openGauss".into());
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    let inputs = text_inputs(&ctx);
+    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[2], "com.vendor.OpenGaussDriver"));
+    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[3], "/opt/jdbc/opengauss-jdbc.jar"));
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "添加路径", Some(Role::Button)));
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "保存并重启 JDBC 桥接", Some(Role::Button)));
+
+    assert_eq!(
+        wb.config.settings.driver_classes["openGauss"],
+        "com.vendor.OpenGaussDriver"
+    );
+    // A custom class replaces the built-in default on connect, while an explicit
+    // per-connection class still wins.
+    assert_eq!(
+        wb.effective_driver("openGauss", "org.opengauss.Driver"),
+        "com.vendor.OpenGaussDriver"
+    );
+    assert_eq!(wb.effective_driver("openGauss", "ml.Custom"), "ml.Custom");
+    assert_eq!(wb.driver_status("openGauss"), DriverStatus::MissingClass);
+
+    wb.drivers.push(DriverInfo {
+        group: "openGauss".into(),
+        class_name: "com.vendor.OpenGaussDriver".into(),
         ..Default::default()
     });
     assert_eq!(wb.driver_status("openGauss"), DriverStatus::Ready);

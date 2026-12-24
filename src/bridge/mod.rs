@@ -130,9 +130,17 @@ impl BridgeClient {
             .filter(|p| !p.trim().is_empty())
             .map(|p| Value::String(discover::absolutize(p)))
             .collect();
+        let mut classes = serde_json::Map::new();
+        for (db_type, class) in &settings.driver_classes {
+            let class = class.trim();
+            if !class.is_empty() {
+                classes.insert(db_type.clone(), Value::String(class.to_string()));
+            }
+        }
         let configure_id = self.send("configure", json!({
             "driverGroups": Value::Object(groups),
             "driverPaths": legacy,
+            "driverClasses": Value::Object(classes),
         }))?;
         let info_id = self.send("info", json!({}))?;
         Ok((configure_id, info_id))

@@ -51,7 +51,7 @@ import java.util.jar.JarFile;
 
 public final class JdbcBridge {
 
-    private static final String BRIDGE_VERSION = "0.1.0";
+    private static final String BRIDGE_VERSION = "0.2.0";
     private static final PrintStream OUT = protocolOut();
 
     private static PrintStream protocolOut() {
@@ -194,17 +194,21 @@ public final class JdbcBridge {
         if ("configure".equals(cmd)) {
             closeDriverGroups();
             Map<String, Object> groups = Json.asObject(p.get("driverGroups"));
+            Map<String, Object> classes = Json.asObject(p.get("driverClasses"));
             for (Map.Entry<String, Object> e : groups.entrySet()) {
                 String key = e.getKey() == null ? "" : e.getKey().trim();
                 if (key.isEmpty()) continue;
+                // A user-configured class is loaded explicitly, so jars without a
+                // META-INF/services entry and non-preset driver classes still work.
+                String configuredClass = Json.asString(classes.get(key), "");
                 DriverRegistry reg = new DriverRegistry(key);
-                reg.scan(Json.asStringList(e.getValue()));
+                reg.scan(Json.asStringList(e.getValue()), configuredClass);
                 driverGroups.put(key, reg);
             }
             List<String> legacy = Json.asStringList(p.get("driverPaths"));
             if (!legacy.isEmpty() && !driverGroups.containsKey("__legacy__")) {
                 DriverRegistry reg = new DriverRegistry("__legacy__");
-                reg.scan(legacy);
+                reg.scan(legacy, "");
                 driverGroups.put("__legacy__", reg);
             }
             Map<String, Object> info = new LinkedHashMap<String, Object>();
@@ -682,6 +686,7 @@ public final class JdbcBridge {
     static final class DriverRegistry {
         private final String group;
         private URLClassLoader loader;
+        private String configuredClass = "";
         private final List<DriverEntry> entries = new ArrayList<DriverEntry>();
 
         DriverRegistry(String group) {
@@ -692,7 +697,12 @@ public final class JdbcBridge {
             return entries.isEmpty();
         }
 
-        void scan(List<String> paths) {
+        /**
+         * Loads every jar under `paths` and, when `configuredClass` is set, explicitly loads that
+         * driver class even if the jar has no service descriptor and no built-in preset matches.
+         */
+        void scan(List<String> paths, String configuredClass) {
+            this.configuredClass = configuredClass == null ? "" : configuredClass.trim();
             List<URL> urls = new ArrayList<URL>();
             List<File> jars = new ArrayList<File>();
             for (String raw : paths) {
@@ -713,6 +723,40 @@ public final class JdbcBridge {
             for (File jar : jars) {
                 loadFromJar(jar);
             }
+            if (!this.configuredClass.isEmpty() && findEntry(this.configuredClass) == null) {
+                loadConfiguredClass(this.configuredClass);
+            }
+        }
+
+        private DriverEntry findEntry(String className) {
+            for (DriverEntry e : entries) {
+                if (e.className.equals(className)) return e;
+            }
+            return null;
+        }
+
+        private void loadConfiguredClass(String className) {
+            try {
+                Class<?> cls = Class.forName(className, true, loader);
+                Driver driver = (Driver) cls.getDeclaredConstructor().newInstance();
+                entries.add(new DriverEntry(group, sourceOf(cls), className, driver));
+            } catch (Throwable t) {
+                System.err.println("[driver] configured class " + className
+                        + " cannot be loaded: " + t.getMessage());
+            }
+        }
+
+        /** Absolute path of the jar that supplied `cls`, for the driver list in Settings. */
+        private static String sourceOf(Class<?> cls) {
+            try {
+                java.security.CodeSource cs = cls.getProtectionDomain().getCodeSource();
+                if (cs != null && cs.getLocation() != null) {
+                    return new File(cs.getLocation().toURI()).getAbsolutePath();
+                }
+            } catch (Throwable ignored) {
+                // Unsigned/unusual class loaders have no code source.
+            }
+            return "";
         }
 
         private static void collectJars(File f, List<File> out, int depth) {

@@ -22,7 +22,7 @@ RustDB Workbench 是基于 **Rust + CPUI + Java JDBC** 的轻量级跨平台数�
 - **连接管理**：内置常见数据库与信创数据库 JDBC URL 模板；支持无限层级分组（新建/重命名/删除子分组）、只读连接、生产环境标记、连接测试与保存密码开关。
 - **对象浏览器**：连接 → Catalog/Database → Schema → 表/视图/存储过程/函数 → 字段/索引/外键/触发器，按需懒加载，支持关键字搜索与右键菜单。
 - **SQL 编辑器**：多连接切换、执行全部 / 运行选中语句、执行计划、SQL 关键字格式化、多结果集标签、结果排序与 CSV 导出、查询历史；执行中可点「停止」通过 `Statement.cancel()` 中断语句。
-- **数据网格**：WHERE / ORDER BY / LIMIT 过滤、分页、排序、行选中、导出 CSV（带 UTF-8 BOM）；单元格修改生成可审查的 `UPDATE` SQL，不直接写库。
+- **数据网格**：WHERE / ORDER BY / LIMIT 过滤、分页、排序、行选中、导出 CSV（带 UTF-8 BOM）。单元格编辑支持单击/双击进入，Enter / Shift+Enter 上下移动，Tab / Shift+Tab 左右移动，Esc 取消；右键菜单或工具栏可「恢复本格原值」「设为 NULL」「设为空字符串」；支持新增行与删除行。保存时统一生成可审查的 `UPDATE` / `INSERT` / `DELETE`，不直接写库；刷新、翻页、修改筛选前若有未保存的修改会先确认，避免草稿错位到别的行。
 - **表结构**：字段、索引、外键、DDL 视图与复制。
 - **安全**：只读连接逐条校验脚本中的每条语句（含 `WITH ... DELETE`、`EXPLAIN ANALYZE`、`SELECT ... INTO`、`SELECT 1; DROP ...` 等绕法）；生产连接的写入/危险 SQL 二次确认；本地配置仅做简单混淆（非强加密，敏感环境请关闭“记住密码”）。配置解析失败时会先把原文件备份为 `config.broken-<时间戳>.json` 再以空配置启动，不会静默覆盖。
 
@@ -32,7 +32,8 @@ RustDB Workbench 是基于 **Rust + CPUI + Java JDBC** 的轻量级跨平台数�
 
 1. **Java 路径**：填写 `java` 可执行文件完整路径（如 `C:\Program Files\Java\jdk-8\bin\java.exe` 或 `/usr/lib/jvm/java-11-openjdk-aarch64/bin/java`），也可填写 JDK 主目录；留空则按 `JAVA_HOME` → `PATH` → 常见安装目录自动检测。点击「测试」可立即验证。
 2. **JDBC 驱动管理**：先选择「数据库类型」（如 `openGauss`、`MySQL 8+`、`达梦 Dameng`），再为该类型添加对应的 `.jar` 文件或目录（可添加多个；目录会递归扫描，并读取 `META-INF/services/java.sql.Driver` 及内置驱动类清单识别驱动类）。每种数据库类型使用独立的类加载器，避免不同版本驱动冲突。
-3. 点击「保存并重启 JDBC 桥接」生效，页面会列出每个类型下已加载的驱动类、JDBC 版本与来源 JAR。
+   **驱动类可自定义**：默认使用内置驱动类（输入框占位提示），留空即用默认值；如果厂商 JAR 里没有 `META-INF/services/java.sql.Driver` 或类名与内置不一致（常见于信创数据库），直接填写 JAR 中的完整类名（如 `com.vendor.OpenGaussDriver`）即可。该驱动类会被显式加载，并在连接该类型时作为默认驱动类使用；连接配置里单独填写的驱动类优先。
+3. 点击「保存并重启 JDBC 桥接」后**立即生效**（无需重启工具）：程序会就地重启 Java 桥接进程并重新扫描 JAR，页面会列出每个类型下已加载的驱动类、JDBC 版本与来源 JAR。
 4. 新建连接时选择数据库类型，会自动使用对应类型关联的 JAR；若该类型未配置 JAR，连接对话框会提示，测试连接会被拦截并引导前往驱动管理。
 
 配置保存在：
@@ -74,7 +75,27 @@ chmod +x scripts/*.sh
 ./scripts/build.sh
 ```
 
-在目标机器（如银河麒麟 V10 SP1 ARM）上原生构建即可获得兼容 glibc 2.31 的二进制。
+在目标机器（如银河麒麟 V10 SP1 ARM）上原生构建即可获得兼容 glibc 2.31 的二进制。产物：`dist/RustDBWorkbench-linux-x86_64/`（或 `linux-arm64`）以及对应的 `.deb`。
+
+### 打包 Debian 安装包（.deb）
+
+```bash
+# 构建并自动打包（需要 dpkg-deb，Debian / Ubuntu / 银河麒麟 / UOS 均自带）
+./scripts/build.sh                 # 原生构建，产物 dist/rustdb-workbench_<版本>_<架构>.deb
+./scripts/package-cross.sh         # 交叉构建 x86_64 + ARM64（glibc 2.31），各生成一个 .deb
+# 也可以对已有平台目录单独打包
+./scripts/package-deb.sh dist/RustDBWorkbench-linux-arm64-glibc2.31
+```
+
+安装 / 卸载：
+
+```bash
+sudo apt install ./dist/rustdb-workbench_0.1.0_amd64.deb   # 自动安装依赖
+sudo dpkg -i ./dist/rustdb-workbench_0.1.0_amd64.deb      # 或直接 dpkg
+sudo apt remove rustdb-workbench
+```
+
+安装后的布局：主程序与 `jdbc-bridge.jar` 位于 `/usr/lib/rustdb-workbench/`，`/usr/bin/rustdb-workbench` 为启动器，另含桌面菜单项与图标。Java 运行时通过 `Recommends` 推荐安装（`default-jre-headless` 等），也可使用已有的 JDK/JRE。
 
 > 注意：在 glibc 较新（如 Ubuntu 22.04/24.04，glibc 2.35/2.39）的宿主机上直接 `cargo build --release` 得到的二进制会依赖高版本 glibc 符号，无法在银河麒麟 V10 SP1（glibc 2.31）上运行。面向信创分发必须使用下面的 `package-cross.sh` 或直接在麒麟机上构建。
 
@@ -90,6 +111,7 @@ rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
 
 - `dist/RustDBWorkbench-linux-x86_64-glibc2.31/`
 - `dist/RustDBWorkbench-linux-arm64-glibc2.31/`（适用于银河麒麟 V10 SP1 ARM，glibc 2.31）
+- `dist/rustdb-workbench_<版本>_amd64.deb`、`dist/rustdb-workbench_<版本>_arm64.deb`
 
 若机器只有 JRE 没有 JDK，`jdbc-bridge.jar` 未生成时程序会回退到 Java 11+ 单文件源码启动模式（`java JdbcBridge.java`），运行时无需 `javac`。
 
@@ -108,7 +130,7 @@ Java 桥接渲染异常时，可设置 `RUSTDBWORKBENCH_DEBUG=1` 将 Java stderr
 
 ## 已知边界
 
-- 多语句按分号顺序逐条执行，不开启事务、不回滚：第 3 条失败时前 2 条已生效，请谨慎执行混合脚本。
+- 多语句按分号顺序逐条执行，不开启事务、不回滚：第 3 条失败时前 2 条已生效，请谨慎执行混合脚本。数据网格一次保存生成的 `UPDATE` / `INSERT` / `DELETE` 也按此规则执行，建议在确认弹窗中核对后再提交。
 - 多语句拆分按引号与注释处理，不解析存储过程 `BEGIN ... END` 等完整 SQL 语法；此类脚本请单条执行。
 - 数据网格分页按方言生成：MySQL/PostgreSQL/SQLite/H2 等用 `LIMIT/OFFSET`，Oracle 12c+/SQL Server 2012+/DB2 用 `OFFSET ... FETCH`，Oracle 11g 用 `ROWNUM` 包装（带偏移时会多出一列 `RN_LIMIT`）。
 - 执行计划：MySQL/PostgreSQL/Oracle 支持一键查看（Oracle 需 `PLAN_TABLE` 查询权限），SQL Server 请使用 `SET SHOWPLAN_ALL ON` 批处理。

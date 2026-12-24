@@ -32,6 +32,11 @@ package() {
     cp java/src/main/java/dev/jdbcworkbench/bridge/JdbcBridge.java "$DIST/JdbcBridge.java"
     cp README.md "$DIST/"
     echo "Packaged: $DIST (glibc 2.31)"
+    if command -v dpkg-deb >/dev/null 2>&1; then
+        "$(dirname "$0")/package-deb.sh" "$DIST"
+    else
+        echo "提示：未找到 dpkg-deb，跳过 .deb 打包" >&2
+    fi
 }
 
 package x86_64-unknown-linux-gnu.2.31 linux-x86_64-glibc2.31

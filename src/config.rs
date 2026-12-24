@@ -17,6 +17,10 @@ pub struct Settings {
     /// Each type gets an isolated class loader in the Java bridge.
     #[serde(default)]
     pub driver_bindings: BTreeMap<String, Vec<String>>,
+    /// Database type -> custom JDBC driver class name. Empty = the built-in preset class,
+    /// and a custom value is loaded explicitly even when the jar has no service descriptor.
+    #[serde(default)]
+    pub driver_classes: BTreeMap<String, String>,
     /// Legacy global driver paths; migrated into `driver_bindings` on startup.
     #[serde(default)]
     pub driver_paths: Vec<String>,
@@ -46,6 +50,7 @@ impl Default for Settings {
         Self {
             java_path: String::new(),
             driver_bindings: BTreeMap::new(),
+            driver_classes: BTreeMap::new(),
             driver_paths: Vec::new(),
             appearance: default_appearance(),
             page_size: default_page_size(),
@@ -318,6 +323,9 @@ mod tests {
                 "driver_bindings": {
                     "openGauss": ["/opt/jdbc/opengauss-jdbc.jar"],
                     "MySQL 8+": ["/opt/jdbc/mysql", "/opt/jdbc/mysql/mysql-connector-j.jar"]
+                },
+                "driver_classes": {
+                    "openGauss": "com.vendor.OpenGaussDriver"
                 }
             },
             "connections": [
@@ -326,9 +334,11 @@ mod tests {
         }"#).unwrap();
         assert_eq!(cfg.settings.driver_bindings["openGauss"], vec!["/opt/jdbc/opengauss-jdbc.jar"]);
         assert_eq!(cfg.settings.driver_bindings["MySQL 8+"].len(), 2);
+        assert_eq!(cfg.settings.driver_classes["openGauss"], "com.vendor.OpenGaussDriver");
         assert_eq!(cfg.connections[0].db_type, "openGauss");
         let saved = serde_json::to_string(&cfg).unwrap();
         assert!(saved.contains("driver_bindings"));
+        assert!(saved.contains("driver_classes"));
         assert!(saved.contains("db_type"));
     }
 }

@@ -107,15 +107,44 @@ fn rust_java_jdbc_roundtrip() {
 }
 
 #[test]
+fn restart_reloads_newly_added_driver_jars() {
+    // Mirrors "add a JAR in Settings, apply": the running bridge must pick it up at once.
+    let Some(driver) = driver_dir() else {
+        eprintln!("skip: no JDBC driver configured");
+        return;
+    };
+    let bridge = BridgeClient::new(Waker::new(|| {}));
+    let (configure_id, _info_id) = bridge.restart(&Settings::default()).expect("start bridge");
+    let mut h = Harness { bridge, queue: VecDeque::new() };
+    let first = h.wait_for(configure_id);
+    assert!(first.ok, "configure failed: {:?}", first.error);
+    assert!(first.data["drivers"].as_array().unwrap().is_empty());
+
+    let settings = Settings {
+        driver_bindings: [("H2".to_string(), vec![driver])].into_iter().collect(),
+        ..Settings::default()
+    };
+    let (configure_id, _info_id) = h.bridge.restart(&settings).expect("restart bridge");
+    let second = h.wait_for(configure_id);
+    assert!(second.ok, "configure failed: {:?}", second.error);
+    let drivers = second.data["drivers"].as_array().unwrap();
+    assert_eq!(drivers.len(), 1);
+    assert_eq!(drivers[0]["group"], "H2");
+}
+
+#[test]
 fn driver_groups_are_isolated_and_missing_group_is_reported() {
     let Some(driver) = driver_dir() else {
         eprintln!("skip: no JDBC driver configured");
         return;
     };
     let bridge = BridgeClient::new(Waker::new(|| {}));
-    let configure_id = bridge
-        .send("configure", json!({ "driverGroups": { "H2": [driver] } }))
-        .unwrap();
+    // Start the bridge with the H2 group configured: `send` only works once a process is alive.
+    let settings = Settings {
+        driver_bindings: [("H2".to_string(), vec![driver])].into_iter().collect(),
+        ..Settings::default()
+    };
+    let (configure_id, _info_id) = bridge.restart(&settings).expect("start Java bridge");
     let mut h = Harness { bridge, queue: VecDeque::new() };
     let configure = h.wait_for(configure_id);
     assert!(configure.ok, "configure failed: {:?}", configure.error);

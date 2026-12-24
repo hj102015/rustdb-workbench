@@ -32,6 +32,17 @@ pub struct PendingSql {
     pub mutation: Option<MutationContext>,
 }
 
+/// A data-page reload (refresh / paging / filter) held back until the user confirms
+/// that unsaved cell edits, inserted rows and deleted rows may be discarded.
+#[derive(Debug, Clone)]
+pub struct DataReloadRequest {
+    pub tab_id: usize,
+    pub where_clause: String,
+    pub order_by: String,
+    pub limit: String,
+    pub offset: usize,
+}
+
 /// Editable state of the connection dialog, kept across frames.
 #[derive(Debug, Clone)]
 pub struct ConnectionForm {
@@ -115,6 +126,10 @@ pub struct Workbench {
     pub settings_driver_type: String,
     pub settings_driver_path_edit: String,
     pub settings_driver_bindings: BTreeMap<String, Vec<String>>,
+    /// Database type -> custom driver class draft (saved with the driver settings).
+    pub settings_driver_classes: BTreeMap<String, String>,
+    /// Editor content for the selected type's driver class.
+    pub settings_driver_class_edit: String,
     pub settings_appearance_edit: String,
     pub settings_page_size_edit: String,
     pub settings_timeout_edit: String,
@@ -123,7 +138,8 @@ pub struct Workbench {
     pub toast: Option<(String, bool)>,
     pub pending_sql_open: bool,
     pub pending_sql_save: bool,
-    pub restart_bridge: bool,
+    /// Reload waiting for confirmation because the data tab has unsaved changes.
+    pub pending_data_reload: Option<DataReloadRequest>,
 }
 
 /// Outcome of checking whether the configured jars for a database type can supply its driver.
@@ -196,6 +212,11 @@ impl Workbench {
             .unwrap_or_else(|| crate::ui::connections::PRESETS[0].0.to_string());
         let settings_driver_path_edit = String::new();
         let settings_driver_bindings = config.settings.driver_bindings.clone();
+        let settings_driver_classes = config.settings.driver_classes.clone();
+        let settings_driver_class_edit = settings_driver_classes
+            .get(&settings_driver_type)
+            .cloned()
+            .unwrap_or_default();
         let settings_appearance_edit = config.settings.appearance.clone();
         let settings_page_size_edit = config.settings.page_size.to_string();
         let settings_timeout_edit = config.settings.query_timeout.to_string();
@@ -232,6 +253,8 @@ impl Workbench {
             settings_driver_type,
             settings_driver_path_edit,
             settings_driver_bindings,
+            settings_driver_classes,
+            settings_driver_class_edit,
             settings_appearance_edit,
             settings_page_size_edit,
             settings_timeout_edit,
@@ -240,7 +263,7 @@ impl Workbench {
             toast: None,
             pending_sql_open: false,
             pending_sql_save: false,
-            restart_bridge: false,
+            pending_data_reload: None,
         };
         wb.rebuild_tree();
         if migrated {
@@ -298,7 +321,10 @@ impl Workbench {
         self.bridge = Some(client);
     }
 
-    fn restart_bridge(&mut self) {
+    /// Restart the Java bridge immediately. CPUI only runs `App::update` on wake events, so
+    /// deferring this to `update` made "保存并重启 JDBC 桥接" appear to do nothing until the
+    /// whole tool was restarted; callers now invoke it directly from the click handler.
+    pub fn restart_bridge(&mut self) {
         self.connected.clear();
         self.conn_quote.clear();
         self.conn_product.clear();
@@ -321,7 +347,8 @@ impl Workbench {
                 Ok((configure_id, info_id)) => {
                     self.pending.insert(configure_id, PendingAction::Configure);
                     self.pending.insert(info_id, PendingAction::BridgeInfo);
-                    self.status = "已重启 Java JDBC 桥接".into();
+                    self.status = "已重启 Java JDBC 桥接，正在重新扫描驱动…".into();
+                    self.toast = Some(("JDBC 桥接已重启，驱动已重新加载".into(), false));
                 }
                 Err(e) => {
                     self.status = e.clone();
@@ -746,6 +773,9 @@ impl Workbench {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == data_tab) {
                         if let TabKind::DataGrid(g) = &mut tab.kind {
                             g.drafts.clear();
+                            g.new_rows.clear();
+                            g.insert_drafts.clear();
+                            g.deleted_rows.clear();
                             g.edit_cell = None;
                             g.status = "保存成功".into();
                         }
@@ -1036,11 +1066,82 @@ impl Workbench {
         {
             self.settings_driver_type = crate::ui::connections::PRESETS[0].0.to_string();
         }
+        self.settings_driver_classes = self.config.settings.driver_classes.clone();
+        self.settings_driver_class_edit = self
+            .settings_driver_classes
+            .get(&self.settings_driver_type)
+            .cloned()
+            .unwrap_or_default();
         self.settings_appearance_edit = self.config.settings.appearance.clone();
         self.settings_page_size_edit = self.config.settings.page_size.to_string();
         self.settings_timeout_edit = self.config.settings.query_timeout.to_string();
         self.settings_confirm_production_edit = self.config.settings.confirm_production;
         self.settings_save_passwords_edit = self.config.settings.save_passwords;
+    }
+
+    /// Switch the JDBC driver manager to another database type, keeping the edited class.
+    pub fn select_driver_type(&mut self, db_type: String) {
+        if db_type == self.settings_driver_type {
+            return;
+        }
+        self.store_driver_class_edit();
+        self.settings_driver_type = db_type;
+        self.settings_driver_class_edit = self
+            .settings_driver_classes
+            .get(&self.settings_driver_type)
+            .cloned()
+            .unwrap_or_default();
+        self.settings_driver_path_edit.clear();
+    }
+
+    /// Write the driver-class editor back into the draft map (empty removes the override).
+    pub fn store_driver_class_edit(&mut self) {
+        if self.settings_driver_type.trim().is_empty() {
+            return;
+        }
+        let value = self.settings_driver_class_edit.trim().to_string();
+        if value.is_empty() {
+            self.settings_driver_classes.remove(&self.settings_driver_type);
+        } else {
+            self.settings_driver_classes
+                .insert(self.settings_driver_type.clone(), value);
+        }
+    }
+
+    /// User-configured custom driver class for a database type, if any.
+    pub fn custom_driver_class(&self, db_type: &str) -> Option<String> {
+        self.config
+            .settings
+            .driver_classes
+            .get(db_type)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Driver class in effect for a database type: the custom override, else the preset default.
+    pub fn driver_class_for(&self, db_type: &str) -> String {
+        self.custom_driver_class(db_type).unwrap_or_else(|| {
+            crate::ui::connections::preset_by_label(db_type)
+                .map(|(_, class, _)| class.to_string())
+                .unwrap_or_default()
+        })
+    }
+
+    /// Class sent with `connect`: a per-connection value wins unless it is just the preset
+    /// default, in which case the type's configured custom class replaces it.
+    pub fn effective_driver(&self, db_type: &str, driver: &str) -> String {
+        let driver = driver.trim();
+        let Some(custom) = self.custom_driver_class(db_type) else {
+            return driver.to_string();
+        };
+        let preset_default = crate::ui::connections::preset_by_label(db_type)
+            .map(|(_, class, _)| class)
+            .unwrap_or("");
+        if driver.is_empty() || (!preset_default.is_empty() && driver == preset_default) {
+            custom
+        } else {
+            driver.to_string()
+        }
     }
 
     /// JAR/directory paths associated with a database type in the persisted config.
@@ -1056,9 +1157,7 @@ impl Workbench {
     /// Whether the loaded drivers for `db_type` can supply its expected driver class.
     pub fn driver_status(&self, db_type: &str) -> DriverStatus {
         let paths = self.driver_binding_paths(db_type);
-        let expected = crate::ui::connections::preset_by_label(db_type)
-            .map(|(_, class, _)| class)
-            .unwrap_or("");
+        let expected = self.driver_class_for(db_type);
         let has = |group: &str| {
             self.drivers.iter().any(|d| {
                 d.group == group && (expected.is_empty() || d.class_name == expected)
@@ -1144,7 +1243,29 @@ impl Workbench {
             |id| Tab::new(id, title, TabKind::DataGrid(grid)),
         );
         let tab_id = self.tabs[self.active_tab].id;
-        self.send_open_table(tab_id);
+        // Re-opening a table reloads it, so go through the same confirmation used by
+        // refresh / paging to avoid keeping drafts that point at stale row indices.
+        let (where_clause, order_by, limit, offset) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .and_then(|t| match &t.kind {
+                TabKind::DataGrid(g) => Some((
+                    g.where_clause.clone(),
+                    g.order_by.clone(),
+                    g.limit.clone(),
+                    g.offset,
+                )),
+                _ => None,
+            })
+            .unwrap_or_default();
+        self.request_data_reload(DataReloadRequest {
+            tab_id,
+            where_clause,
+            order_by,
+            limit,
+            offset,
+        });
     }
 
     pub fn open_structure_tab(&mut self, node: &DbNode) {
@@ -1193,6 +1314,54 @@ impl Workbench {
         self.send_open_table(tab_id);
     }
 
+    /// Whether a data tab holds unsaved grid edits (cells, inserted or deleted rows).
+    pub fn data_tab_has_unsaved(&self, tab_id: usize) -> bool {
+        self.tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .is_some_and(|t| match &t.kind {
+                TabKind::DataGrid(g) => {
+                    !g.drafts.is_empty()
+                        || !g.insert_drafts.is_empty()
+                        || !g.deleted_rows.is_empty()
+                        || g.new_rows.iter().any(|r| r.iter().any(|v| v.is_some()))
+                }
+                _ => false,
+            })
+    }
+
+    /// Reload a data page, asking for confirmation first when edits would be lost.
+    /// Returns true when the reload ran immediately.
+    pub fn request_data_reload(&mut self, req: DataReloadRequest) -> bool {
+        if self.data_tab_has_unsaved(req.tab_id) {
+            self.pending_data_reload = Some(req);
+            false
+        } else {
+            self.apply_data_reload(req);
+            true
+        }
+    }
+
+    /// Applies the reload parameters, drops pending grid edits, then queries the page.
+    pub fn apply_data_reload(&mut self, req: DataReloadRequest) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == req.tab_id) {
+            if let TabKind::DataGrid(g) = &mut tab.kind {
+                g.where_clause = req.where_clause;
+                g.order_by = req.order_by;
+                g.limit = req.limit;
+                g.offset = req.offset;
+                g.drafts.clear();
+                g.new_rows.clear();
+                g.insert_drafts.clear();
+                g.deleted_rows.clear();
+                g.edit_cell = None;
+                g.selected_row = None;
+                g.status = "查询中…".into();
+            }
+        }
+        self.send_open_table(req.tab_id);
+    }
+
     pub fn send_structure_requests(&mut self, tab_id: usize) {
         let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else { return };
         let TabKind::Structure(s) = &tab.kind else { return };
@@ -1220,11 +1389,12 @@ impl Workbench {
         } else {
             profile.db_type.clone()
         };
+        let driver = self.effective_driver(&profile.db_type, &profile.driver);
         let params = json!({
             "session": profile.id,
             "dbType": db_type,
             "url": profile.url,
-            "driver": profile.driver,
+            "driver": driver,
             "user": profile.user,
             "password": profile.password,
             "properties": Value::Object(props),
@@ -1714,16 +1884,10 @@ impl App for Workbench {
     }
 
     fn update(&mut self, app: &mut AppControl<'_>) {
-        if self.restart_bridge {
-            self.restart_bridge = false;
-            self.restart_bridge();
-            if self.bridge.is_none() {
-                self.start_bridge(app.waker());
-            }
-        } else if self.bridge.is_none() {
+        // Startup is the only place the bridge is created; restarts are applied from the UI
+        // click handlers so they never wait for the next wake event.
+        if self.bridge.is_none() {
             self.start_bridge(app.waker());
-        } else {
-            self.drain_responses();
         }
     }
 }

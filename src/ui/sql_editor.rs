@@ -105,9 +105,13 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                             ui.tabs(&mut result_tab, &labels);
                         }
                         if let Some(block) = res.statements.get(result_tab) {
+                            let rows: Vec<super::data_grid::GridRow> = (0..block.rows.len())
+                                .map(super::data_grid::GridRow::Existing)
+                                .collect();
                             render_grid(
                                 block,
                                 &[],
+                                &rows,
                                 &[],
                                 ui,
                                 &mut sort,
