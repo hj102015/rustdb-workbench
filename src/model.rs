@@ -11,10 +11,6 @@ pub enum NodeKind {
     Table,
     View,
     Routine,
-    Column,
-    Indexes,
-    ForeignKeys,
-    Triggers,
     Placeholder,
 }
 
@@ -302,10 +298,6 @@ pub enum PendingAction {
     Catalogs(String),
     Schemas(String, String),
     Objects(String, String, String),
-    TreeColumns(String, String),
-    TreeIndexes(String),
-    TreeForeignKeys(String),
-    TreeTriggers(String),
     OpenTable(usize),
     DataColumns(usize),
     Query(usize),

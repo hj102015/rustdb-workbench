@@ -80,7 +80,6 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 continue;
             }
             match node.kind {
-                NodeKind::Table | NodeKind::View => wb.expand_table_columns(&id),
                 NodeKind::Connection => {
                     if wb.connected.contains(&node.conn_id) {
                         wb.ensure_node_loaded(&id);
@@ -88,9 +87,6 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 }
                 NodeKind::Catalog | NodeKind::Schema | NodeKind::Routine => {
                     wb.ensure_node_loaded(&id);
-                }
-                NodeKind::Indexes | NodeKind::ForeignKeys | NodeKind::Triggers => {
-                    wb.expand_subnodes(&id);
                 }
                 _ => {}
             }
@@ -331,15 +327,11 @@ fn node_group_path(node: &DbNode) -> Vec<String> {
 }
 
 fn is_branch(kind: NodeKind) -> bool {
+    // Tables and views are leaves: their columns / indexes / triggers live in the
+    // "结构" tab instead of cluttering the object browser.
     matches!(
         kind,
-        NodeKind::Group
-            | NodeKind::Connection
-            | NodeKind::Catalog
-            | NodeKind::Schema
-            | NodeKind::Table
-            | NodeKind::View
-            | NodeKind::Routine
+        NodeKind::Group | NodeKind::Connection | NodeKind::Catalog | NodeKind::Schema | NodeKind::Routine
     )
 }
 
@@ -352,10 +344,6 @@ fn icon_for(kind: NodeKind) -> IconName {
         NodeKind::Table => IconName::Table,
         NodeKind::View => IconName::Eye,
         NodeKind::Routine => IconName::Code,
-        NodeKind::Column => IconName::FileCode,
-        NodeKind::Indexes => IconName::Key,
-        NodeKind::ForeignKeys => IconName::Link,
-        NodeKind::Triggers => IconName::Zap,
         NodeKind::Placeholder => IconName::Info,
     }
 }

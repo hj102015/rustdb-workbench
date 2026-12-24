@@ -561,105 +561,6 @@ impl Workbench {
                     });
                 }
             }
-            PendingAction::TreeColumns(conn_id, parent) => {
-                let cols = parse_list::<ColumnInfo>(&resp.data);
-                let Some(node) = self.find_node_mut(&parent) else { return };
-                node.children.clear();
-                node.children_loaded = true;
-                for c in cols {
-                    let id = format!("{parent}/col:{}", c.name);
-                    let label = format!("{}  {}  {}", c.name, c.type_name, if c.primary_key { "PK" } else { "" });
-                    let child = DbNode {
-                        id,
-                        label,
-                        kind: NodeKind::Column,
-                        conn_id: conn_id.clone(),
-                        catalog: node.catalog.clone(),
-                        schema: node.schema.clone(),
-                        name: c.name,
-                        object_type: String::new(),
-                        children_loaded: true,
-                        children: Vec::new(),
-                    };
-                    node.children.push(child);
-                }
-                for (suffix, label, kind) in [
-                    ("idx", "索引", NodeKind::Indexes),
-                    ("fk", "外键", NodeKind::ForeignKeys),
-                    ("trg", "触发器", NodeKind::Triggers),
-                ] {
-                    node.children.push(DbNode {
-                        id: format!("{parent}/{suffix}"),
-                        label: label.into(),
-                        kind,
-                        conn_id: conn_id.clone(),
-                        catalog: node.catalog.clone(),
-                        schema: node.schema.clone(),
-                        name: node.name.clone(),
-                        object_type: node.object_type.clone(),
-                        children_loaded: false,
-                        children: Vec::new(),
-                    });
-                }
-            }
-            PendingAction::TreeIndexes(parent) => {
-                let items = parse_list::<crate::bridge::protocol::IndexInfo>(&resp.data);
-                let Some(node) = self.find_node_mut(&parent) else { return };
-                node.children.clear();
-                node.children_loaded = true;
-                if items.is_empty() {
-                    node.children.push(empty_child(&parent, "（无索引）"));
-                }
-                for idx in items {
-                    let label = format!(
-                        "{} · {}{}",
-                        idx.name,
-                        idx.column,
-                        if idx.unique { " (唯一)" } else { "" }
-                    );
-                    node.children.push(meta_child(&parent, label));
-                }
-            }
-            PendingAction::TreeForeignKeys(parent) => {
-                let items = parse_list::<crate::bridge::protocol::ForeignKeyInfo>(&resp.data);
-                let Some(node) = self.find_node_mut(&parent) else { return };
-                node.children.clear();
-                node.children_loaded = true;
-                if items.is_empty() {
-                    node.children.push(empty_child(&parent, "（无外键）"));
-                }
-                for fk in items {
-                    let target = match (&fk.pk_catalog, &fk.pk_schema) {
-                        (Some(c), Some(s)) if !c.is_empty() && !s.is_empty() => format!("{c}.{s}.{}", fk.pk_table),
-                        (Some(c), None) if !c.is_empty() => format!("{c}.{}", fk.pk_table),
-                        (None, Some(s)) if !s.is_empty() => format!("{s}.{}", fk.pk_table),
-                        _ => fk.pk_table.clone(),
-                    };
-                    let label = format!("{} → {}.{}", fk.name, target, fk.pk_column);
-                    node.children.push(meta_child(&parent, label));
-                }
-            }
-            PendingAction::TreeTriggers(parent) => {
-                let items = parse_list::<Value>(&resp.data);
-                let Some(node) = self.find_node_mut(&parent) else { return };
-                node.children.clear();
-                node.children_loaded = true;
-                if items.is_empty() {
-                    node.children.push(empty_child(&parent, "（无触发器）"));
-                }
-                for item in items {
-                    let name = item.get("name").and_then(Value::as_str).unwrap_or("");
-                    let remark = item.get("remark").and_then(Value::as_str).unwrap_or("");
-                    let label = if remark.is_empty() {
-                        name.to_string()
-                    } else {
-                        format!("{name}  · {remark}")
-                    };
-                    if !label.is_empty() {
-                        node.children.push(meta_child(&parent, label));
-                    }
-                }
-            }
             PendingAction::OpenTable(tab_id) => {
                 let result = parse_query(&resp.data);
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -1431,7 +1332,7 @@ impl Workbench {
                         PendingAction::Schemas(conn_id, cat));
                 }
             }
-            NodeKind::Schema | NodeKind::Table | NodeKind::View | NodeKind::Routine => {
+            NodeKind::Schema | NodeKind::Routine => {
                 self.send(
                     "objects",
                     json!({ "session": conn_id, "catalog": catalog, "schema": schema,
@@ -1446,57 +1347,6 @@ impl Workbench {
             if n.children.is_empty() {
                 n.children.push(loading);
             }
-        }
-    }
-
-    pub fn expand_table_columns(&mut self, table_node_id: &str) {
-        let Some(node) = self.find_node_mut(table_node_id) else { return };
-        if node.children_loaded {
-            return;
-        }
-        let (conn_id, catalog, schema, name, id) = (
-            node.conn_id.clone(),
-            node.catalog.clone(),
-            node.schema.clone(),
-            node.name.clone(),
-            node.id.clone(),
-        );
-        node.children_loaded = true;
-        node.children.clear();
-        self.send(
-            "columns",
-            json!({ "session": conn_id, "catalog": catalog, "schema": schema, "table": name }),
-            PendingAction::TreeColumns(conn_id, id),
-        );
-    }
-
-    /// Lazily loads the index / foreign-key / trigger child list under a table node.
-    pub fn expand_subnodes(&mut self, node_id: &str) {
-        let Some(node) = self.find_node_mut(node_id) else { return };
-        let (conn_id, catalog, schema, table, kind, id) = (
-            node.conn_id.clone(),
-            node.catalog.clone(),
-            node.schema.clone(),
-            node.name.clone(),
-            node.kind,
-            node.id.clone(),
-        );
-        node.children_loaded = true;
-        node.children.clear();
-        let base = json!({
-            "session": conn_id, "catalog": catalog, "schema": schema, "table": table
-        });
-        match kind {
-            NodeKind::Indexes => {
-                self.send("indexes", base, PendingAction::TreeIndexes(id));
-            }
-            NodeKind::ForeignKeys => {
-                self.send("foreignKeys", base, PendingAction::TreeForeignKeys(id));
-            }
-            NodeKind::Triggers => {
-                self.send("triggers", base, PendingAction::TreeTriggers(id));
-            }
-            _ => {}
         }
     }
 
@@ -1824,21 +1674,6 @@ fn empty_child(parent: &str, label: &str) -> DbNode {
         id: format!("{parent}/empty"),
         label: label.into(),
         kind: NodeKind::Placeholder,
-        conn_id: String::new(),
-        catalog: None,
-        schema: None,
-        name: String::new(),
-        object_type: String::new(),
-        children_loaded: true,
-        children: Vec::new(),
-    }
-}
-
-fn meta_child(parent: &str, label: String) -> DbNode {
-    DbNode {
-        id: format!("{parent}/item:{}", label),
-        label,
-        kind: NodeKind::Column,
         conn_id: String::new(),
         catalog: None,
         schema: None,
