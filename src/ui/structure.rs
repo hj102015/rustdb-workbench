@@ -77,7 +77,7 @@ fn sync_type_from_index(col: &mut ColumnEditor, options: &[(usize, String)]) {
     }
 }
 
-fn default_type_idx(mysql: bool, name: &str) -> usize {
+pub(crate) fn default_type_idx(mysql: bool, name: &str) -> usize {
     let options = type_options(mysql, Some(name));
     type_index_for(name, &options)
 }
