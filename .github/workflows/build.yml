@@ -3,6 +3,7 @@ name: Build three platforms and push artifacts
 on:
   push:
     branches: [main, master]
+    tags: ['v*']
   workflow_dispatch:
 
 # Allow committing the built binaries back to the repository.
@@ -146,3 +147,44 @@ jobs:
           git remote set-url origin "https://x-access-token:${PUSH_TOKEN}@github.com/hj102015/rustdb-workbench.git"
           git pull --rebase origin "$BRANCH"
           git push origin "HEAD:$BRANCH"
+
+  release:
+    name: Publish GitHub Release
+    needs: [test, windows, linux]
+    # Pushing a v* tag publishes the freshly built packages as a GitHub Release.
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: artifacts
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: deb-*
+          path: artifacts
+          merge-multiple: true
+      - name: Prepare release assets
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::warning::tag $GITHUB_REF_NAME 与 Cargo.toml 版本 $version 不一致，deb 包版本仍为 $version"
+          fi
+          mkdir -p release
+          cp artifacts/dist-windows-x64.zip \
+            "release/RustDBWorkbench-${GITHUB_REF_NAME}-windows-x64.zip"
+          cp artifacts/dist-linux-x86_64-glibc2.31.tar.gz \
+            "release/RustDBWorkbench-${GITHUB_REF_NAME}-linux-x86_64-glibc2.31.tar.gz"
+          cp artifacts/dist-linux-arm64-glibc2.31.tar.gz \
+            "release/RustDBWorkbench-${GITHUB_REF_NAME}-linux-arm64-glibc2.31.tar.gz"
+          cp artifacts/*.deb release/
+          ls -l release
+      - name: Create or update the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

@@ -78,6 +78,17 @@ chmod +x scripts/*.sh
 
 在目标机器（如银河麒麟 V10 SP1 ARM）上原生构建即可获得兼容 glibc 2.31 的二进制。产物：`dist/RustDBWorkbench-linux-x86_64/`（或 `linux-arm64`）以及对应的 `.deb`。
 
+### 自动发布 GitHub Release
+
+推送 `v*` 标签时，GitHub Actions 会自动构建三平台产物并创建 / 更新对应的 Release，无需手动上传：
+
+```bash
+git tag v0.1.0          # 建议与 Cargo.toml 的 version 一致
+git push origin v0.1.0
+```
+
+Release 附件包含：Windows x64 zip、Linux x86_64 / ARM64（glibc 2.31）tar.gz，以及两个架构的 `.deb`。标签名带 `-`（如 `v0.2.0-beta.1`）会自动标记为预发布。普通 `main` 分支推送仍只上传 Actions Artifacts，不会创建 Release。
+
 ### 打包 Debian 安装包（.deb）
 
 ```bash
