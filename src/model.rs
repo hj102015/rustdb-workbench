@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::bridge::protocol::{ColumnInfo, ForeignKeyInfo, IndexInfo, QueryResult};
+use crate::bridge::protocol::{ColumnInfo, ForeignKeyInfo, IndexInfo, QueryResult, TableStat};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeKind {
@@ -263,6 +263,21 @@ impl Default for StructureTab {
     }
 }
 
+/// Read-only overview of all tables/views in a catalog or schema.
+#[derive(Debug, Clone, Default)]
+pub struct ObjectBrowserTab {
+    pub conn_id: String,
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub items: Vec<TableStat>,
+    pub filter: String,
+    pub sort: Option<cpui::Sort>,
+    pub selected: Option<usize>,
+    pub column_widths: Vec<f32>,
+    pub status: String,
+    pub loading: bool,
+}
+
 /// Context for a schema/data mutation (CREATE / ALTER / DROP / UPDATE), used to refresh the UI after success.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MutationContext {
@@ -281,6 +296,7 @@ pub enum TabKind {
     SqlEditor(SqlTab),
     DataGrid(DataTab),
     Structure(StructureTab),
+    ObjectBrowser(ObjectBrowserTab),
     Settings,
     Connections,
     History,
@@ -320,6 +336,7 @@ pub enum PendingAction {
     StructureIndexes(usize),
     StructureFks(usize),
     StructureDdl(usize),
+    ObjectBrowser(usize),
     Ping(String),
     Cancel(String),
     /// Export a schema or table as a .sql file (structure and/or data).

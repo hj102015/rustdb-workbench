@@ -5,13 +5,13 @@ use serde_json::{Value, json};
 
 use crate::bridge::BridgeClient;
 use crate::bridge::protocol::{
-    BridgeInfo, ColumnInfo, ConnectInfo, DriverInfo, ForeignKeyInfo, IndexInfo,
+    BridgeInfo, ColumnInfo, ConnectInfo, DriverInfo, ForeignKeyInfo, IndexInfo, TableStat,
     parse_list, parse_query,
 };
 use crate::config::{self, AppConfig, ConnectionProfile};
 use crate::model::{
-    ColumnEditor, DataTab, DbNode, MutationContext, NodeKind, PendingAction, SqlTab,
-    StructureTab, Tab, TabKind,
+    ColumnEditor, DataTab, DbNode, MutationContext, NodeKind, ObjectBrowserTab, PendingAction,
+    SqlTab, StructureTab, Tab, TabKind,
 };
 use crate::ui;
 use crate::util;
@@ -753,6 +753,19 @@ impl Workbench {
                     }
                 }
             }
+            PendingAction::ObjectBrowser(tab_id) => {
+                let items = parse_list::<TableStat>(&resp.data);
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if let TabKind::ObjectBrowser(ref mut b) = tab.kind {
+                        let tables = items.iter().filter(|i| !i.is_view()).count();
+                        let views = items.len() - tables;
+                        b.items = items;
+                        b.loading = false;
+                        b.selected = None;
+                        b.status = format!("{tables} 个表 · {views} 个视图 · 行数与大小为元数据估算");
+                    }
+                }
+            }
             PendingAction::Ping(conn_id) => {
                 self.status = format!("连接 {conn_id} 健康检查完成");
             }
@@ -1326,6 +1339,46 @@ impl Workbench {
         );
         let tab_id = self.tabs[self.active_tab].id;
         self.send_structure_requests(tab_id);
+    }
+
+    /// Opens (or focuses and refreshes) the read-only object browser for a catalog/schema.
+    pub fn open_object_browser(&mut self, node: &DbNode) {
+        let scope = node.schema.as_deref().or(node.catalog.as_deref()).unwrap_or(&node.name);
+        let title = format!("浏览对象 · {scope}");
+        self.open_or_focus_tab(
+            |k| matches!(k, TabKind::ObjectBrowser(b) if b.conn_id == node.conn_id
+                && b.catalog == node.catalog && b.schema == node.schema),
+            |id| Tab::new(id, title, TabKind::ObjectBrowser(ObjectBrowserTab {
+                conn_id: node.conn_id.clone(),
+                catalog: node.catalog.clone(),
+                schema: node.schema.clone(),
+                status: "加载中…".into(),
+                loading: true,
+                ..ObjectBrowserTab::default()
+            })),
+        );
+        let tab_id = self.tabs[self.active_tab].id;
+        self.send_object_browser(tab_id);
+    }
+
+    pub fn send_object_browser(&mut self, tab_id: usize) {
+        let Some((conn_id, catalog, schema)) = self.tabs.iter().find(|t| t.id == tab_id)
+            .and_then(|t| match &t.kind {
+                TabKind::ObjectBrowser(b) => Some((b.conn_id.clone(), b.catalog.clone(), b.schema.clone())),
+                _ => None,
+            })
+        else { return };
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            if let TabKind::ObjectBrowser(b) = &mut tab.kind {
+                b.loading = true;
+                b.status = "加载中…".into();
+            }
+        }
+        self.send("table_stats", json!({
+            "session": conn_id,
+            "catalog": catalog,
+            "schema": schema,
+        }), PendingAction::ObjectBrowser(tab_id));
     }
 
     fn send_open_table(&mut self, tab_id: usize) {

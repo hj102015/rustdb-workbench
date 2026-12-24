@@ -19,6 +19,7 @@ enum TreeAction {
     NewTable(DbNode),
     DropTable(DbNode),
     ExportSql(DbNode),
+    BrowseObjects(DbNode),
     Activate(DbNode),
     ExpandNode(String),
     RefreshNode(String),
@@ -167,6 +168,9 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 TreeAction::ExportSql(node) => {
                     wb.begin_export_sql(&node);
                 }
+                TreeAction::BrowseObjects(node) => {
+                    wb.open_object_browser(&node);
+                }
             }
         }
     });
@@ -290,6 +294,9 @@ fn declare_node(
                 }
             }
             NodeKind::Catalog | NodeKind::Schema => {
+                if ui.menu_item("浏览对象").icon(IconName::Table).clicked() {
+                    actions.push(TreeAction::BrowseObjects(node.clone()));
+                }
                 if ui.menu_item("展开 / 加载对象").icon(IconName::ChevronRight).clicked() {
                     actions.push(TreeAction::ExpandNode(node.id.clone()));
                 }
