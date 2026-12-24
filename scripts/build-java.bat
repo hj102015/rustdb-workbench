@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set ROOT=%~dp0..
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
 set JAVAC=%JAVAC%
 if "%JAVAC%"=="" set JAVAC=javac
 set JAR=%JAR%
@@ -10,6 +10,8 @@ set OUT=%ROOT%\resources\jdbc-bridge.jar
 
 if exist "%BUILD%" rmdir /s /q "%BUILD%"
 mkdir "%BUILD%"
+rem resources/ is not tracked by git (the jar is ignored), so create it on a fresh checkout.
+if not exist "%ROOT%\resources" mkdir "%ROOT%\resources"
 
 "%JAVAC%" -version >nul 2>&1
 if errorlevel 1 (
