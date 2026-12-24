@@ -717,12 +717,35 @@ impl Workbench {
             }
             PendingAction::StructureColumns(tab_id) => {
                 let cols = parse_list::<ColumnInfo>(&resp.data);
+                let conn_id = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| {
+                    match &t.kind {
+                        TabKind::Structure(s) => Some(s.conn_id.clone()),
+                        _ => None,
+                    }
+                });
+                let mysql = conn_id.as_deref().map(|id| self.is_mysql_like(id)).unwrap_or(false);
                 let mut cache_entry = None;
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                     if let TabKind::Structure(ref mut s) = tab.kind {
                         s.columns = cols;
                         s.status = format!("{} 个字段", s.columns.len());
                         cache_entry = Some((s.table.to_ascii_lowercase(), s.columns.clone()));
+                        if s.pending_design {
+                            s.pending_design = false;
+                            let mut original: Vec<ColumnEditor> = s
+                                .columns
+                                .iter()
+                                .map(ColumnEditor::from_column)
+                                .collect();
+                            for c in &mut original {
+                                c.type_idx = crate::ui::structure::default_type_idx(mysql, &c.type_name);
+                            }
+                            s.design_columns = original.clone();
+                            s.design_original = original;
+                            s.design_mode = true;
+                            s.sub_tab = 0;
+                            s.status = "设计态：可编辑列定义与类型，Ctrl+S 保存".into();
+                        }
                     }
                 }
                 if let Some((table, cols)) = cache_entry {
@@ -754,7 +777,13 @@ impl Workbench {
                 }
             }
             PendingAction::ObjectBrowser(tab_id) => {
-                let items = parse_list::<TableStat>(&resp.data);
+                let items = parse_list::<TableStat>(resp.data.get("items").unwrap_or(&Value::Null));
+                let estimate_error = resp
+                    .data
+                    .get("estimateError")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                     if let TabKind::ObjectBrowser(ref mut b) = tab.kind {
                         let tables = items.iter().filter(|i| !i.is_view()).count();
@@ -762,7 +791,10 @@ impl Workbench {
                         b.items = items;
                         b.loading = false;
                         b.selected = None;
-                        b.status = format!("{tables} 个表 · {views} 个视图 · 行数与大小为元数据估算");
+                        b.status = match estimate_error {
+                            Some(err) => format!("{tables} 个表 · {views} 个视图 · 估算不可用: {err}"),
+                            None => format!("{tables} 个表 · {views} 个视图 · 行数与大小为元数据估算"),
+                        };
                     }
                 }
             }
@@ -981,8 +1013,50 @@ impl Workbench {
         self.request_mutation(tab_id, form.conn_id.clone(), sql, mutation);
     }
 
+    /// Locates the tree node for a catalog/schema scope, used when a table comes from
+    /// the object browser rather than the tree itself.
+    fn find_parent_for_scope(
+        &self,
+        conn_id: &str,
+        catalog: &Option<String>,
+        schema: &Option<String>,
+    ) -> Option<String> {
+        fn walk(
+            nodes: &[DbNode],
+            conn_id: &str,
+            catalog: &Option<String>,
+            schema: &Option<String>,
+        ) -> Option<String> {
+            for n in nodes {
+                if n.conn_id != conn_id {
+                    continue;
+                }
+                let matched = match n.kind {
+                    NodeKind::Schema if schema.as_deref() == Some(n.name.as_str()) => {
+                        catalog.is_none() || catalog.as_deref() == n.catalog.as_deref()
+                    }
+                    NodeKind::Catalog => {
+                        schema.is_none() && catalog.as_deref() == Some(n.name.as_str())
+                    }
+                    _ => false,
+                };
+                if matched {
+                    return Some(n.id.clone());
+                }
+                if let Some(found) = walk(&n.children, conn_id, catalog, schema) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        walk(&self.nodes, conn_id, catalog, schema)
+    }
+
     pub fn request_delete_table(&mut self, node: &DbNode) {
-        let Some(parent_id) = self.parent_node_id(&node.id) else { return };
+        let parent_id = self
+            .parent_node_id(&node.id)
+            .or_else(|| self.find_parent_for_scope(&node.conn_id, &node.catalog, &node.schema))
+            .unwrap_or_else(|| format!("conn:{}", node.conn_id));
         let quote = self.conn_quote.get(&node.conn_id).cloned().unwrap_or_else(|| "\"".into());
         let is_view = node.kind == NodeKind::View
             || node.object_type.eq_ignore_ascii_case("VIEW")
@@ -1339,6 +1413,27 @@ impl Workbench {
         );
         let tab_id = self.tabs[self.active_tab].id;
         self.send_structure_requests(tab_id);
+    }
+
+    /// Opens the structure tab and enters design mode as soon as columns arrive.
+    pub fn edit_structure_tab(&mut self, node: &DbNode) {
+        self.open_structure_tab(node);
+        let tab_id = self.tabs[self.active_tab].id;
+        let params = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| match &t.kind {
+            TabKind::Structure(s) => Some(json!({
+                "session": s.conn_id, "catalog": s.catalog,
+                "schema": s.schema, "table": s.table
+            })),
+            _ => None,
+        });
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            if let TabKind::Structure(ref mut s) = tab.kind {
+                s.pending_design = true;
+            }
+        }
+        if let Some(params) = params {
+            self.send("columns", params, PendingAction::StructureColumns(tab_id));
+        }
     }
 
     /// Opens (or focuses and refreshes) the read-only object browser for a catalog/schema.

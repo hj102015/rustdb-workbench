@@ -1060,7 +1060,7 @@ public final class JdbcBridge {
          * row count, size and comment. Estimates are intentionally cheap (no COUNT(*) scans)
          * and may be stale; unsupported dialects simply leave rows/size unset.
          */
-        List<Map<String, Object>> tableStats(String catalog, String schema) throws SQLException {
+        Map<String, Object> tableStats(String catalog, String schema) throws SQLException {
             List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
             Map<String, Map<String, Object>> byName = new HashMap<String, Map<String, Object>>();
             ResultSet rs = conn.getMetaData().getTables(catalog, schema, "%",
@@ -1080,10 +1080,13 @@ public final class JdbcBridge {
             } finally {
                 rs.close();
             }
+            String estimateError = null;
             try {
-                enrichTableStats(byName, catalog, schema);
-            } catch (Throwable ignored) {
+                estimateError = enrichTableStats(byName, catalog, schema);
+            } catch (Throwable t) {
                 // Metadata estimates are optional; never fail the listing because of them.
+                estimateError = t.getMessage() == null
+                        ? t.getClass().getSimpleName() : t.getMessage();
             }
             Collections.sort(out, new Comparator<Map<String, Object>>() {
                 public int compare(Map<String, Object> a, Map<String, Object> b) {
@@ -1091,13 +1094,16 @@ public final class JdbcBridge {
                             Json.asString(b.get("name"), ""));
                 }
             });
-            return out;
+            Map<String, Object> result = Json.map();
+            result.put("items", out);
+            result.put("estimateError", estimateError);
+            return result;
         }
 
-        private void enrichTableStats(Map<String, Map<String, Object>> byName,
-                                      String catalog, String schema) throws SQLException {
+        private String enrichTableStats(Map<String, Map<String, Object>> byName,
+                                        String catalog, String schema) throws SQLException {
             String sql = statsQuery(catalog, schema);
-            if (sql == null || byName.isEmpty()) return;
+            if (sql == null || byName.isEmpty()) return null;
             Statement st = conn.createStatement();
             try {
                 st.setQueryTimeout(10);
@@ -1114,7 +1120,11 @@ public final class JdbcBridge {
                         Object rows = rs.getObject(2);
                         Object size = rs.getObject(3);
                         String remark = rs.getString(4);
-                        if (rows instanceof Number) m.put("rows", ((Number) rows).longValue());
+                        if (rows instanceof Number) {
+                            long r = ((Number) rows).longValue();
+                            // PostgreSQL-family reltuples is -1 when ANALYZE has not run.
+                            if (r >= 0) m.put("rows", r);
+                        }
                         if (size instanceof Number) m.put("size", ((Number) size).longValue());
                         if (remark != null && !remark.trim().isEmpty()
                                 && nvl((String) m.get("remark")).isEmpty()) {
@@ -1127,6 +1137,7 @@ public final class JdbcBridge {
             } finally {
                 st.close();
             }
+            return null;
         }
 
         /** Returns a dialect-specific metadata query: name, rows, bytes, comment. */
@@ -1139,14 +1150,18 @@ public final class JdbcBridge {
                         + "FROM information_schema.TABLES WHERE TABLE_SCHEMA = " + quoteLiteral(db);
             }
             if (product.contains("postgres") || product.contains("opengauss")
-                    || product.contains("kingbase") || product.contains("greenplum")) {
-                if (schema == null || schema.isEmpty()) return null;
+                    || product.contains("gaussdb") || product.contains("kingbase")
+                    || product.contains("greenplum")) {
+                // A Catalog node has no schema; fall back to the connection's current schema
+                // (usually public) instead of skipping the estimates entirely.
+                String sch = schema != null && !schema.isEmpty()
+                        ? quoteLiteral(schema) : "current_schema()";
                 return "SELECT c.relname, c.reltuples::bigint, "
-                        + "CASE WHEN c.relkind IN ('v', 'm', 'f') THEN 0 "
+                        + "CASE WHEN c.relkind IN ('v', 'm', 'f') THEN NULL "
                         + "ELSE pg_total_relation_size(c.oid) END, "
                         + "obj_description(c.oid, 'pg_class') "
                         + "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-                        + "WHERE n.nspname = " + quoteLiteral(schema)
+                        + "WHERE n.nspname = " + sch
                         + " AND c.relkind IN ('r', 'p', 'v', 'm', 'f')";
             }
             if (product.contains("oracle") || product.contains("dameng")) {

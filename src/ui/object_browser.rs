@@ -85,6 +85,8 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     let mut refresh = false;
     let mut open_data = None;
     let mut open_structure = None;
+    let mut edit_structure = None;
+    let mut delete_table = None;
 
     ui.column().w_fill().h_fill().gap(6).children(|ui| {
         ui.row().w_fill().gap(8).px(8).py(4).items_center().children(|ui| {
@@ -106,7 +108,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         ui.row().w_fill().gap(8).px(8).children(|ui| {
             ui.text(&status).text_sm().muted();
             ui.spacer();
-            ui.text("行数与大小为元数据估算值，非实时精准")
+            ui.text("双击打开数据 · 右键修改 / 删除 · 行数与大小为估算值")
                 .text_sm()
                 .muted();
         });
@@ -118,7 +120,8 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
             TableColumn::new("注释").sortable().resizable().w_fill(),
             TableColumn::new("大小（估算）").sortable().w(120),
         ];
-        ui.table(&cols, visible.len())
+        let table = ui
+            .table(&cols, visible.len())
             .h_fill()
             .row_height(crate::ui::GRID_ROW_HEIGHT)
             .scrollbar_gutter()
@@ -141,6 +144,29 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     });
                 }
             });
+        ui.context_menu(&table.response()).children(|ui| {
+            let Some(stat) = selected.and_then(|i| visible.get(i)) else { return };
+            let node = node_for(stat, b);
+            if ui.menu_item("打开数据").icon(IconName::Table).clicked() {
+                open_data = Some(node.clone());
+            }
+            if stat.is_view() {
+                if ui.menu_item("查看结构 / DDL").icon(IconName::Layers).clicked() {
+                    open_structure = Some(node.clone());
+                }
+            } else if ui.menu_item("修改表结构").icon(IconName::Edit).clicked() {
+                edit_structure = Some(node.clone());
+            }
+            let label = if stat.is_view() { "删除视图…" } else { "删除表…" };
+            if ui.menu_item(label).icon(IconName::Trash).danger().clicked() {
+                delete_table = Some(node);
+            }
+        });
+        if let Some(i) = table.activated() {
+            if let Some(stat) = visible.get(i) {
+                open_data = Some(node_for(stat, b));
+            }
+        }
     });
 
     if let Some(tab) = wb.tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -159,6 +185,12 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     }
     if let Some(node) = open_structure {
         wb.open_structure_tab(&node);
+    }
+    if let Some(node) = edit_structure {
+        wb.edit_structure_tab(&node);
+    }
+    if let Some(node) = delete_table {
+        wb.delete_table = Some(node);
     }
 }
 

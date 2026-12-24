@@ -236,6 +236,8 @@ pub struct StructureTab {
     pub design_mode: bool,
     pub design_columns: Vec<ColumnEditor>,
     pub design_original: Vec<ColumnEditor>,
+    /// Enter design mode automatically once column metadata arrives.
+    pub pending_design: bool,
 }
 
 impl Default for StructureTab {
@@ -259,6 +261,7 @@ impl Default for StructureTab {
             design_mode: false,
             design_columns: Vec::new(),
             design_original: Vec::new(),
+            pending_design: false,
         }
     }
 }

@@ -201,7 +201,12 @@ fn table_stats_lists_tables_views_and_estimates() {
     }));
     let resp = h.wait_for(id);
     assert!(resp.ok, "table_stats failed: {:?}", resp.error);
-    let items = resp.data.as_array().unwrap();
+    assert!(
+        resp.data["estimateError"].is_null(),
+        "estimate error: {:?}",
+        resp.data["estimateError"]
+    );
+    let items = resp.data["items"].as_array().unwrap();
     let table = items.iter().find(|i| i["name"] == "STATS_PEOPLE")
         .expect("table must be listed");
     let view = items.iter().find(|i| i["name"] == "STATS_V")
