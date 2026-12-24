@@ -515,9 +515,57 @@ pub fn create_table_sql(
     )
 }
 
+/// Opens an HTTP(S) URL in the user's default browser without blocking the UI thread.
+pub fn open_url(url: &str) -> Result<(), String> {
+    if (!url.starts_with("https://") && !url.starts_with("http://"))
+        || url.contains('"')
+        || url.contains('\n')
+        || url.contains('\r')
+    {
+        return Err("无效的链接地址".into());
+    }
+    let null = || std::process::Stdio::null();
+    #[cfg(target_os = "windows")]
+    let result = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .arg("/C")
+            .arg(format!("start \"\" \"{url}\""))
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .stdout(null())
+            .stderr(null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("无法打开浏览器: {e}"))
+    };
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open")
+        .arg(url)
+        .stdout(null())
+        .stderr(null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法打开浏览器: {e}"));
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdout(null())
+        .stderr(null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法打开浏览器: {e}"));
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_url_rejects_non_http_links() {
+        assert!(open_url("file:///etc/passwd").is_err());
+        assert!(open_url("https://example.com\" & calc").is_err());
+    }
 
     #[test]
     fn splits_statements_with_quotes_and_comments() {

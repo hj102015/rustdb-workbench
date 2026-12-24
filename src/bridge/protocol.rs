@@ -157,6 +157,30 @@ pub struct DbObject {
     pub remark: String,
 }
 
+/// One row of the object browser: table/view with best-effort metadata estimates.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TableStat {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, rename = "type")]
+    pub object_type: String,
+    /// Estimated row count from database metadata; `None` when unavailable.
+    #[serde(default)]
+    pub rows: Option<i64>,
+    /// Estimated size in bytes from database metadata; `None` when unavailable.
+    #[serde(default)]
+    pub size: Option<i64>,
+    #[serde(default)]
+    pub remark: String,
+}
+
+impl TableStat {
+    pub fn is_view(&self) -> bool {
+        self.object_type.to_ascii_uppercase().contains("VIEW")
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ColumnInfo {

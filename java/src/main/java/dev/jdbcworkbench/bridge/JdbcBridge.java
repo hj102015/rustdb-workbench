@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -269,6 +270,10 @@ public final class JdbcBridge {
             return s.objects(Json.asString(p.get("catalog"), null),
                     Json.asString(p.get("schema"), null),
                     Json.asStringList(p.get("types")));
+        }
+        if ("table_stats".equals(cmd)) {
+            return s.tableStats(Json.asString(p.get("catalog"), null),
+                    Json.asString(p.get("schema"), null));
         }
         if ("columns".equals(cmd)) {
             return s.columns(Json.asString(p.get("catalog"), null),
@@ -1048,6 +1053,133 @@ public final class JdbcBridge {
                 }
             });
             return out;
+        }
+
+        /**
+         * Lists tables and views in a catalog/schema with best-effort metadata estimates for
+         * row count, size and comment. Estimates are intentionally cheap (no COUNT(*) scans)
+         * and may be stale; unsupported dialects simply leave rows/size unset.
+         */
+        List<Map<String, Object>> tableStats(String catalog, String schema) throws SQLException {
+            List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
+            Map<String, Map<String, Object>> byName = new HashMap<String, Map<String, Object>>();
+            ResultSet rs = conn.getMetaData().getTables(catalog, schema, "%",
+                    new String[] { "TABLE", "VIEW", "SYSTEM TABLE", "SYSTEM VIEW" });
+            try {
+                while (rs.next()) {
+                    String name = nvl(rs.getString("TABLE_NAME"));
+                    Map<String, Object> m = Json.map();
+                    m.put("name", name);
+                    m.put("type", nvl(rs.getString("TABLE_TYPE")));
+                    m.put("rows", null);
+                    m.put("size", null);
+                    m.put("remark", nvl(rs.getString("REMARKS")));
+                    out.add(m);
+                    byName.put(name.toUpperCase(Locale.ROOT), m);
+                }
+            } finally {
+                rs.close();
+            }
+            try {
+                enrichTableStats(byName, catalog, schema);
+            } catch (Throwable ignored) {
+                // Metadata estimates are optional; never fail the listing because of them.
+            }
+            Collections.sort(out, new Comparator<Map<String, Object>>() {
+                public int compare(Map<String, Object> a, Map<String, Object> b) {
+                    return Json.asString(a.get("name"), "").compareToIgnoreCase(
+                            Json.asString(b.get("name"), ""));
+                }
+            });
+            return out;
+        }
+
+        private void enrichTableStats(Map<String, Map<String, Object>> byName,
+                                      String catalog, String schema) throws SQLException {
+            String sql = statsQuery(catalog, schema);
+            if (sql == null || byName.isEmpty()) return;
+            Statement st = conn.createStatement();
+            try {
+                st.setQueryTimeout(10);
+                ResultSet rs = st.executeQuery(sql);
+                try {
+                    while (rs.next()) {
+                        String name = nvl(rs.getString(1));
+                        Map<String, Object> m = byName.get(name.toUpperCase(Locale.ROOT));
+                        if (m == null) continue;
+                        String type = nvl((String) m.get("type")).toUpperCase(Locale.ROOT);
+                        // Views have no meaningful row/size estimate on most engines
+                        // (H2, for example, reports a placeholder 100 rows).
+                        if (type.contains("VIEW")) continue;
+                        Object rows = rs.getObject(2);
+                        Object size = rs.getObject(3);
+                        String remark = rs.getString(4);
+                        if (rows instanceof Number) m.put("rows", ((Number) rows).longValue());
+                        if (size instanceof Number) m.put("size", ((Number) size).longValue());
+                        if (remark != null && !remark.trim().isEmpty()
+                                && nvl((String) m.get("remark")).isEmpty()) {
+                            m.put("remark", remark.trim());
+                        }
+                    }
+                } finally {
+                    rs.close();
+                }
+            } finally {
+                st.close();
+            }
+        }
+
+        /** Returns a dialect-specific metadata query: name, rows, bytes, comment. */
+        private String statsQuery(String catalog, String schema) {
+            if (product.contains("mysql") || product.contains("mariadb")) {
+                String db = catalog != null && !catalog.isEmpty() ? catalog : schema;
+                if (db == null || db.isEmpty()) return null;
+                return "SELECT TABLE_NAME, TABLE_ROWS, "
+                        + "COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0), TABLE_COMMENT "
+                        + "FROM information_schema.TABLES WHERE TABLE_SCHEMA = " + quoteLiteral(db);
+            }
+            if (product.contains("postgres") || product.contains("opengauss")
+                    || product.contains("kingbase") || product.contains("greenplum")) {
+                if (schema == null || schema.isEmpty()) return null;
+                return "SELECT c.relname, c.reltuples::bigint, "
+                        + "CASE WHEN c.relkind IN ('v', 'm', 'f') THEN 0 "
+                        + "ELSE pg_total_relation_size(c.oid) END, "
+                        + "obj_description(c.oid, 'pg_class') "
+                        + "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                        + "WHERE n.nspname = " + quoteLiteral(schema)
+                        + " AND c.relkind IN ('r', 'p', 'v', 'm', 'f')";
+            }
+            if (product.contains("oracle") || product.contains("dameng")) {
+                String owner = schema != null && !schema.isEmpty() ? schema : catalog;
+                if (owner == null || owner.isEmpty()) return null;
+                return "SELECT t.TABLE_NAME, t.NUM_ROWS, t.BLOCKS * 8192, c.COMMENTS "
+                        + "FROM ALL_TABLES t LEFT JOIN ALL_TAB_COMMENTS c "
+                        + "ON c.OWNER = t.OWNER AND c.TABLE_NAME = t.TABLE_NAME "
+                        + "WHERE t.OWNER = " + quoteLiteral(owner);
+            }
+            if (product.contains("microsoft") || product.contains("sql server")
+                    || product.contains("sqlserver")) {
+                String sch = schema != null && !schema.isEmpty() ? schema : "dbo";
+                return "SELECT t.name, "
+                        + "SUM(CASE WHEN ps.index_id IN (0, 1) THEN ps.row_count ELSE 0 END), "
+                        + "SUM(ps.reserved_page_count) * 8192, "
+                        + "CAST(ep.value AS NVARCHAR(4000)) "
+                        + "FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id "
+                        + "LEFT JOIN sys.dm_db_partition_stats ps ON ps.object_id = t.object_id "
+                        + "LEFT JOIN sys.extended_properties ep "
+                        + "ON ep.major_id = t.object_id AND ep.minor_id = 0 "
+                        + "AND ep.name = 'MS_Description' "
+                        + "WHERE s.name = " + quoteLiteral(sch)
+                        + (catalog != null && !catalog.isEmpty()
+                                ? " AND DB_NAME() = " + quoteLiteral(catalog) : "")
+                        + " GROUP BY t.name, ep.value";
+            }
+            if (product.contains("h2")) {
+                String sch = schema != null && !schema.isEmpty() ? schema : "PUBLIC";
+                return "SELECT TABLE_NAME, ROW_COUNT_ESTIMATE, NULL, REMARKS "
+                        + "FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = " + quoteLiteral(sch);
+            }
+            return null;
         }
 
         private static boolean contains(String[] arr, String value) {

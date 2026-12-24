@@ -162,6 +162,58 @@ fn export_sql_writes_schema_and_data() {
 }
 
 #[test]
+fn table_stats_lists_tables_views_and_estimates() {
+    let Some(driver) = driver_dir() else {
+        eprintln!("skip: no JDBC driver configured");
+        return;
+    };
+    let settings = Settings {
+        driver_bindings: [("H2".to_string(), vec![driver])].into_iter().collect(),
+        ..Settings::default()
+    };
+    let bridge = BridgeClient::new(Waker::new(|| {}));
+    let (configure_id, _info_id) = bridge.restart(&settings).expect("start bridge");
+    let mut h = Harness { bridge, queue: VecDeque::new() };
+    assert!(h.wait_for(configure_id).ok);
+
+    let id = h.send("connect", json!({
+        "session": "stats",
+        "dbType": "H2",
+        "url": "jdbc:h2:mem:stats;DB_CLOSE_DELAY=-1",
+        "driver": "org.h2.Driver",
+        "user": "sa",
+        "password": ""
+    }));
+    assert!(h.wait_for(id).ok);
+
+    let id = h.send("execute", json!({
+        "session": "stats",
+        "sql": "CREATE TABLE stats_people(id INT PRIMARY KEY, name VARCHAR(50)); \
+                COMMENT ON TABLE stats_people IS '人员表'; \
+                INSERT INTO stats_people VALUES (1, 'A'), (2, 'B'); \
+                CREATE VIEW stats_v AS SELECT * FROM stats_people;"
+    }));
+    let exec = h.wait_for(id);
+    assert!(exec.ok, "setup failed: {:?}", exec.error);
+
+    let id = h.send("table_stats", json!({
+        "session": "stats", "catalog": "STATS", "schema": "PUBLIC"
+    }));
+    let resp = h.wait_for(id);
+    assert!(resp.ok, "table_stats failed: {:?}", resp.error);
+    let items = resp.data.as_array().unwrap();
+    let table = items.iter().find(|i| i["name"] == "STATS_PEOPLE")
+        .expect("table must be listed");
+    let view = items.iter().find(|i| i["name"] == "STATS_V")
+        .expect("view must be listed");
+    assert!(table["type"].as_str().unwrap_or("").contains("TABLE"));
+    assert_eq!(table["remark"], "人员表");
+    assert_eq!(table["rows"], 2);
+    assert_eq!(view["type"], "VIEW");
+    assert!(view["rows"].is_null(), "views should not report misleading row estimates");
+}
+
+#[test]
 fn restart_reloads_newly_added_driver_jars() {
     // Mirrors "add a JAR in Settings, apply": the running bridge must pick it up at once.
     let Some(driver) = driver_dir() else {

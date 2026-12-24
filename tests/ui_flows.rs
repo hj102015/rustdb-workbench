@@ -5,11 +5,11 @@ use cpui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role, TreeId};
 use cpui::{Context, Offscreen, Theme};
 use rustdb_workbench::app::{DriverStatus, Workbench};
 use rustdb_workbench::bridge::protocol::{
-    ColumnInfo, ColumnMeta, DriverInfo, QueryResult, ResultSetBlock,
+    ColumnInfo, ColumnMeta, DriverInfo, QueryResult, ResultSetBlock, TableStat,
 };
 use rustdb_workbench::config::ConnectionProfile;
 use rustdb_workbench::model::{
-    ColumnEditor, ColumnEditMode, DataTab, SqlTab, StructureTab, Tab, TabKind,
+    ColumnEditor, ColumnEditMode, DataTab, DbNode, NodeKind, SqlTab, StructureTab, Tab, TabKind,
 };
 
 // env vars are process-global, so isolate config dirs serially across tests.
@@ -162,6 +162,71 @@ fn settings_and_connections_tabs_switch_and_render() {
     assert!(!conn_ids.is_empty(), "connections tab button not found");
     assert!(click(&mut ctx, &mut target, &mut wb, conn_ids[0]));
     assert_eq!(wb.tabs[wb.active_tab].title, "连接管理");
+}
+
+#[test]
+fn about_tab_shows_version_and_github_url() {
+    let _iso = Isolated::new("about");
+    let mut wb = Workbench::new();
+    wb.open_or_focus_tab(
+        |k| matches!(k, TabKind::About),
+        |id| Tab::new(id, "关于", TabKind::About),
+    );
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    assert!(!node_ids(&ctx, env!("CARGO_PKG_REPOSITORY"), Some(Role::Button)).is_empty());
+    assert!(colors_in_main(&target) > 4);
+}
+
+#[test]
+fn object_browser_tab_renders_table_stats() {
+    let _iso = Isolated::new("obj-browser");
+    let mut wb = Workbench::new();
+    let node = DbNode {
+        id: "conn:c1/cat:demo".into(),
+        label: "demo".into(),
+        kind: NodeKind::Catalog,
+        conn_id: "c1".into(),
+        catalog: Some("demo".into()),
+        schema: None,
+        name: "demo".into(),
+        object_type: String::new(),
+        children_loaded: true,
+        children: Vec::new(),
+    };
+    wb.open_object_browser(&node);
+    if let Some(TabKind::ObjectBrowser(b)) = wb
+        .tabs
+        .iter_mut()
+        .find(|t| matches!(&t.kind, TabKind::ObjectBrowser(_)))
+        .map(|t| &mut t.kind)
+    {
+        b.items = vec![
+            TableStat {
+                name: "users".into(),
+                object_type: "TABLE".into(),
+                rows: Some(42),
+                size: Some(2048),
+                remark: "用户表".into(),
+            },
+            TableStat {
+                name: "v_users".into(),
+                object_type: "VIEW".into(),
+                rows: None,
+                size: None,
+                remark: String::new(),
+            },
+        ];
+        b.status = "2 个表 · 0 个视图 · 行数与大小为元数据估算".into();
+        b.loading = false;
+    }
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+    assert_eq!(wb.tabs[wb.active_tab].title, "浏览对象 · demo");
+    assert!(colors_in_main(&target) > 4);
 }
 
 #[test]
