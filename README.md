@@ -89,13 +89,14 @@ RustDB Workbench 是基于 **Rust + CPUI + Java JDBC** 的轻量级跨平台数�
 默认设置 `RUSTDBWORKBENCH_DEBUG=1`，将 Java 桥接 stderr 输出到终端；加 `--quiet` 可关闭（旧变量 `JDBCWORKBENCH_DEBUG` 仍兼容）。
 Windows 对应脚本为 `scripts\dev.bat`（支持 `--build`、`--quiet`）。
 
-### Windows x64
+### Windows x64 安装程序（.exe）
 
 ```bat
+choco install nsis -y
 scripts\build.bat
 ```
 
-产物：`dist\RustDBWorkbench-windows-x64\`（`rustdb-workbench.exe`、`jdbc-bridge.jar`、`README.md`）。
+产物：`dist\RustDBWorkbench-<版本>-windows-x64-setup.exe`。这是完整的 NSIS 安装向导，默认安装到 `Program Files\RustDB Workbench`，创建开始菜单快捷方式，并注册「应用和功能」中的卸载项；不再用 zip 作为发布安装包。
 
 ### Linux x86_64 / ARM64 原生构建
 
@@ -104,38 +105,50 @@ chmod +x scripts/*.sh
 ./scripts/build.sh
 ```
 
-在目标机器（如银河麒麟 V10 SP1 ARM）上原生构建即可获得兼容 glibc 2.31 的二进制。产物：`dist/RustDBWorkbench-linux-x86_64/`（或 `linux-arm64`）以及对应的 `.deb`。
+在目标机器（如银河麒麟 V10 SP1 ARM）上原生构建即可获得兼容 glibc 2.31 的安装包。检测到 `dpkg-deb` 时生成 `.deb`，检测到 `rpmbuild` 时生成 `.rpm`；平台目录仍保留在 `dist/RustDBWorkbench-linux-*`，便于排查打包内容。
 
 ### 自动发布 GitHub Release
 
-推送 `v*` 标签时，GitHub Actions 会自动构建三平台产物并创建 / 更新对应的 Release，无需手动上传：
+推送 `v*` 标签时，GitHub Actions 会自动构建并创建 / 更新对应的 Release，无需手动上传：
 
 ```bash
 git tag v0.1.0          # 建议与 Cargo.toml 的 version 一致
 git push origin v0.1.0
 ```
 
-Release 附件包含：Windows x64 zip、Linux x86_64 / ARM64（glibc 2.31）tar.gz，以及两个架构的 `.deb`。标签名带 `-`（如 `v0.2.0-beta.1`）会自动标记为预发布。普通 `main` 分支推送仍只上传 Actions Artifacts，不会创建 Release。
+Release 只包含以下五个安装包，不再附加 zip 或 tar.gz：
 
-### 打包 Debian 安装包（.deb）
+- `RustDBWorkbench-<版本>-windows-x64-setup.exe`
+- `rustdb-workbench_<版本>_amd64.deb`、`rustdb-workbench_<版本>_arm64.deb`
+- `rustdb-workbench-<版本>-1.x86_64.rpm`、`rustdb-workbench-<版本>-1.aarch64.rpm`
+
+标签名带 `-`（如 `v0.2.0-beta.1`）会自动标记为预发布。普通 `main` 分支推送仍只上传 Actions Artifacts，不会创建 Release。
+
+### 打包 Debian / RPM 安装包
 
 ```bash
-# 构建并自动打包（需要 dpkg-deb，Debian / Ubuntu / 银河麒麟 / UOS 均自带）
-./scripts/build.sh                 # 原生构建，产物 dist/rustdb-workbench_<版本>_<架构>.deb
-./scripts/package-cross.sh         # 交叉构建 x86_64 + ARM64（glibc 2.31），各生成一个 .deb
+# 原生构建并自动打包；RPM 工具在 Debian / Ubuntu 上可通过 sudo apt install rpm 安装
+./scripts/build.sh
+# 交叉构建 x86_64 + ARM64（glibc 2.31），每种架构各生成一个 deb 和一个 rpm
+./scripts/package-cross.sh
 # 也可以对已有平台目录单独打包
 ./scripts/package-deb.sh dist/RustDBWorkbench-linux-arm64-glibc2.31
+./scripts/package-rpm.sh dist/RustDBWorkbench-linux-arm64-glibc2.31
 ```
 
 安装 / 卸载：
 
 ```bash
-sudo apt install ./dist/rustdb-workbench_0.1.0_amd64.deb   # 自动安装依赖
-sudo dpkg -i ./dist/rustdb-workbench_0.1.0_amd64.deb      # 或直接 dpkg
+# Debian / Ubuntu / 统信 UOS / deb 版麒麟
+sudo apt install ./dist/rustdb-workbench_0.1.3_amd64.deb
 sudo apt remove rustdb-workbench
+
+# Fedora / RHEL / openEuler / rpm 版麒麟
+sudo dnf install ./dist/rustdb-workbench-0.1.3-1.x86_64.rpm   # 旧系统用 yum 亦可
+sudo dnf remove rustdb-workbench
 ```
 
-安装后的布局：主程序与 `jdbc-bridge.jar` 位于 `/usr/lib/rustdb-workbench/`，`/usr/bin/rustdb-workbench` 为启动器，另含桌面菜单项与图标。Java 运行时是必需依赖（`Depends` 中的 `default-jre-headless` 等备选），`apt install` 会自动装好；也可以使用已有的 JDK/JRE。
+两种 Linux 包的安装布局一致：主程序与 `jdbc-bridge.jar` 位于 `/usr/lib/rustdb-workbench/`，`/usr/bin/rustdb-workbench` 为启动器，另含桌面菜单项与图标。deb 通过 `Depends` 安装 Java 运行时；RPM 依赖 `/usr/bin/java`，常见 OpenJDK 包均可满足。
 
 > 注意：在 glibc 较新（如 Ubuntu 22.04/24.04，glibc 2.35/2.39）的宿主机上直接 `cargo build --release` 得到的二进制会依赖高版本 glibc 符号，无法在银河麒麟 V10 SP1（glibc 2.31）上运行。面向信创分发必须使用下面的 `package-cross.sh` 或直接在麒麟机上构建。
 
@@ -147,13 +160,9 @@ rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
 ./scripts/package-cross.sh
 ```
 
-产物：
+产物为两个 `.deb`、两个 `.rpm`，以及对应的 `dist/RustDBWorkbench-linux-*-glibc2.31/` 平台目录；ARM64 包适用于银河麒麟 V10 SP1 ARM（glibc 2.31）。
 
-- `dist/RustDBWorkbench-linux-x86_64-glibc2.31/`
-- `dist/RustDBWorkbench-linux-arm64-glibc2.31/`（适用于银河麒麟 V10 SP1 ARM，glibc 2.31）
-- `dist/rustdb-workbench_<版本>_amd64.deb`、`dist/rustdb-workbench_<版本>_arm64.deb`
-
-若机器只有 JRE 没有 JDK，`jdbc-bridge.jar` 未生成时程序会回退到 Java 11+ 单文件源码启动模式（`java JdbcBridge.java`），运行时无需 `javac`。
+若机器只有 JRE 没有 JDK，`jdbc-bridge.jar` 未生成时程序会回退到 Java 11+ 单文件源码启动模式（`java JdbcBridge.java`），运行时无需 `javac`；但发布打包仍要求先生成 jar。
 
 ## 测试
 

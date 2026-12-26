@@ -21,5 +21,10 @@ copy /y "%ROOT%\target\release\rustdb-workbench.exe" "%DIST%\" >nul
 copy /y "%ROOT%\resources\jdbc-bridge.jar" "%DIST%\" >nul
 copy /y "%ROOT%\java\src\main\java\dev\jdbcworkbench\bridge\JdbcBridge.java" "%DIST%\JdbcBridge.java" >nul
 copy /y "%ROOT%\README.md" "%DIST%\" >nul
+if exist "%ROOT%\LICENSE" copy /y "%ROOT%\LICENSE" "%DIST%\" >nul
 echo Packaged: %DIST%
+
+rem 发布物必须是可安装、可卸载的 exe，不再额外制作 zip。
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\package-windows.ps1" -DistDir "%DIST%"
+if errorlevel 1 exit /b 1
 endlocal

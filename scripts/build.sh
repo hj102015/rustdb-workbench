@@ -35,3 +35,9 @@ if command -v dpkg-deb >/dev/null 2>&1; then
 else
     echo "提示：未找到 dpkg-deb，跳过 .deb 打包（$DIST 仍可直接运行）" >&2
 fi
+
+if command -v rpmbuild >/dev/null 2>&1; then
+    "$(dirname "$0")/package-rpm.sh" "$DIST"
+else
+    echo "提示：未找到 rpmbuild，跳过 .rpm 打包" >&2
+fi

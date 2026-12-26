@@ -37,6 +37,11 @@ package() {
     else
         echo "提示：未找到 dpkg-deb，跳过 .deb 打包" >&2
     fi
+    if command -v rpmbuild >/dev/null 2>&1; then
+        "$(dirname "$0")/package-rpm.sh" "$DIST"
+    else
+        echo "提示：未找到 rpmbuild，跳过 .rpm 打包" >&2
+    fi
 }
 
 package x86_64-unknown-linux-gnu.2.31 linux-x86_64-glibc2.31

@@ -73,16 +73,40 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.100.1
-      - name: Build Java bridge and package Windows x64
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+          }
+      - name: Build Java bridge and Windows x64 installer
         shell: cmd
         run: call scripts\build.bat
-      - name: Archive artifacts
+      - name: Smoke test Windows install and uninstall
         shell: pwsh
-        run: Compress-Archive -Path "dist\RustDBWorkbench-windows-x64" -DestinationPath "dist-windows-x64.zip"
+        run: |
+          $Setup = Get-ChildItem "dist\*-windows-x64-setup.exe" | Select-Object -First 1
+          if (-not $Setup) { throw "Windows setup.exe 未生成" }
+          Start-Process $Setup.FullName -ArgumentList "/S" -Wait
+          $InstallDir = Join-Path $env:ProgramFiles "RustDB Workbench"
+          $App = Join-Path $InstallDir "rustdb-workbench.exe"
+          if (-not (Test-Path $App)) { throw "安装后缺少 $App" }
+          $Process = Start-Process $App -ArgumentList "--version" -Wait -PassThru
+          if ($Process.ExitCode -ne 0) { throw "安装后的主程序无法运行" }
+          $Uninstaller = Join-Path $InstallDir "Uninstall.exe"
+          Start-Process $Uninstaller -ArgumentList "/S" -Wait
+          $Deadline = [DateTime]::UtcNow.AddSeconds(20)
+          while ((Test-Path $App) -and [DateTime]::UtcNow -lt $Deadline) {
+            Start-Sleep -Milliseconds 500
+          }
+          if (Test-Path $App) { throw "卸载后仍残留 $App" }
+          if (Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RustDBWorkbench") {
+            throw "卸载后仍残留应用和功能注册项"
+          }
       - uses: actions/upload-artifact@v4
         with:
-          name: dist-windows-x64
-          path: dist-windows-x64.zip
+          name: packages-windows-x64
+          path: dist/RustDBWorkbench-*-windows-x64-setup.exe
           if-no-files-found: error
 
   linux:
@@ -115,6 +139,10 @@ jobs:
           version: 0.13.0
       - name: Install cargo-zigbuild
         run: cargo install --locked cargo-zigbuild --version 0.24.1
+      - name: Install RPM packaging tool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
       - name: Build Java bridge jar
         run: bash scripts/build-java.sh
       - name: Cross compile release binary
@@ -154,7 +182,7 @@ jobs:
             echo "::error::$BIN requires glibc newer than 2.31"
             exit 1
           fi
-      - name: Package and archive
+      - name: Package deb and rpm installers
         env:
           # zigbuild keeps the `.2.31` suffix out of the target directory name.
           TARGET: ${{ matrix.target }}
@@ -169,7 +197,7 @@ jobs:
             cp java/src/main/java/dev/jdbcworkbench/bridge/JdbcBridge.java "$DIST/JdbcBridge.java"
             cp README.md "$DIST/"
             bash scripts/package-deb.sh "$DIST"
-            tar -czf "dist-${{ matrix.platform }}.tar.gz" -C dist "RustDBWorkbench-${{ matrix.platform }}"
+            bash scripts/package-rpm.sh "$DIST"
           }
           if package 2>&1 | tee package.log; then
             exit 0
@@ -180,13 +208,10 @@ jobs:
           exit 1
       - uses: actions/upload-artifact@v4
         with:
-          name: dist-${{ matrix.platform }}
-          path: dist-${{ matrix.platform }}.tar.gz
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: deb-${{ matrix.platform }}
-          path: dist/rustdb-workbench_*_*.deb
+          name: packages-${{ matrix.platform }}
+          path: |
+            dist/*.deb
+            dist/*.rpm
           if-no-files-found: error
 
   commit-and-push:
@@ -201,10 +226,10 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
-          pattern: dist-*
+          pattern: packages-*
           path: artifacts
-          merge-multiple: false
-      - name: Extract, commit and push to origin
+          merge-multiple: true
+      - name: Collect installers, commit and push to origin
         env:
           BRANCH: ${{ github.ref_name }}
           PUSH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -212,14 +237,11 @@ jobs:
           set -euo pipefail
           rm -rf dist
           mkdir -p dist
-          for archive in artifacts/*/*; do
-            case "$archive" in
-              *.zip) unzip -q "$archive" -d dist ;;
-              *.tar.gz) tar -xzf "$archive" -C dist ;;
-            esac
-          done
-          # The Windows zip and the Linux tarballs both carry the platform folder.
-          find dist -maxdepth 2 -type f | sort
+          # 发布目录只保存可安装的 deb / rpm / exe，不再放入 zip 或 tar.gz。
+          find artifacts -maxdepth 1 -type f \
+            \( -name '*.deb' -o -name '*.rpm' -o -name '*.exe' \) \
+            -exec cp {} dist/ \;
+          find dist -maxdepth 1 -type f | sort
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f dist/
@@ -242,12 +264,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: dist-*
-          path: artifacts
-          merge-multiple: true
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: deb-*
+          pattern: packages-*
           path: artifacts
           merge-multiple: true
       - name: Prepare release assets
@@ -255,17 +272,19 @@ jobs:
           set -euo pipefail
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::warning::tag $GITHUB_REF_NAME 与 Cargo.toml 版本 $version 不一致，deb 包版本仍为 $version"
+            echo "::warning::tag $GITHUB_REF_NAME 与 Cargo.toml 版本 $version 不一致，安装包版本仍为 $version"
           fi
           mkdir -p release
-          cp artifacts/dist-windows-x64.zip \
-            "release/RustDBWorkbench-${GITHUB_REF_NAME}-windows-x64.zip"
-          cp artifacts/dist-linux-x86_64-glibc2.31.tar.gz \
-            "release/RustDBWorkbench-${GITHUB_REF_NAME}-linux-x86_64-glibc2.31.tar.gz"
-          cp artifacts/dist-linux-arm64-glibc2.31.tar.gz \
-            "release/RustDBWorkbench-${GITHUB_REF_NAME}-linux-arm64-glibc2.31.tar.gz"
-          cp artifacts/*.deb release/
-          ls -l release
+          find artifacts -maxdepth 1 -type f \
+            \( -name '*.deb' -o -name '*.rpm' -o -name '*.exe' \) \
+            -exec cp {} release/ \;
+          count=$(find release -maxdepth 1 -type f | wc -l)
+          if [ "$count" -ne 5 ]; then
+            echo "::error::应有 2 个 deb、2 个 rpm、1 个 Windows exe，实际只有 $count 个文件"
+            find release -maxdepth 1 -type f
+            exit 1
+          fi
+          ls -lh release
       - name: Create or update the release
         uses: softprops/action-gh-release@v2
         with:
