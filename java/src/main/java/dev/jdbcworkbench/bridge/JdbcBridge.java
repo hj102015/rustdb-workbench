@@ -37,6 +37,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -76,23 +77,142 @@ public final class JdbcBridge {
             });
 
     public static void main(String[] args) throws Exception {
+        if (args.length > 0 && "--self-test".equals(args[0])) {
+            runSelfTests();
+            return;
+        }
         // JDBC drivers occasionally print to System.out; keep stdout for JSON only.
         System.setOut(System.err);
         new JdbcBridge().serve();
     }
 
     /**
-     * Serializes request execution on one worker thread while the reader thread stays free to
-     * accept `cancel`, so a long-running statement no longer freezes every other command.
+     * Assertions for the pure logic (pagination, read-only guard, splitting, CSV quoting).
+     * Runs with a bare JRE: `java JdbcBridge.java --self-test`; scripts/test-java.sh and CI
+     * call it on every build.
      */
-    private final ExecutorService worker = Executors.newSingleThreadExecutor(
-            new java.util.concurrent.ThreadFactory() {
-                public Thread newThread(Runnable r) {
-                    Thread t = new Thread(r, "jdbc-worker");
-                    t.setDaemon(true);
-                    return t;
-                }
-            });
+    static void runSelfTests() {
+        List<String> failures = new ArrayList<String>();
+
+        // --- pagination per dialect -------------------------------------------------
+        check(failures, "mysql offset",
+                "SELECT * FROM t LIMIT 10 OFFSET 5",
+                Session.pagedQueryFor("mysql", 8, "SELECT * FROM t", "", 10, 5));
+        check(failures, "mysql no offset",
+                "SELECT * FROM t LIMIT 10",
+                Session.pagedQueryFor("mysql", 8, "SELECT * FROM t", "", 10, 0));
+        check(failures, "postgres order",
+                "SELECT * FROM t ORDER BY id LIMIT 10",
+                Session.pagedQueryFor("postgresql", 15, "SELECT * FROM t", "id", 10, 0));
+        check(failures, "oracle 12c",
+                "SELECT * FROM t OFFSET 5 ROWS FETCH NEXT 10 ROWS ONLY",
+                Session.pagedQueryFor("oracle", 19, "SELECT * FROM t", "", 10, 5));
+        check(failures, "oracle 11g first page",
+                "SELECT * FROM (SELECT * FROM t) WHERE ROWNUM <= 10",
+                Session.pagedQueryFor("oracle", 11, "SELECT * FROM t", "", 10, 0));
+        check(failures, "oracle 11g paged",
+                "SELECT * FROM (SELECT inner_q.*, ROWNUM rn_limit FROM (SELECT * FROM t) inner_q"
+                        + " WHERE ROWNUM <= 15) WHERE rn_limit > 5",
+                Session.pagedQueryFor("oracle", 11, "SELECT * FROM t", "", 10, 5));
+        check(failures, "sqlserver needs order by",
+                "SELECT * FROM t ORDER BY (SELECT NULL) OFFSET 5 ROWS FETCH NEXT 10 ROWS ONLY",
+                Session.pagedQueryFor("microsoft sql server", 16, "SELECT * FROM t", "", 10, 5));
+        check(failures, "db2",
+                "SELECT * FROM t OFFSET 5 ROWS FETCH NEXT 10 ROWS ONLY",
+                Session.pagedQueryFor("db2", 11, "SELECT * FROM t", "", 10, 5));
+        check(failures, "no limit",
+                "SELECT * FROM t",
+                Session.pagedQueryFor("mysql", 8, "SELECT * FROM t", "", 0, 0));
+
+        // --- read-only guard --------------------------------------------------------
+        check(failures, "select allowed", "true",
+                String.valueOf(Session.isSelectOnly("SELECT 1")));
+        check(failures, "cte select allowed", "true",
+                String.valueOf(Session.isSelectOnly("WITH x AS (SELECT 1 AS a) SELECT * FROM x")));
+        check(failures, "cte delete blocked", "false",
+                String.valueOf(Session.isSelectOnly("WITH x AS (SELECT 1 AS a) DELETE FROM t")));
+        check(failures, "explain analyze blocked", "false",
+                String.valueOf(Session.isSelectOnly("EXPLAIN ANALYZE DELETE FROM t")));
+        check(failures, "plain explain allowed", "true",
+                String.valueOf(Session.isSelectOnly("EXPLAIN SELECT 1")));
+        check(failures, "select into blocked", "false",
+                String.valueOf(Session.isSelectOnly("SELECT * INTO t2 FROM t")));
+        check(failures, "show allowed", "true",
+                String.valueOf(Session.isSelectOnly("SHOW TABLES")));
+
+        // --- statement splitting ----------------------------------------------------
+        check(failures, "split two", "2",
+                String.valueOf(Session.splitStatements("SELECT 1; SELECT 2").size()));
+        check(failures, "split ignores quoted semicolon", "1",
+                String.valueOf(Session.splitStatements("SELECT ';' FROM dual").size()));
+        check(failures, "split ignores line comment", "1",
+                String.valueOf(Session.splitStatements("SELECT 1 -- ; not a split\n").size()));
+        check(failures, "split ignores block comment", "1",
+                String.valueOf(Session.splitStatements("SELECT /* ; */ 1").size()));
+        check(failures, "split trailing semicolon", "1",
+                String.valueOf(Session.splitStatements("SELECT 1;").size()));
+
+        // --- CSV quoting ------------------------------------------------------------
+        check(failures, "csv plain", "abc", Session.csvCell("abc"));
+        check(failures, "csv null", "", Session.csvCell(null));
+        check(failures, "csv comma", "\"a,b\"", Session.csvCell("a,b"));
+        check(failures, "csv quote", "\"a\"\"b\"", Session.csvCell("a\"b"));
+        check(failures, "csv newline", "\"a\nb\"", Session.csvCell("a\nb"));
+
+        if (failures.isEmpty()) {
+            System.out.println("self-test: 全部通过");
+            return;
+        }
+        for (String failure : failures) {
+            System.out.println("self-test 失败: " + failure);
+        }
+        System.out.println("self-test: " + failures.size() + " 项失败");
+        System.exit(1);
+    }
+
+    private static void check(List<String> failures, String name, String expected, String actual) {
+        if (!expected.equals(actual)) {
+            failures.add(name + "\n  期望: " + expected + "\n  实际: " + actual);
+        }
+    }
+
+    /**
+     * One single-thread executor per session, so a long query on one connection no longer
+     * queues requests for every other connection while commands of the same session keep
+     * their order. `cancel` keeps running on the reader thread and never queues.
+     */
+    private final ExecutorService sharedWorker =
+            Executors.newFixedThreadPool(2, daemonThreads("jdbc-shared"));
+    private final Map<String, ExecutorService> sessionWorkers =
+            new ConcurrentHashMap<String, ExecutorService>();
+
+    private static java.util.concurrent.ThreadFactory daemonThreads(final String name) {
+        return new java.util.concurrent.ThreadFactory() {
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, name);
+                t.setDaemon(true);
+                return t;
+            }
+        };
+    }
+
+    /** Session-less commands (info/configure) share a small pool; the rest are per session. */
+    private ExecutorService workerFor(Map<String, Object> params) {
+        String session = Json.asString(params.get("session"), "");
+        if (session.isEmpty()) {
+            return sharedWorker;
+        }
+        return sessionWorkers.computeIfAbsent(session,
+                key -> Executors.newSingleThreadExecutor(daemonThreads("jdbc-" + key)));
+    }
+
+    private void shutdownSessionWorker(String sessionId) {
+        ExecutorService worker = sessionWorkers.remove(sessionId);
+        if (worker != null) {
+            // Called from that very worker while it runs `disconnect`; the current task finishes.
+            worker.shutdown();
+        }
+    }
 
     private void serve() throws Exception {
         BufferedReader in = new BufferedReader(
@@ -127,7 +247,7 @@ public final class JdbcBridge {
             final long requestId = id;
             final String requestCmd = cmd;
             final Map<String, Object> requestParams = params;
-            worker.execute(new Runnable() {
+            workerFor(requestParams).execute(new Runnable() {
                 public void run() {
                     try {
                         writeOk(requestId, dispatch(requestCmd, requestParams));
@@ -137,12 +257,19 @@ public final class JdbcBridge {
                 }
             });
         }
-        worker.shutdown();
+        sharedWorker.shutdown();
+        for (ExecutorService worker : sessionWorkers.values()) {
+            worker.shutdown();
+        }
         try {
-            worker.awaitTermination(5, TimeUnit.SECONDS);
+            sharedWorker.awaitTermination(5, TimeUnit.SECONDS);
+            for (ExecutorService worker : sessionWorkers.values()) {
+                worker.awaitTermination(5, TimeUnit.SECONDS);
+            }
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
         }
+        sessionWorkers.clear();
         for (Session s : sessions.values()) {
             s.close();
         }
@@ -252,6 +379,7 @@ public final class JdbcBridge {
             // Remove by the request key: sessions are stored under the caller's session id,
             // never under `Session.id`, so reusing s.id would leak the closed entry.
             sessions.remove(sessionId);
+            shutdownSessionWorker(sessionId);
             return Collections.emptyMap();
         }
         if ("ping".equals(cmd)) {
@@ -276,6 +404,10 @@ public final class JdbcBridge {
             s.rollback();
             return Collections.emptyMap();
         }
+        if ("use_database".equals(cmd)) {
+            return s.useDatabase(Json.asString(p.get("catalog"), null),
+                    Json.asString(p.get("schema"), null));
+        }
         if ("catalogs".equals(cmd)) {
             return s.catalogs();
         }
@@ -290,6 +422,9 @@ public final class JdbcBridge {
         if ("table_stats".equals(cmd)) {
             return s.tableStats(Json.asString(p.get("catalog"), null),
                     Json.asString(p.get("schema"), null));
+        }
+        if ("er_model".equals(cmd)) {
+            return s.erModel(p);
         }
         if ("columns".equals(cmd)) {
             return s.columns(Json.asString(p.get("catalog"), null),
@@ -320,6 +455,9 @@ public final class JdbcBridge {
         if ("open_table".equals(cmd)) {
             return s.openTable(p);
         }
+        if ("cell_value".equals(cmd)) {
+            return s.cellValue(p);
+        }
         if ("export_sql".equals(cmd)) {
             return s.exportSql(p);
         }
@@ -333,6 +471,7 @@ public final class JdbcBridge {
             return s.importRows(p);
         }
         if ("query".equals(cmd)) {
+            s.ensureDatabase(p);
             return s.executeSql(Json.asString(p.get("sql"), ""),
                     Json.asLong(p.get("maxRows"), 500),
                     Json.asLong(p.get("timeout"), 30),
@@ -340,6 +479,7 @@ public final class JdbcBridge {
                     false, false, s.isReadOnly());
         }
         if ("execute".equals(cmd)) {
+            s.ensureDatabase(p);
             return s.executeSql(Json.asString(p.get("sql"), ""),
                     Json.asLong(p.get("maxRows"), 500),
                     Json.asLong(p.get("timeout"), 30),
@@ -347,6 +487,7 @@ public final class JdbcBridge {
                     true, Json.asBool(p.get("generatedKeys"), false), s.isReadOnly());
         }
         if ("explain".equals(cmd)) {
+            s.ensureDatabase(p);
             return s.explain(Json.asString(p.get("sql"), ""),
                     Json.asLong(p.get("timeout"), 30));
         }
@@ -1068,6 +1209,62 @@ public final class JdbcBridge {
             }
         }
 
+        /** Switches the session's active database (catalog and/or schema). */
+        Map<String, Object> useDatabase(String catalog, String schema) throws SQLException {
+            if (catalog != null && catalog.isEmpty()) catalog = null;
+            if (schema != null && schema.isEmpty()) schema = null;
+            String currentCatalog = safe(() -> conn.getCatalog());
+            String currentSchema = safe(() -> conn.getSchema());
+            if (catalog != null && catalog.equals(currentCatalog)) catalog = null;
+            if (schema != null && schema.equals(currentSchema)) schema = null;
+            if (catalog == null && schema == null) return summary();
+            String quote = safe(conn.getMetaData()::getIdentifierQuoteString);
+            if (quote == null || quote.trim().isEmpty()) quote = "\"";
+            if (catalog != null) {
+                boolean switched = false;
+                try {
+                    conn.setCatalog(catalog);
+                    switched = true;
+                } catch (Throwable ignored) {
+                    // Some drivers only accept USE <database>.
+                }
+                if (!switched) {
+                    Statement st = conn.createStatement();
+                    try { st.execute("USE " + quoteSimple(catalog, quote)); }
+                    finally { st.close(); }
+                }
+            }
+            if (schema != null) {
+                boolean switched = false;
+                try {
+                    conn.setSchema(schema);
+                    switched = true;
+                } catch (Throwable ignored) {
+                    // Fall back to dialect-specific session schema commands.
+                }
+                if (!switched) {
+                    String sql;
+                    if (product.contains("postgres")) {
+                        sql = "SET search_path TO " + quoteSimple(schema, quote);
+                    } else if (product.contains("oracle")) {
+                        sql = "ALTER SESSION SET CURRENT_SCHEMA = " + schema;
+                    } else {
+                        sql = "USE " + quoteSimple(schema, quote);
+                    }
+                    Statement st = conn.createStatement();
+                    try { st.execute(sql); }
+                    finally { st.close(); }
+                }
+            }
+            return summary();
+        }
+
+        void ensureDatabase(Map<String, Object> p) throws SQLException {
+            String catalog = Json.asString(p.get("catalog"), null);
+            String schema = Json.asString(p.get("schema"), null);
+            if (catalog != null || schema != null) useDatabase(catalog, schema);
+        }
+
         List<String> catalogs() throws SQLException {
             List<String> out = new ArrayList<String>();
             ResultSet rs = conn.getMetaData().getCatalogs();
@@ -1106,6 +1303,7 @@ public final class JdbcBridge {
             addTables(out, md, catalog, schema, wanted);
             if (contains(wanted, "PROCEDURE")) addRoutines(out, md, catalog, schema, false);
             if (contains(wanted, "FUNCTION")) addRoutines(out, md, catalog, schema, true);
+            if (contains(wanted, "TRIGGER")) addTriggers(out, catalog, schema);
             Collections.sort(out, new Comparator<Map<String, Object>>() {
                 public int compare(Map<String, Object> a, Map<String, Object> b) {
                     return Json.asString(a.get("name"), "").compareToIgnoreCase(
@@ -1321,6 +1519,152 @@ public final class JdbcBridge {
             }
         }
 
+        /** Triggers have no standard JDBC metadata call; query the dialect catalogs instead. */
+        private void addTriggers(List<Map<String, Object>> out, String catalog, String schema) {
+            try {
+                Statement st = conn.createStatement();
+                try {
+                    String sql;
+                    if (product.contains("oracle")) {
+                        String owner = schema != null ? schema : catalog;
+                        sql = "SELECT TRIGGER_NAME, TABLE_NAME FROM ALL_TRIGGERS"
+                                + (owner != null && !owner.isEmpty()
+                                    ? " WHERE OWNER = '" + escapeLiteral(owner) + "'" : "");
+                    } else if (product.contains("microsoft") || product.contains("sql server")) {
+                        sql = "SELECT name, OBJECT_NAME(parent_id) FROM sys.triggers";
+                    } else if (product.contains("postgres")) {
+                        sql = "SELECT t.tgname, c.relname FROM pg_trigger t"
+                                + " JOIN pg_class c ON c.oid = t.tgrelid"
+                                + " JOIN pg_namespace n ON n.oid = c.relnamespace"
+                                + " WHERE NOT t.tgisinternal"
+                                + (schema != null && !schema.isEmpty()
+                                    ? " AND n.nspname = '" + escapeLiteral(schema) + "'" : "");
+                    } else {
+                        sql = "SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE FROM INFORMATION_SCHEMA.TRIGGERS"
+                                + (schema != null && !schema.isEmpty()
+                                    ? " WHERE TRIGGER_SCHEMA = '" + escapeLiteral(schema) + "'" : "");
+                    }
+                    ResultSet rs = st.executeQuery(sql);
+                    try {
+                        while (rs.next()) {
+                            String name = nvl(rs.getString(1));
+                            if (name.isEmpty() || isSystemSchema(schema)) continue;
+                            Map<String, Object> m = Json.map();
+                            m.put("type", "TRIGGER");
+                            m.put("catalog", catalog);
+                            m.put("schema", schema);
+                            m.put("name", name);
+                            m.put("remark", nvl(rs.getString(2)));
+                            out.add(m);
+                        }
+                    } finally { rs.close(); }
+                } finally { st.close(); }
+            } catch (Throwable t) {
+                System.err.println("[metadata] triggers: " + t.getMessage());
+            }
+        }
+
+        private static final Set<String> SYSTEM_SCHEMAS = new HashSet<String>(Arrays.asList(
+                "INFORMATION_SCHEMA", "SYS", "SYSTEM", "SYSCAT", "SYSIBM", "PG_CATALOG",
+                "PG_TOAST", "PERFORMANCE_SCHEMA", "MYSQL", "SQLJ", "SQLITE_MASTER"));
+
+        private static boolean isSystemSchema(String schema) {
+            return schema != null && !schema.isEmpty()
+                    && SYSTEM_SCHEMAS.contains(schema.toUpperCase(Locale.ROOT));
+        }
+
+        private static String qualifiedKey(String catalog, String schema, String name) {
+            return nvl(catalog) + "." + nvl(schema) + "." + name;
+        }
+
+        /** Tables, columns and foreign-key relations for an ER diagram. */
+        Map<String, Object> erModel(Map<String, Object> p) throws SQLException {
+            String catalog = Json.asString(p.get("catalog"), null);
+            String schema = Json.asString(p.get("schema"), null);
+            List<String> wanted = Json.asStringList(p.get("tables"));
+            Set<String> wantedSet = new HashSet<String>();
+            for (String w : wanted) wantedSet.add(w.toUpperCase(Locale.ROOT));
+
+            Map<String, Map<String, Object>> tables = new LinkedHashMap<String, Map<String, Object>>();
+            Map<String, String[]> qualified = new HashMap<String, String[]>();
+            for (Map<String, Object> o : objects(catalog, schema, Arrays.asList("TABLE"))) {
+                String name = Json.asString(o.get("name"), "");
+                String objCatalog = Json.asString(o.get("catalog"), null);
+                String objSchema = Json.asString(o.get("schema"), null);
+                if (name.isEmpty() || isSystemSchema(objSchema)) continue;
+                if (!wantedSet.isEmpty() && !wantedSet.contains(name.toUpperCase(Locale.ROOT))) continue;
+                String key = qualifiedKey(objCatalog, objSchema, name);
+                if (tables.containsKey(key)) continue;
+                List<Map<String, Object>> cols = new ArrayList<Map<String, Object>>();
+                for (Map<String, Object> c : columns(objCatalog, objSchema, name)) {
+                    Map<String, Object> col = Json.map();
+                    col.put("name", Json.asString(c.get("name"), ""));
+                    col.put("typeName", Json.asString(c.get("typeName"), ""));
+                    col.put("primaryKey", Json.asBool(c.get("primaryKey"), false));
+                    col.put("nullable", Json.asBool(c.get("nullable"), true));
+                    col.put("remark", Json.asString(c.get("remark"), ""));
+                    cols.add(col);
+                }
+                Map<String, Object> t = Json.map();
+                t.put("name", name);
+                t.put("schema", objSchema == null ? "" : objSchema);
+                t.put("remark", Json.asString(o.get("remark"), ""));
+                t.put("columns", cols);
+                tables.put(key, t);
+                qualified.put(key, new String[] { objCatalog, objSchema, name });
+            }
+
+            List<Map<String, Object>> relations = new ArrayList<Map<String, Object>>();
+            for (Map.Entry<String, String[]> entry : qualified.entrySet()) {
+                String[] q = entry.getValue();
+                ResultSet rs = conn.getMetaData().getImportedKeys(q[0], q[1], q[2]);
+                try {
+                    while (rs.next()) {
+                        String pkTable = nvl(rs.getString("PKTABLE_NAME"));
+                        if (pkTable.isEmpty()) continue;
+                        String pkKey = resolveErTableKey(tables, qualified,
+                                rs.getString("PKTABLE_CAT"), rs.getString("PKTABLE_SCHEM"), pkTable);
+                        if (pkKey == null) continue;
+                        Map<String, Object> rel = Json.map();
+                        rel.put("name", nvl(rs.getString("FK_NAME")));
+                        rel.put("fromTable", q[2]);
+                        rel.put("fromColumn", nvl(rs.getString("FKCOLUMN_NAME")));
+                        rel.put("toTable", Json.asString(tables.get(pkKey).get("name"), pkTable));
+                        rel.put("toColumn", nvl(rs.getString("PKCOLUMN_NAME")));
+                        relations.add(rel);
+                    }
+                } finally {
+                    try { rs.close(); } catch (Throwable ignored) {}
+                }
+            }
+
+            Map<String, Object> result = Json.map();
+            result.put("tables", new ArrayList<Map<String, Object>>(tables.values()));
+            result.put("relations", relations);
+            return result;
+        }
+
+        /** Matches a foreign-key target to an included table even when drivers omit catalog/schema. */
+        private static String resolveErTableKey(Map<String, Map<String, Object>> tables,
+                                                Map<String, String[]> qualified,
+                                                String catalog, String schema, String name) {
+            String exact = qualifiedKey(catalog, schema, name);
+            if (tables.containsKey(exact)) return exact;
+            String wantedSchema = nvl(schema);
+            String wantedName = name.toUpperCase(Locale.ROOT);
+            String bySchema = null;
+            ArrayList<String> byName = new ArrayList<String>();
+            for (Map.Entry<String, String[]> e : qualified.entrySet()) {
+                String[] q = e.getValue();
+                if (!q[2].toUpperCase(Locale.ROOT).equals(wantedName)) continue;
+                byName.add(e.getKey());
+                if (!wantedSchema.isEmpty() && q[1].equalsIgnoreCase(wantedSchema)) {
+                    bySchema = e.getKey();
+                }
+            }
+            return bySchema != null ? bySchema : (byName.size() == 1 ? byName.get(0) : null);
+        }
+
         List<Map<String, Object>> columns(String catalog, String schema, String table)
                 throws SQLException {
             Set<String> pks = new LinkedHashSet<String>();
@@ -1465,9 +1809,177 @@ public final class JdbcBridge {
                 m.put("sql", sb.toString());
                 return m;
             }
+            if ("PROCEDURE".equalsIgnoreCase(type) || "FUNCTION".equalsIgnoreCase(type)
+                    || "TRIGGER".equalsIgnoreCase(type) || "ROUTINE".equalsIgnoreCase(type)) {
+                return routineSource(catalog, schema, name, type);
+            }
             Map<String, Object> m = Json.map();
             m.put("sql", "-- DDL retrieval is not supported for " + type + ": " + name);
             return m;
+        }
+
+        /** Retrieves procedure / function / trigger source across common JDBC dialects. */
+        Map<String, Object> routineSource(String catalog, String schema, String name, String type)
+                throws SQLException {
+            String kind = type.toUpperCase(Locale.ROOT);
+            if ("ROUTINE".equals(kind)) kind = "FUNCTION";
+            StringBuilder sqlText = new StringBuilder();
+            String note = "";
+            String q = quoteIdent(catalog, schema, name);
+            boolean found = false;
+            try {
+                if (product.contains("microsoft") || product.contains("sql server")) {
+                    sqlText.append(queryOneString(
+                            "SELECT OBJECT_DEFINITION(OBJECT_ID('" + escapeLiteral(qualifiedName(catalog, schema, name)) + "'))",
+                            "OBJECT_DEFINITION"));
+                    found = sqlText.length() > 0;
+                } else if (product.contains("oracle")) {
+                    String owner = schema != null ? schema : catalog;
+                    String where = " WHERE NAME = '" + escapeLiteral(name) + "'"
+                            + (owner != null && !owner.isEmpty()
+                                ? " AND OWNER = '" + escapeLiteral(owner) + "'" : "")
+                            + (kind.equals("PROCEDURE") || kind.equals("FUNCTION") || kind.equals("TRIGGER")
+                                ? " AND TYPE = '" + kind + "'" : "");
+                    Statement st = conn.createStatement();
+                    try {
+                        ResultSet rs = st.executeQuery(
+                                "SELECT TEXT FROM ALL_SOURCE" + where + " ORDER BY LINE");
+                        try {
+                            while (rs.next()) sqlText.append(nvl(rs.getString(1)));
+                            found = sqlText.length() > 0;
+                        } finally { rs.close(); }
+                    } finally { st.close(); }
+                } else if (product.contains("postgres")) {
+                    if (kind.equals("TRIGGER")) {
+                        sqlText.append(queryOneString("SELECT pg_get_triggerdef(t.oid)"
+                                + " FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid"
+                                + " JOIN pg_namespace n ON n.oid = c.relnamespace"
+                                + " WHERE NOT t.tgisinternal AND t.tgname = '" + escapeLiteral(name) + "'"
+                                + (schema != null && !schema.isEmpty()
+                                    ? " AND n.nspname = '" + escapeLiteral(schema) + "'" : ""),
+                                "pg_get_triggerdef"));
+                    } else {
+                        sqlText.append(queryOneString("SELECT pg_get_functiondef(p.oid)"
+                                + " FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
+                                + " WHERE p.proname = '" + escapeLiteral(name) + "'"
+                                + (schema != null && !schema.isEmpty()
+                                    ? " AND n.nspname = '" + escapeLiteral(schema) + "'" : ""),
+                                "pg_get_functiondef"));
+                    }
+                    found = sqlText.length() > 0;
+                } else if (product.contains("mariadb") || product.contains("mysql")) {
+                    sqlText.append(queryOneString("SHOW CREATE " + kind + " " + q, null));
+                    found = sqlText.length() > 0;
+                }
+                if (!found) {
+                    if (kind.equals("TRIGGER")) {
+                        String trigger = informationSchemaTrigger(catalog, schema, name);
+                        if (trigger != null && !trigger.isEmpty()) {
+                            sqlText.append(trigger);
+                            found = true;
+                        }
+                    } else {
+                        String routine = informationSchemaRoutine(catalog, schema, name);
+                        if (routine != null && !routine.isEmpty()) {
+                            sqlText.append(routine);
+                            found = true;
+                        }
+                    }
+                }
+            } catch (SQLException e) {
+                note = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            }
+            if (!found && note.isEmpty()) {
+                note = "该数据库未在元数据中暴露 " + kind + " 源码，且当前驱动不支持 SHOW CREATE";
+            }
+            Map<String, Object> m = Json.map();
+            m.put("sql", found ? sqlText.toString()
+                    : "-- 未获取到 " + kind + " " + name + " 的源码\n-- " + note);
+            m.put("available", found);
+            m.put("note", note);
+            return m;
+        }
+
+        private String queryOneString(String sql, String columnLabel) throws SQLException {
+            Statement st = conn.createStatement();
+            try {
+                ResultSet rs = st.executeQuery(sql);
+                try {
+                    if (!rs.next()) return "";
+                    if (columnLabel == null) {
+                        int n = rs.getMetaData().getColumnCount();
+                        return n >= 2 ? nvl(rs.getString(2)) : nvl(rs.getString(1));
+                    }
+                    return nvl(rs.getString(columnLabel));
+                } finally { rs.close(); }
+            } finally { st.close(); }
+        }
+
+        private String informationSchemaRoutine(String catalog, String schema, String name) {
+            try {
+                String sql = "SELECT ROUTINE_DEFINITION, EXTERNAL_NAME, ROUTINE_TYPE, DATA_TYPE"
+                        + " FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_NAME = '"
+                        + escapeLiteral(name) + "'"
+                        + (schema != null && !schema.isEmpty()
+                            ? " AND ROUTINE_SCHEMA = '" + escapeLiteral(schema) + "'" : "");
+                Statement st = conn.createStatement();
+                try {
+                    ResultSet rs = st.executeQuery(sql);
+                    try {
+                        if (rs.next()) {
+                            String def = nvl(rs.getString(1));
+                            if (!def.isEmpty()) return def;
+                            String external = nvl(rs.getString(2));
+                            String routineType = nvl(rs.getString(3));
+                            String dataType = nvl(rs.getString(4));
+                            return "-- " + routineType + " " + name + " (Java/外部例程)\n"
+                                    + "-- 返回类型: " + (dataType.isEmpty() ? "未知" : dataType) + "\n"
+                                    + (external.isEmpty() ? "-- 源码不可用" : "-- 实现: " + external);
+                        }
+                    } finally { rs.close(); }
+                } finally { st.close(); }
+            } catch (Throwable ignored) {}
+            return "";
+        }
+
+        private String informationSchemaTrigger(String catalog, String schema, String name) {
+            try {
+                String sql = "SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING,"
+                        + " EVENT_MANIPULATION, ACTION_ORIENTATION, JAVA_CLASS"
+                        + " FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_NAME = '"
+                        + escapeLiteral(name) + "'"
+                        + (schema != null && !schema.isEmpty()
+                            ? " AND TRIGGER_SCHEMA = '" + escapeLiteral(schema) + "'" : "");
+                Statement st = conn.createStatement();
+                try {
+                    ResultSet rs = st.executeQuery(sql);
+                    try {
+                        if (rs.next()) {
+                            String table = nvl(rs.getString(2));
+                            String timing = nvl(rs.getString(3));
+                            String event = nvl(rs.getString(4));
+                            String orientation = nvl(rs.getString(5));
+                            String javaClass = nvl(rs.getString(6));
+                            StringBuilder sb = new StringBuilder();
+                            sb.append("CREATE TRIGGER ").append(quoteSimple(name))
+                                    .append(" ").append(timing).append(" ").append(event)
+                                    .append(" ON ").append(quoteSimple(table)).append("\n");
+                            if (!orientation.isEmpty()) sb.append(orientation).append("\n");
+                            if (!javaClass.isEmpty()) {
+                                sb.append("CALL \"").append(javaClass).append("\";");
+                            } else {
+                                sb.append("-- 该数据库未在元数据中存储触发器源码");
+                            }
+                            return sb.toString();
+                        }
+                    } finally { rs.close(); }
+                } finally { st.close(); }
+            } catch (Throwable ignored) {}
+            return "";
+        }
+
+        private static String escapeLiteral(String s) {
+            return s == null ? "" : s.replace("'", "''");
         }
 
         private static boolean typeUsesSize(String typeName) {
@@ -1642,7 +2154,7 @@ public final class JdbcBridge {
             return rows;
         }
 
-        private static String csvCell(String value) {
+        static String csvCell(String value) {
             if (value == null) return "";
             if (value.indexOf(',') < 0 && value.indexOf('"') < 0
                     && value.indexOf('\n') < 0 && value.indexOf('\r') < 0) {
@@ -2078,6 +2590,60 @@ public final class JdbcBridge {
             return "'" + text.replace("'", "''") + "'";
         }
 
+        /** Reads a single cell in full (CLOB/BLOB included) using the row's primary key. */
+        Map<String, Object> cellValue(Map<String, Object> p) throws SQLException {
+            requireOpen();
+            String catalog = Json.asString(p.get("catalog"), null);
+            String schema = Json.asString(p.get("schema"), null);
+            String table = Json.asString(p.get("table"), "");
+            String column = Json.asString(p.get("column"), "");
+            if (table.isEmpty() || column.isEmpty()) {
+                throw new SQLException("表名称和列名称不能为空");
+            }
+            Map<String, Object> pk = Json.asObject(p.get("pk"));
+            if (pk.isEmpty()) {
+                throw new SQLException("缺少主键条件，无法定位完整单元格");
+            }
+            StringBuilder sql = new StringBuilder("SELECT ")
+                    .append(quoteSimple(column, safe(conn.getMetaData()::getIdentifierQuoteString)))
+                    .append(" FROM ").append(quoteIdent(catalog, schema, table))
+                    .append(" WHERE ");
+            ArrayList<Object> params = new ArrayList<Object>();
+            boolean first = true;
+            for (Map.Entry<String, Object> e : pk.entrySet()) {
+                if (!first) sql.append(" AND ");
+                first = false;
+                sql.append(quoteSimple(e.getKey(),
+                        safe(conn.getMetaData()::getIdentifierQuoteString))).append(" = ?");
+                params.add(e.getValue());
+            }
+            PreparedStatement ps = conn.prepareStatement(sql.toString());
+            try {
+                ps.setQueryTimeout((int) Math.max(1, Json.asLong(p.get("timeout"), 30)));
+                for (int i = 0; i < params.size(); i++) {
+                    Object v = params.get(i);
+                    if (v == null) ps.setNull(i + 1, Types.VARCHAR);
+                    else ps.setObject(i + 1, v);
+                }
+                ResultSet rs = ps.executeQuery();
+                try {
+                    if (!rs.next()) {
+                        throw new SQLException("未找到对应行，主键可能已变化");
+                    }
+                    String full = csvValue(rs, 1);
+                    boolean binary = full.startsWith("0x");
+                    String value = binary ? full.substring(2) : full;
+                    Map<String, Object> out = Json.map();
+                    out.put("value", value);
+                    out.put("binary", binary);
+                    out.put("length", binary ? value.length() / 2 : value.length());
+                    out.put("column", column);
+                    out.put("table", table);
+                    return out;
+                } finally { rs.close(); }
+            } finally { ps.close(); }
+        }
+
         Map<String, Object> openTable(Map<String, Object> p) throws SQLException {            String catalog = Json.asString(p.get("catalog"), null);
             String schema = Json.asString(p.get("schema"), null);
             String table = Json.asString(p.get("table"), "");
@@ -2103,6 +2669,15 @@ public final class JdbcBridge {
          * different syntax or the data grid fails outright on those servers.
          */
         String pagedQuery(String base, String orderBy, long limit, long offset) {
+            return pagedQueryFor(product, majorVersion, base, orderBy, limit, offset);
+        }
+
+        /**
+         * Dialect-specific pagination. Pure so `--self-test` can cover every branch without
+         * a database.
+         */
+        static String pagedQueryFor(String product, int majorVersion, String base,
+                                    String orderBy, long limit, long offset) {
             String order = orderBy == null ? "" : orderBy.trim();
             boolean hasOrder = !order.isEmpty();
             String ordered = hasOrder ? base + " ORDER BY " + order : base;
@@ -2339,6 +2914,13 @@ public final class JdbcBridge {
             return sb.append(quoteSimple(name, q)).toString();
         }
 
+        private static String qualifiedName(String catalog, String schema, String name) {
+            StringBuilder sb = new StringBuilder();
+            if (schema != null && !schema.isEmpty()) sb.append(schema).append('.');
+            else if (catalog != null && !catalog.isEmpty()) sb.append(catalog).append('.');
+            return sb.append(name).toString();
+        }
+
         private static String quoteSimple(String name) { return quoteSimple(name, "\""); }
 
         private static String quoteSimple(String name, String q) {
@@ -2396,7 +2978,7 @@ public final class JdbcBridge {
             return out;
         }
 
-        private static boolean isSelectOnly(String sql) {
+        static boolean isSelectOnly(String sql) {
             List<String> words = keywords(sql);
             if (words.isEmpty()) {
                 return true;

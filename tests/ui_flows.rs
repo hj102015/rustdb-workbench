@@ -5,11 +5,13 @@ use cpui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role, TreeId};
 use cpui::{Context, Offscreen, Theme};
 use rustdb_workbench::app::{DriverStatus, Workbench};
 use rustdb_workbench::bridge::protocol::{
-    ColumnInfo, ColumnMeta, DriverInfo, QueryResult, ResultSetBlock, TableStat,
+    ColumnInfo, ColumnMeta, DriverInfo, ErColumn, ErRelation, ErTable, QueryResult, ResultSetBlock,
+    TableStat,
 };
 use rustdb_workbench::config::ConnectionProfile;
 use rustdb_workbench::model::{
-    ColumnEditor, ColumnEditMode, DataTab, DbNode, NodeKind, SqlTab, StructureTab, Tab, TabKind,
+    ColumnEditor, ColumnEditMode, DataTab, DbNode, ErDiagramTab, NodeKind, SourceTab, SqlTab,
+    StructureTab, Tab, TabKind,
 };
 
 // env vars are process-global, so isolate config dirs serially across tests.
@@ -126,16 +128,16 @@ fn connection_export_dialog_lists_connections_and_clears_selection() {
     render(&mut ctx, &mut target, &mut wb);
 
     assert!(click_label(&mut ctx, &mut target, &mut wb, "导出配置", Some(Role::Button)));
-    let io = wb.conn_io.as_ref().expect("export dialog state");
+    let io = wb.conn_io.dialog.as_ref().expect("export dialog state");
     assert_eq!(io.selected.len(), 2);
 
     assert!(click_label(&mut ctx, &mut target, &mut wb, "全不选", Some(Role::Button)));
-    assert!(wb.conn_io.as_ref().unwrap().selected.is_empty());
+    assert!(wb.conn_io.dialog.as_ref().unwrap().selected.is_empty());
 
     assert!(click_label(&mut ctx, &mut target, &mut wb, "全选", Some(Role::Button)));
-    assert_eq!(wb.conn_io.as_ref().unwrap().selected.len(), 2);
+    assert_eq!(wb.conn_io.dialog.as_ref().unwrap().selected.len(), 2);
     assert!(click_label(&mut ctx, &mut target, &mut wb, "取消", Some(Role::Button)));
-    assert!(wb.conn_io.is_none());
+    assert!(wb.conn_io.dialog.is_none());
 }
 
 #[test]
@@ -702,8 +704,8 @@ fn settings_preferences_save_persists_values() {
     assert!(inputs.len() >= 6, "expected settings inputs");
     assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[4], "321"));
     assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[5], "77"));
-    assert_eq!(wb.settings_page_size_edit, "321");
-    assert_eq!(wb.settings_timeout_edit, "77");
+    assert_eq!(wb.settings_form.page_size_edit, "321");
+    assert_eq!(wb.settings_form.timeout_edit, "77");
     assert!(click_label(&mut ctx, &mut target, &mut wb, "保存偏好", Some(Role::Button)));
     assert_eq!(wb.config.settings.page_size, 321);
     assert_eq!(wb.config.settings.query_timeout, 77);
@@ -797,7 +799,7 @@ fn driver_manager_maps_database_type_to_jar_paths() {
     render(&mut ctx, &mut target, &mut wb);
 
     assert_eq!(wb.driver_status("openGauss"), DriverStatus::MissingJar);
-    wb.settings_driver_type = "openGauss".into();
+    wb.settings_form.driver_type = "openGauss".into();
     render(&mut ctx, &mut target, &mut wb);
 
     let inputs = text_inputs(&ctx);
@@ -807,7 +809,7 @@ fn driver_manager_maps_database_type_to_jar_paths() {
     assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[3], "/opt/jdbc/opengauss-jdbc.jar"));
     assert!(click_label(&mut ctx, &mut target, &mut wb, "添加路径", Some(Role::Button)));
     assert_eq!(
-        wb.settings_driver_bindings["openGauss"],
+        wb.settings_form.driver_bindings["openGauss"],
         vec!["/opt/jdbc/opengauss-jdbc.jar"]
     );
 
@@ -899,7 +901,7 @@ fn import_dialog_renders_preview_and_mapping() {
     let path = std::env::temp_dir().join(format!("rwb-ui-import-{}.csv", std::process::id()));
     std::fs::write(&path, "id,name\n1,Alice\n2,Bob\n").unwrap();
     wb.load_import_file(&path);
-    let dlg = wb.import.as_ref().expect("import dialog");
+    let dlg = wb.transfer.import.as_ref().expect("import dialog");
     assert_eq!(dlg.source.as_ref().unwrap().headers, vec!["id", "name"]);
     assert_eq!(dlg.mapping.len(), 2);
     assert_eq!(dlg.source.as_ref().unwrap().preview.len(), 2);
@@ -908,6 +910,309 @@ fn import_dialog_renders_preview_and_mapping() {
     let mut ctx = Context::new(Theme::dark());
     render(&mut ctx, &mut target, &mut wb);
     assert!(click_label(&mut ctx, &mut target, &mut wb, "取消", Some(Role::Button)));
-    assert!(wb.import.is_none());
+    assert!(wb.transfer.import.is_none());
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn er_diagram_tab_draws_tables_and_relations_and_supports_zoom() {
+    let _iso = Isolated::new("er-diagram");
+    let mut wb = Workbench::new();
+    let tables = vec![
+        ErTable {
+            name: "USERS".into(),
+            columns: vec![ErColumn {
+                name: "ID".into(),
+                type_name: "INTEGER".into(),
+                primary_key: true,
+                nullable: false,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        ErTable {
+            name: "ORDERS".into(),
+            columns: vec![ErColumn {
+                name: "USER_ID".into(),
+                type_name: "INTEGER".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    ];
+    let relations = vec![ErRelation {
+        from_table: "ORDERS".into(),
+        from_column: "USER_ID".into(),
+        to_table: "USERS".into(),
+        to_column: "ID".into(),
+        ..Default::default()
+    }];
+    let model = rustdb_workbench::bridge::protocol::ErModel {
+        tables: tables.clone(),
+        relations: relations.clone(),
+    };
+    let positions = rustdb_workbench::ui::er_diagram::layout_positions(&model);
+    assert!(positions["USERS"].0 < positions["ORDERS"].0);
+    wb.tabs = vec![Tab::new(0, "ER 图: PUBLIC", TabKind::ErDiagram(ErDiagramTab {
+        conn_id: "c".into(),
+        schema: Some("PUBLIC".into()),
+        tables,
+        relations,
+        positions,
+        zoom: 1.0,
+        status: "2 个表 · 1 条外键关系".into(),
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+    assert!(colors_in_main(&target) > 4);
+    assert_eq!(node_ids(&ctx, "放大", Some(Role::Button)).len(), 1);
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "放大", Some(Role::Button)));
+    match &wb.tabs[0].kind {
+        TabKind::ErDiagram(d) => assert!((d.zoom - 1.15).abs() < 0.001),
+        _ => panic!("not ER diagram tab"),
+    }
+    render(&mut ctx, &mut target, &mut wb);
+    assert!(colors_in_main(&target) > 4);
+}
+
+#[test]
+fn sql_editor_plan_view_switches_between_graph_and_text() {
+    let _iso = Isolated::new("plan-view");
+    let mut wb = Workbench::new();
+    wb.tabs = vec![Tab::new(0, "SQL", TabKind::SqlEditor(SqlTab {
+        sql: "SELECT * FROM users WHERE id > 1".into(),
+        result: Some(QueryResult {
+            statements: vec![ResultSetBlock {
+                columns: vec![ColumnMeta { name: "QUERY PLAN".into(), ..Default::default() }],
+                rows: vec![
+                    vec![Some("Hash Join  (cost=1.00..9.00 rows=5 width=32)".into())],
+                    vec![Some("  ->  Seq Scan on users  (cost=0.00..2.00 rows=5 width=16)".into())],
+                    vec![Some("  ->  Seq Scan on orders  (cost=0.00..3.00 rows=7 width=16)".into())],
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        is_explain: true,
+        plan_graph: true,
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+    assert_eq!(node_ids(&ctx, "图形计划", Some(Role::Button)).len(), 1);
+    assert_eq!(node_ids(&ctx, "文本计划", Some(Role::Button)).len(), 1);
+    assert!(colors_in_main(&target) > 4);
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "文本计划", Some(Role::Button)));
+    match &wb.tabs[0].kind {
+        TabKind::SqlEditor(e) => assert!(!e.plan_graph),
+        _ => panic!("not sql tab"),
+    }
+    render(&mut ctx, &mut target, &mut wb);
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "图形计划", Some(Role::Button)));
+    match &wb.tabs[0].kind {
+        TabKind::SqlEditor(e) => assert!(e.plan_graph),
+        _ => panic!("not sql tab"),
+    }
+}
+
+#[test]
+fn source_view_opens_sql_editor_with_routine_body() {
+    let _iso = Isolated::new("source-view");
+    let mut wb = Workbench::new();
+    wb.tabs = vec![Tab::new(0, "源码 · PROCEDURE p1", TabKind::Source(SourceTab {
+        conn_id: "c".into(),
+        name: "p1".into(),
+        object_type: "PROCEDURE".into(),
+        sql: "CREATE PROCEDURE p1() BEGIN SELECT 1; END".into(),
+        status: "已读取源码".into(),
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+    assert!(colors_in_main(&target) > 4);
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "在 SQL 编辑器中编辑", Some(Role::Button)));
+    assert_eq!(wb.tabs.len(), 2);
+    match &wb.tabs[1].kind {
+        TabKind::SqlEditor(e) => {
+            assert_eq!(e.sql, "CREATE PROCEDURE p1() BEGIN SELECT 1; END");
+            assert_eq!(e.conn_id.as_deref(), Some("c"));
+        }
+        _ => panic!("expected SQL editor tab"),
+    }
+}
+
+#[test]
+fn sql_editor_lint_and_snippet_panel_work() {
+    let _iso = Isolated::new("lint-snippets");
+    let mut wb = Workbench::new();
+    wb.tabs = vec![Tab::new(0, "SQL", TabKind::SqlEditor(SqlTab {
+        sql: "DELETE FROM users;".into(),
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "静态检查", Some(Role::Button)));
+    match &wb.tabs[0].kind {
+        TabKind::SqlEditor(e) => {
+            assert!(e.lint_open);
+            assert!(e.issues.iter().any(|i| i.message.contains("WHERE")));
+        }
+        _ => panic!("not sql tab"),
+    }
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "片段", Some(Role::Button)));
+    match &wb.tabs[0].kind {
+        TabKind::SqlEditor(e) => assert!(e.snippets_open),
+        _ => panic!("not sql tab"),
+    }
+    render(&mut ctx, &mut target, &mut wb);
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "新建片段", Some(Role::Button)));
+    let dlg = wb.snippet_dialog.as_ref().expect("snippet dialog");
+    assert!(dlg.editing.is_none());
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "取消", Some(Role::Button)));
+    assert!(wb.snippet_dialog.is_none());
+}
+
+#[test]
+fn snippet_dialog_creates_and_persists_snippet() {
+    let _iso = Isolated::new("snippet-save");
+    let mut wb = Workbench::new();
+    wb.snippet_dialog = Some(rustdb_workbench::model::SnippetDialog {
+        title: "分页查询".into(),
+        prefix: "page".into(),
+        body: "SELECT ${1:*} FROM ${2:users} LIMIT 100;".into(),
+        ..Default::default()
+    });
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "保存片段", Some(Role::Button)));
+    assert!(wb.snippet_dialog.is_none());
+    assert!(wb.snippets.iter().any(|s| s.prefix == "page" && s.title == "分页查询"));
+    assert!(rustdb_workbench::snippets::load_snippets()
+        .iter().any(|s| s.prefix == "page"));
+    let idx = wb.snippets.iter().position(|s| s.prefix == "page").unwrap();
+    wb.delete_snippet(idx);
+    assert!(!wb.snippets.iter().any(|s| s.prefix == "page"));
+}
+
+#[test]
+fn completion_offers_qualified_table_and_snippet() {
+    let _iso = Isolated::new("completion-extras");
+    let mut wb = Workbench::new();
+    wb.bridge = None;
+    let table = DbNode {
+        id: "conn:c/cat:db/schema:public/obj:TABLE:users".into(),
+        label: "users".into(),
+        kind: NodeKind::Table,
+        conn_id: "c".into(),
+        catalog: Some("db".into()),
+        schema: Some("public".into()),
+        name: "users".into(),
+        object_type: "TABLE".into(),
+        children_loaded: true,
+        children: Vec::new(),
+    };
+    let schema = DbNode {
+        id: "conn:c/cat:db/schema:public".into(),
+        label: "public".into(),
+        kind: NodeKind::Schema,
+        conn_id: "c".into(),
+        catalog: Some("db".into()),
+        schema: Some("public".into()),
+        name: "public".into(),
+        object_type: String::new(),
+        children_loaded: true,
+        children: vec![table],
+    };
+    wb.nodes = vec![DbNode {
+        id: "conn:c/cat:db".into(),
+        label: "db".into(),
+        kind: NodeKind::Catalog,
+        conn_id: "c".into(),
+        catalog: Some("db".into()),
+        schema: None,
+        name: "db".into(),
+        object_type: String::new(),
+        children_loaded: true,
+        children: vec![schema],
+    }];
+    wb.snippets = vec![rustdb_workbench::snippets::Snippet {
+        title: "快速查询".into(),
+        prefix: "qq".into(),
+        body: "SELECT ${1:id} FROM users;".into(),
+    }];
+    let items = rustdb_workbench::ui::sql_assist::suggestions(&mut wb, Some("c"), "SELECT * FROM pub", 17);
+    assert!(items.iter().any(|i| i.text == "public.users"), "{items:?}");
+    let items = rustdb_workbench::ui::sql_assist::suggestions(&mut wb, Some("c"), "qq", 2);
+    assert!(items.iter().any(|i| i.kind == rustdb_workbench::ui::sql_assist::Kind::Snippet
+        && i.insert == "SELECT id FROM users;"), "{items:?}");
+}
+
+#[test]
+fn cell_view_dialog_shows_binary_toggle_and_closes() {
+    let _iso = Isolated::new("cell-view");
+    let mut wb = Workbench::new();
+    wb.cell_view = Some(rustdb_workbench::model::CellView {
+        conn_id: "c".into(),
+        table: "DOCS".into(),
+        column: "BIN".into(),
+        value: "48656c6c6f".into(),
+        binary: true,
+        length: 5,
+        hex_mode: true,
+        status: "二进制字段 · 5 字节".into(),
+        ..Default::default()
+    });
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "UTF-8 文本预览", Some(Role::Button)));
+    assert_eq!(wb.cell_view.as_ref().unwrap().hex_mode, false);
+    render(&mut ctx, &mut target, &mut wb);
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "关闭", Some(Role::Button)));
+    assert!(wb.cell_view.is_none());
+}
+
+#[test]
+fn sql_editor_database_selector_switches_active_database() {
+    let _iso = Isolated::new("db-selector");
+    let mut wb = Workbench::new();
+    wb.bridge = None;
+    wb.config.connections = vec![
+        ConnectionProfile { id: "c".into(), name: "本地库".into(), ..Default::default() },
+    ];
+    wb.connected.insert("c".into());
+    wb.conn_catalogs.insert("c".into(), vec!["db1".into(), "db2".into()]);
+    wb.conn_database.insert("c".into(), "db1".into());
+    wb.tabs = vec![Tab::new(0, "SQL", TabKind::SqlEditor(SqlTab {
+        conn_id: Some("c".into()),
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    assert_eq!(wb.database_options("c"), vec![
+        ("db1".into(), Some("db1".into()), None),
+        ("db2".into(), Some("db2".into()), None),
+    ]);
+    let combos: Vec<(NodeId, Option<String>)> = ctx.accessibility().nodes.into_iter()
+        .filter(|(_, n)| n.role() == Role::ComboBox)
+        .map(|(id, n)| (id, n.value().map(str::to_string)))
+        .collect();
+    assert!(combos.iter().any(|(_, value)| value.as_deref() == Some("本地库")), "{combos:?}");
+    let combo = combos.iter().find(|(_, value)| value.as_deref() == Some("db1"))
+        .map(|(id, _)| *id)
+        .unwrap_or_else(|| panic!("database ComboBox showing db1 not found: {combos:?}"));
+    assert!(click(&mut ctx, &mut target, &mut wb, combo));
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "db2", Some(Role::ListBoxOption)));
+    assert_eq!(wb.conn_database.get("c").map(String::as_str), Some("db2"));
+    assert!(wb.status.contains("正在切换数据库 db2"), "{}", wb.status);
 }

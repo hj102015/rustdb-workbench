@@ -1,9 +1,12 @@
 pub mod connections;
 pub mod data_grid;
+pub mod er_diagram;
 pub mod import_dialog;
 pub mod object_browser;
+pub mod plan_view;
 pub mod settings;
 pub mod sidebar;
+pub mod source_view;
 pub mod sql_assist;
 pub mod sql_editor;
 pub mod structure;
@@ -128,7 +131,7 @@ pub fn menu_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             for (key, label) in [("system", "跟随系统"), ("light", "浅色主题"), ("dark", "深色主题")] {
                 if ui.menu_item(label).clicked() {
                     wb.config.settings.appearance = key.into();
-                    wb.settings_appearance_edit = key.into();
+                    wb.settings_form.appearance_edit = key.into();
                     wb.persist();
                 }
             }
@@ -198,6 +201,32 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
         wb.pending_sql_save = false;
         ui.show_file_dialog("save_sql", FileDialog::save_file().file_name("query.sql"));
     }
+    if wb.source_save_pending {
+        wb.source_save_pending = false;
+        let name = wb.tabs.get(wb.active_tab).and_then(|t| match &t.kind {
+            TabKind::Source(s) => Some(s.name.clone()),
+            _ => None,
+        }).unwrap_or_else(|| "source".into());
+        ui.show_file_dialog(
+            "save_source",
+            FileDialog::save_file().file_name(&format!("{name}.sql")).filter("SQL 脚本", &["sql"]),
+        );
+    }
+    if let Some(paths) = ui.file_dialog_result("save_source") {
+        if let Some(path) = paths.first() {
+            let sql = wb.tabs.get(wb.active_tab).and_then(|t| match &t.kind {
+                TabKind::Source(s) => Some(s.sql.clone()),
+                _ => None,
+            });
+            if let Some(sql) = sql {
+                if let Err(e) = std::fs::write(path, sql) {
+                    wb.toast = Some((format!("保存失败: {e}"), true));
+                } else {
+                    wb.status = format!("已保存 {}", path.display());
+                }
+            }
+        }
+    }
     if let Some(paths) = ui.file_dialog_result("open_sql") {
         if let Some(path) = paths.first() {
             if let Ok(text) = std::fs::read_to_string(path) {
@@ -222,15 +251,15 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
         }
     }
 
-    if wb.conn_io_pending_save {
-        wb.conn_io_pending_save = false;
+    if wb.conn_io.pending_save {
+        wb.conn_io.pending_save = false;
         ui.show_file_dialog(
             "export_connections",
             FileDialog::save_file().file_name("connections.json"),
         );
     }
-    if wb.conn_io_pending_open {
-        wb.conn_io_pending_open = false;
+    if wb.conn_io.pending_open {
+        wb.conn_io.pending_open = false;
         ui.show_file_dialog(
             "import_connections",
             FileDialog::open_file().filter("连接配置", &["json"]),
@@ -246,8 +275,8 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             wb.load_connection_import(path);
         }
     }
-    if wb.import_pending_open {
-        wb.import_pending_open = false;
+    if wb.transfer.import_open_pending {
+        wb.transfer.import_open_pending = false;
         ui.show_file_dialog(
             "import_data",
             FileDialog::open_file().filter("CSV / Excel", &["csv", "tsv", "txt", "xlsx", "xls", "xlsb", "ods"]),
@@ -258,10 +287,10 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             wb.load_import_file(path);
         }
     }
-    if wb.export_sql_pending {
-        wb.export_sql_pending = false;
+    if wb.transfer.export_pending {
+        wb.transfer.export_pending = false;
         let name = wb
-            .export_sql
+            .transfer.export
             .as_ref()
             .map(|d| {
                 let base = d
@@ -279,7 +308,7 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 format!("{base}.{ext}")
             })
             .unwrap_or_else(|| "export.sql".into());
-        let filter = match wb.export_sql.as_ref().map(|d| d.format) {
+        let filter = match wb.transfer.export.as_ref().map(|d| d.format) {
             Some(ExportFormat::Csv) => FileDialog::save_file().file_name(&name).filter("CSV 数据", &["csv", "gz"]),
             _ => FileDialog::save_file().file_name(&name).filter("SQL 脚本", &["sql", "gz"]),
         };
@@ -425,6 +454,8 @@ pub fn main_area(wb: &mut Workbench, ui: &mut Ui<'_>) {
             TabKind::DataGrid(_) => data_grid::render(wb, active_id, ui),
             TabKind::Structure(_) => structure::render(wb, active_id, ui),
             TabKind::ObjectBrowser(_) => object_browser::render(wb, active_id, ui),
+            TabKind::ErDiagram(_) => er_diagram::render(wb, active_id, ui),
+            TabKind::Source(_) => source_view::render(wb, active_id, ui),
             TabKind::Settings => settings::render(wb, ui),
             TabKind::Connections => connections::render(wb, ui),
             TabKind::History => history(wb, ui),
@@ -515,6 +546,12 @@ pub fn status_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 ui.text(err).text_sm().muted();
             }
         }
+        if let Some(db) = wb.active_conn_id().as_deref()
+            .and_then(|cid| wb.conn_database.get(cid))
+            .filter(|db| !db.is_empty())
+        {
+            ui.text(format!("数据库: {db}")).text_sm().muted();
+        }
         ui.text(&wb.status).text_sm().muted();
         // Long-running export / script execution has no other cancel affordance.
         let busy = wb.pending.values().find_map(|action| match action {
@@ -544,10 +581,99 @@ pub fn status_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
     });
 }
 
+fn hex_decode(hex: &str) -> Option<Vec<u8>> {
+    let b = hex.as_bytes();
+    if b.len() % 2 != 0 { return None; }
+    (0..b.len()).step_by(2).map(|i| {
+        let hi = (b[i] as char).to_digit(16)?;
+        let lo = (b[i + 1] as char).to_digit(16)?;
+        Some((hi * 16 + lo) as u8)
+    }).collect()
+}
+
+fn hex_to_text(hex: &str) -> String {
+    match hex_decode(hex) {
+        Some(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        None => hex.to_string(),
+    }
+}
+
+fn cell_view_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    if wb.cell_view.is_some() && !ui.is_dialog_open("cell-value") {
+        ui.open_dialog("cell-value");
+    }
+    if wb.cell_save_pending {
+        wb.cell_save_pending = false;
+        let name = wb.cell_view.as_ref()
+            .map(|v| format!("{}-{}.txt", v.table, v.column))
+            .unwrap_or_else(|| "cell.txt".into());
+        ui.show_file_dialog("save_cell", FileDialog::save_file().file_name(&name));
+    }
+    if let Some(paths) = ui.file_dialog_result("save_cell") {
+        if let Some(path) = paths.first() {
+            if let Some(view) = wb.cell_view.as_ref() {
+                let result = if view.binary && !view.hex_mode {
+                    hex_decode(&view.value)
+                        .ok_or_else(|| "十六进制内容无效".to_string())
+                        .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()))
+                } else {
+                    std::fs::write(path, &view.value).map_err(|e| e.to_string())
+                };
+                match result {
+                    Ok(()) => wb.status = format!("已保存 {}", path.display()),
+                    Err(e) => wb.toast = Some((format!("保存失败: {e}"), true)),
+                }
+            }
+        }
+    }
+    let Some(mut view) = wb.cell_view.clone() else { return };
+    if ui.dialog_dismissed("cell-value") {
+        wb.cell_view = None;
+        ui.close_dialog("cell-value");
+        return;
+    }
+    let mut close = false;
+    ui.dialog("cell-value")
+        .title(format!("{} · {} · 完整单元格", view.table, view.column))
+        .children(|ui| {
+            ui.column().w_fill().gap(8).children(|ui| {
+                ui.text(&view.status).text_sm().muted();
+                if view.binary {
+                    ui.row().w_fill().gap(6).children(|ui| {
+                        if ui.button("十六进制").small().clicked() { view.hex_mode = true; }
+                        if ui.button("UTF-8 文本预览").small().clicked() { view.hex_mode = false; }
+                    });
+                }
+                let content = if view.binary && !view.hex_mode {
+                    hex_to_text(&view.value)
+                } else {
+                    view.value.clone()
+                };
+                let mut shown: String = content.chars().take(200_000).collect();
+                if shown.len() < content.len() {
+                    ui.text("内容过长，仅预览前 200000 字符；另存文件会写出完整内容").text_sm().muted();
+                }
+                ui.textarea(&mut shown).mono().read_only().w_fill().h(300);
+                ui.row().w_fill().gap(8).children(|ui| {
+                    ui.spacer();
+                    if ui.button("另存为文件").small().clicked() { wb.cell_save_pending = true; }
+                    if ui.button("关闭").small().clicked() { close = true; }
+                });
+            });
+        });
+    if close {
+        wb.cell_view = None;
+        ui.close_dialog("cell-value");
+    } else {
+        wb.cell_view = Some(view);
+    }
+}
+
 pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    cell_view_dialog(wb, ui);
     // First connection to an SSH host: nothing is trusted (and no credential is sent)
     // until the user compares the fingerprint with the server operator.
-    if let Some(prompt) = wb.ssh_trust.clone() {
+    if let Some(prompt) = wb.ssh_trust_prompt().cloned() {
         if ui.dialog_dismissed("ssh-trust") {
             wb.cancel_ssh_trust();
         } else {
@@ -567,10 +693,10 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
             }
         }
     }
-    if wb.import.is_some() && !ui.is_dialog_open("import-data") {
+    if wb.transfer.import.is_some() && !ui.is_dialog_open("import-data") {
         ui.open_dialog("import-data");
     }
-    if wb.import.is_some() {
+    if wb.transfer.import.is_some() {
         import_dialog::render(wb, ui);
     }
     if let Some((conn_id, file)) = wb.confirm_sql_file.clone() {
@@ -681,6 +807,55 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
         if confirmed {
             wb.delete_group_path = None;
             wb.delete_group(path);
+        }
+    }
+
+    if wb.snippet_dialog.is_some() && !ui.is_dialog_open("snippet") {
+        ui.open_dialog("snippet");
+    }
+    if let Some(mut dialog) = wb.snippet_dialog.clone() {
+        if ui.dialog_dismissed("snippet") {
+            wb.snippet_dialog = None;
+        }
+        let mut submit = false;
+        let mut delete = false;
+        let mut cancelled = false;
+        ui.dialog("snippet").title("编辑 SQL 片段").children(|ui| {
+            ui.column().w_fill().gap(10).children(|ui| {
+                ui.field("名称").children(|ui| {
+                    ui.text_input(&mut dialog.title).placeholder("例如：分页查询").w_fill();
+                });
+                ui.field("触发前缀").children(|ui| {
+                    ui.text_input(&mut dialog.prefix).placeholder("例如：sel").w_fill();
+                });
+                ui.field("SQL 模板（支持 ${1:列名} 占位符）").children(|ui| {
+                    ui.textarea(&mut dialog.body).mono().w_fill().h(150);
+                });
+                ui.row().w_fill().gap(8).children(|ui| {
+                    if dialog.editing.is_some() && ui.button("删除片段").danger().small().clicked() {
+                        delete = true;
+                    }
+                    ui.spacer();
+                    if ui.button("取消").small().clicked() { cancelled = true; }
+                    if ui.button("保存片段").primary().small().clicked() { submit = true; }
+                });
+            });
+        });
+        if cancelled {
+            wb.snippet_dialog = None;
+            ui.close_dialog("snippet");
+        } else if delete {
+            if let Some(idx) = dialog.editing { wb.delete_snippet(idx); }
+            ui.close_dialog("snippet");
+        } else if submit {
+            wb.snippet_dialog = Some(dialog);
+            if let Err(e) = wb.save_snippet_dialog() {
+                wb.toast = Some((e, true));
+            } else {
+                ui.close_dialog("snippet");
+            }
+        } else {
+            wb.snippet_dialog = Some(dialog);
         }
     }
 
@@ -859,12 +1034,12 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
         }
     }
 
-    if wb.conn_io.is_some() && !ui.is_dialog_open("conn-io") {
+    if wb.conn_io.dialog.is_some() && !ui.is_dialog_open("conn-io") {
         ui.open_dialog("conn-io");
     }
     connections::connection_io_dialog(wb, ui);
 
-    if wb.export_sql.is_some() && !ui.is_dialog_open("export-sql") {
+    if wb.transfer.export.is_some() && !ui.is_dialog_open("export-sql") {
         ui.open_dialog("export-sql");
     }
     export_sql_dialog(wb, ui);
@@ -875,14 +1050,14 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
 }
 
 fn export_sql_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
-    if wb.export_sql.is_none() {
+    if wb.transfer.export.is_none() {
         return;
     }
     if ui.dialog_dismissed("export-sql") {
-        wb.export_sql = None;
+        wb.transfer.export = None;
         return;
     }
-    let Some(mut dialog) = wb.export_sql.clone() else { return };
+    let Some(mut dialog) = wb.transfer.export.clone() else { return };
     let mut start = false;
     let mut cancel = false;
     let target = dialog
@@ -989,14 +1164,14 @@ fn export_sql_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
         });
     });
     if cancel {
-        wb.export_sql = None;
+        wb.transfer.export = None;
         ui.close_dialog("export-sql");
     } else if start {
-        wb.export_sql = Some(dialog);
-        wb.export_sql_pending = true;
+        wb.transfer.export = Some(dialog);
+        wb.transfer.export_pending = true;
         ui.close_dialog("export-sql");
     } else {
-        wb.export_sql = Some(dialog);
+        wb.transfer.export = Some(dialog);
     }
 }
 

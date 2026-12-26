@@ -5,12 +5,12 @@ use serde_json::{Value, json};
 
 use crate::bridge::BridgeClient;
 use crate::bridge::protocol::{
-    BridgeInfo, ColumnInfo, ConnectInfo, DriverInfo, ForeignKeyInfo, IndexInfo, TableStat,
+    BridgeInfo, ColumnInfo, ConnectInfo, DriverInfo, ForeignKeyInfo, IndexInfo, ResultSetBlock,
+    TableStat,
     parse_list, parse_query,
 };
 use crate::config::{self, AppConfig, ConnectionProfile};
 use crate::import::ImportSource;
-use crate::ssh::{SshManager, SshOptions, TunnelError};
 use crate::model::{
     ColumnEditor, DataTab, DbNode, MutationContext, NodeKind, ObjectBrowserTab, PendingAction,
     SqlTab, StructureTab, Tab, TabKind,
@@ -22,7 +22,7 @@ use crate::util;
 /// `SYSTEM TABLE` / `SYSTEM VIEW` are needed for MySQL/MariaDB's
 /// `information_schema` and `performance_schema` databases.
 const OBJECT_TYPES: &[&str] = &[
-    "TABLE", "VIEW", "SYSTEM TABLE", "SYSTEM VIEW", "PROCEDURE", "FUNCTION",
+    "TABLE", "VIEW", "SYSTEM TABLE", "SYSTEM VIEW", "PROCEDURE", "FUNCTION", "TRIGGER",
 ];
 
 #[derive(Debug, Clone)]
@@ -113,110 +113,28 @@ pub struct ConnectionIo {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExportFormat {
-    Sql,
-    Csv,
+/// 「导出配置 / 导入配置」的整套状态：已打开的对话框加上跨帧的延迟动作。
+#[derive(Debug, Clone, Default)]
+pub struct ConnectionIoState {
+    pub dialog: Option<ConnectionIo>,
+    /// 用户确认导出 / 导入后，留到下一帧再保存文件。
+    pub pending_save: bool,
+    /// 文件选择框关闭后，留到下一帧再读取文件。
+    pub pending_open: bool,
 }
 
-/// State of the "导出 SQL / CSV" dialog for a schema/catalog or a single table.
-#[derive(Debug, Clone)]
-pub struct ExportSqlDialog {
-    pub conn_id: String,
-    pub catalog: Option<String>,
-    pub schema: Option<String>,
-    /// Object-tree node whose `objects` response fills `tables` when it was not loaded yet.
-    pub parent_id: String,
-    /// (table name, object type) pairs.
-    pub tables: Vec<(String, String)>,
-    pub selected: BTreeSet<String>,
-    pub include_schema: bool,
-    pub include_data: bool,
-    pub format: ExportFormat,
-    pub gzip: bool,
-    pub insert_batch: usize,
-    /// True while the table list is still being fetched from JDBC metadata.
-    pub loading: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ImportStage {
-    Configure,
-    Running,
-    Done,
-}
-
-/// State of the CSV / Excel → table import wizard.
-pub struct ImportDialog {
-    pub conn_id: String,
-    pub catalog: Option<String>,
-    pub schema: Option<String>,
-    pub table: String,
-    pub target_columns: Vec<ColumnInfo>,
-    pub source: Option<ImportSource>,
-    pub has_header: bool,
-    pub sheet: String,
-    pub empty_as_null: bool,
-    /// Source column index -> target column index; `usize::MAX` means ignore.
-    pub mapping: Vec<usize>,
-    pub batch_size: usize,
-    pub stop_on_error: bool,
-    pub stage: ImportStage,
-    pub sent_rows: usize,
-    pub inserted: usize,
-    pub failed: usize,
-    pub errors: Vec<String>,
-    pub cancel_requested: bool,
-    pub message: String,
-}
+/// Long-running transfer flows keep their state together; see `transfer` for the split.
+pub use crate::transfer::{ExportFormat, ExportSqlDialog, ImportDialog, ImportStage, TransferState};
+use crate::transfer::auto_map_import;
 
 /// First-contact SSH host key awaiting the user's decision.
-#[derive(Debug, Clone)]
-pub struct SshTrustPrompt {
-    pub conn_id: String,
-    pub host_key: String,
-    pub fingerprint: String,
-    /// Session id and "test connection" flag to replay once the host is trusted.
-    pub session: String,
-    pub test: bool,
-}
-
-/// What to do once a background tunnel attempt finishes.
-#[derive(Debug, Clone)]
-struct SshPending {
-    session: String,
-    test: bool,
-}
-
-/// Result of a background SSH tunnel attempt.
-enum SshOutcome {
-    Ready {
-        conn_id: String,
-    },
-    NeedsTrust {
-        conn_id: String,
-        host_key: String,
-        fingerprint: String,
-    },
-    Failed {
-        conn_id: String,
-        message: String,
-    },
-}
+pub use crate::ssh_controller::TrustPrompt as SshTrustPrompt;
 
 pub struct Workbench {
     pub config: AppConfig,
     pub bridge: Option<BridgeClient>,
-    pub ssh: Option<std::sync::Arc<SshManager>>,
-    /// Tunnel attempts run on a worker thread; results arrive here and are drained per frame.
-    ssh_jobs: (
-        std::sync::mpsc::Sender<SshOutcome>,
-        std::sync::mpsc::Receiver<SshOutcome>,
-    ),
-    /// Connections whose tunnel is currently being established, with the action to replay.
-    ssh_pending: HashMap<String, SshPending>,
-    /// First-contact SSH host key awaiting the user's decision.
-    pub ssh_trust: Option<SshTrustPrompt>,
+    /// All SSH tunnel state lives here; see `ssh_controller` for why it is not a field soup.
+    pub ssh: crate::ssh_controller::SshController,
     pub pending: HashMap<u64, PendingAction>,
     pub nodes: Vec<DbNode>,
     pub expanded: BTreeSet<String>,
@@ -245,33 +163,26 @@ pub struct Workbench {
     pub delete_group_path: Option<Vec<String>>,
     pub create_table_dialog: Option<CreateTableForm>,
     pub delete_table: Option<DbNode>,
-    pub settings_java_edit: String,
-    pub settings_driver_type: String,
-    pub settings_driver_path_edit: String,
-    pub settings_driver_bindings: BTreeMap<String, Vec<String>>,
-    /// Database type -> custom driver class draft (saved with the driver settings).
-    pub settings_driver_classes: BTreeMap<String, String>,
-    /// Editor content for the selected type's driver class.
-    pub settings_driver_class_edit: String,
-    pub settings_appearance_edit: String,
-    pub settings_page_size_edit: String,
-    pub settings_timeout_edit: String,
-    pub settings_confirm_production_edit: bool,
-    pub settings_save_passwords_edit: bool,
+    /// 「设置」页尚未保存的编辑草稿；见 `settings_form`。
+    pub settings_form: crate::settings_form::SettingsForm,
     pub toast: Option<(String, bool)>,
     pub pending_sql_open: bool,
     pub pending_sql_save: bool,
+    pub source_save_pending: bool,
+    pub pending_edit_source: Option<(usize, String)>,
+    pub snippets: Vec<crate::snippets::Snippet>,
+    pub snippet_dialog: Option<crate::model::SnippetDialog>,
+    pub cell_view: Option<crate::model::CellView>,
+    pub cell_save_pending: bool,
+    pub conn_catalogs: HashMap<String, Vec<String>>,
+    pub conn_schemas: HashMap<String, Vec<String>>,
+    pub conn_database: HashMap<String, String>,
     /// Query history persisted in `history.json` instead of `config.json`.
     pub history: Vec<String>,
-    pub conn_io: Option<ConnectionIo>,
-    pub conn_io_pending_save: bool,
-    pub conn_io_pending_open: bool,
-    pub export_sql: Option<ExportSqlDialog>,
-    pub export_sql_pending: bool,
+    pub conn_io: ConnectionIoState,
+    pub transfer: crate::transfer::TransferState,
     pub execute_file_pending: bool,
     pub confirm_sql_file: Option<(String, String)>,
-    pub import: Option<ImportDialog>,
-    pub import_pending_open: bool,
     /// Reload waiting for confirmation because the data tab has unsaved changes.
     pub pending_data_reload: Option<DataReloadRequest>,
 }
@@ -336,26 +247,7 @@ impl Workbench {
     pub fn new() -> Self {
         let (mut config, load_report) = config::load_config_report();
         let migrated = migrate_legacy_drivers(&mut config);
-        let settings_java_edit = config.settings.java_path.clone();
-        let settings_driver_type = config
-            .settings
-            .driver_bindings
-            .keys()
-            .next()
-            .cloned()
-            .unwrap_or_else(|| crate::ui::connections::PRESETS[0].0.to_string());
-        let settings_driver_path_edit = String::new();
-        let settings_driver_bindings = config.settings.driver_bindings.clone();
-        let settings_driver_classes = config.settings.driver_classes.clone();
-        let settings_driver_class_edit = settings_driver_classes
-            .get(&settings_driver_type)
-            .cloned()
-            .unwrap_or_default();
-        let settings_appearance_edit = config.settings.appearance.clone();
-        let settings_page_size_edit = config.settings.page_size.to_string();
-        let settings_timeout_edit = config.settings.query_timeout.to_string();
-        let settings_confirm_production_edit = config.settings.confirm_production;
-        let settings_save_passwords_edit = config.settings.save_passwords;
+        let settings_form = crate::settings_form::SettingsForm::from_config(&config);
         // Move history out of config.json the first time this version starts, then keep
         // it in its own file so saving connections never rewrites the history.
         let legacy_history = std::mem::take(&mut config.query_history);
@@ -368,10 +260,7 @@ impl Workbench {
         let mut wb = Self {
             config,
             bridge: None,
-            ssh: None,
-            ssh_jobs: std::sync::mpsc::channel(),
-            ssh_pending: HashMap::new(),
-            ssh_trust: None,
+            ssh: crate::ssh_controller::SshController::new(),
             pending: HashMap::new(),
             nodes: Vec::new(),
             expanded: BTreeSet::new(),
@@ -398,30 +287,24 @@ impl Workbench {
             delete_group_path: None,
             create_table_dialog: None,
             delete_table: None,
-            settings_java_edit,
-            settings_driver_type,
-            settings_driver_path_edit,
-            settings_driver_bindings,
-            settings_driver_classes,
-            settings_driver_class_edit,
-            settings_appearance_edit,
-            settings_page_size_edit,
-            settings_timeout_edit,
-            settings_confirm_production_edit,
-            settings_save_passwords_edit,
+            settings_form,
             toast: None,
             pending_sql_open: false,
             pending_sql_save: false,
+            source_save_pending: false,
+            pending_edit_source: None,
+            snippets: crate::snippets::load_snippets(),
+            snippet_dialog: None,
+            cell_view: None,
+            cell_save_pending: false,
+            conn_catalogs: HashMap::new(),
+            conn_schemas: HashMap::new(),
+            conn_database: HashMap::new(),
             history,
-            conn_io: None,
-            conn_io_pending_save: false,
-            conn_io_pending_open: false,
-            export_sql: None,
-            export_sql_pending: false,
+            conn_io: ConnectionIoState::default(),
+            transfer: crate::transfer::TransferState::default(),
             execute_file_pending: false,
             confirm_sql_file: None,
-            import: None,
-            import_pending_open: false,
             pending_data_reload: None,
         };
         wb.rebuild_tree();
@@ -493,9 +376,7 @@ impl Workbench {
         self.conn_product.clear();
         self.conn_tx.clear();
         self.column_cache.clear();
-        if let Some(ssh) = self.ssh.as_ref() {
-            ssh.stop_all();
-        }
+        self.ssh.stop_all();
         for root in &mut self.nodes {
             reset_loaded_children(root);
         }
@@ -549,8 +430,12 @@ impl Workbench {
             };
             self.status = full.clone();
             self.toast = Some((full.clone(), true));
+            crate::logging::error(&format!(
+                "请求 #{} 失败 ({:?}): {full}",
+                resp.id, action
+            ));
             if matches!(action, PendingAction::ImportBatch) {
-                if let Some(dlg) = self.import.as_mut() {
+                if let Some(dlg) = self.transfer.import.as_mut() {
                     dlg.stage = ImportStage::Done;
                     dlg.message = full.clone();
                 }
@@ -560,14 +445,24 @@ impl Workbench {
                 | PendingAction::Query(id)
                 | PendingAction::Execute(id)
                 | PendingAction::Explain(id) => Some(id),
-                PendingAction::SchemaMutation(ctx) => ctx.structure_tab_id,
+                PendingAction::SchemaMutation(ref ctx) => ctx.structure_tab_id,
                 _ => None,
             } {
                 self.set_tab_status(tab_id, "执行失败");
             }
+            match action {
+                PendingAction::UseDatabase(conn_id, _, Some(previous)) => {
+                    self.conn_database.insert(conn_id, previous);
+                }
+                PendingAction::UseDatabase(conn_id, _, None) => {
+                    self.conn_database.remove(&conn_id);
+                }
+                _ => {}
+            }
             return;
         }
 
+        let is_explain = matches!(action, PendingAction::Explain(_));
         match action {
             PendingAction::Configure => {
                 self.drivers = parse_list(&resp.data.get("drivers").unwrap_or(&Value::Null));
@@ -590,6 +485,14 @@ impl Workbench {
                 );
                 self.conn_product.insert(conn_id.clone(), info.db_product.clone());
                 self.conn_tx.insert(conn_id.clone(), info.auto_commit);
+                self.conn_catalogs.insert(
+                    conn_id.clone(),
+                    info.catalog.clone().map(|c| vec![c]).unwrap_or_default(),
+                );
+                let current_db = info.catalog.clone().or_else(|| info.schema.clone()).unwrap_or_default();
+                if !current_db.is_empty() {
+                    self.conn_database.insert(conn_id.clone(), current_db);
+                }
                 self.expanded.insert(format!("conn:{conn_id}"));
                 self.status = format!(
                     "已连接 {} ({})",
@@ -608,7 +511,8 @@ impl Workbench {
                 let info: ConnectInfo = serde_json::from_value(resp.data).unwrap_or_default();
                 self.toast = Some((format!("连接测试成功: {} {}", info.db_product, info.db_version), false));
                 self.send("disconnect", json!({ "session": "__test__" }), PendingAction::Disconnect("__test__".into()));
-                self.stop_ssh_tunnel("__test__");
+                // The tunnel is keyed by the connection id now, so it is intentionally kept
+                // alive: connecting right after a successful test reuses it.
             }
             PendingAction::Disconnect(conn_id) => {
                 self.stop_ssh_tunnel(&conn_id);
@@ -616,6 +520,9 @@ impl Workbench {
                 self.conn_quote.remove(&conn_id);
                 self.conn_product.remove(&conn_id);
                 self.conn_tx.remove(&conn_id);
+                self.conn_catalogs.remove(&conn_id);
+                self.conn_schemas.remove(&conn_id);
+                self.conn_database.remove(&conn_id);
                 self.expanded.remove(&format!("conn:{conn_id}"));
                 if let Some(node) = self.find_node_mut(&format!("conn:{conn_id}")) {
                     node.children_loaded = false;
@@ -625,6 +532,15 @@ impl Workbench {
             }
             PendingAction::Catalogs(conn_id) => {
                 let catalogs = parse_list::<String>(&resp.data);
+                self.conn_catalogs.insert(conn_id.clone(), catalogs.clone());
+                if catalogs.len() == 1 && !self.conn_database.contains_key(&conn_id) {
+                    self.conn_database.insert(conn_id.clone(), catalogs[0].clone());
+                }
+                self.send(
+                    "schemas",
+                    json!({ "session": conn_id, "catalog": catalogs.first() }),
+                    PendingAction::EditorSchemas(conn_id.clone()),
+                );
                 let parent = format!("conn:{conn_id}");
                 let loading = self.loading_node(&parent, None, None, conn_id.clone());
                 if let Some(node) = self.find_node_mut(&parent) {
@@ -697,7 +613,7 @@ impl Workbench {
             PendingAction::Objects(conn_id, parent, _schema) => {
                 let objects = parse_list::<crate::bridge::protocol::DbObject>(&resp.data);
                 let export_waiting = self
-                    .export_sql
+                    .transfer.export
                     .as_ref()
                     .is_some_and(|d| d.loading && d.parent_id == parent);
                 let mut export_tables = None;
@@ -721,7 +637,7 @@ impl Workbench {
                 for obj in objects {
                     let kind = match obj.object_type.as_str() {
                         "VIEW" | "SYSTEM VIEW" => NodeKind::View,
-                        "PROCEDURE" | "FUNCTION" => NodeKind::Routine,
+                        "PROCEDURE" | "FUNCTION" | "TRIGGER" => NodeKind::Routine,
                         _ => NodeKind::Table,
                     };
                     let id = format!("{parent}/obj:{}:{}", obj.object_type, obj.name);
@@ -746,7 +662,7 @@ impl Workbench {
                 if export_waiting {
                     export_tables = Some(collect_table_nodes(node));
                 }
-                if let (Some(tables), Some(dialog)) = (export_tables, self.export_sql.as_mut()) {
+                if let (Some(tables), Some(dialog)) = (export_tables, self.transfer.export.as_mut()) {
                     if dialog.parent_id == parent {
                         dialog.selected = tables.iter().map(|(name, _)| name.clone()).collect();
                         dialog.tables = tables;
@@ -814,6 +730,8 @@ impl Workbench {
                     if let TabKind::SqlEditor(ref mut editor) = tab.kind {
                         editor.result = Some(result);
                         editor.status = status.clone();
+                        editor.is_explain = is_explain;
+                        editor.result_tab = 0;
                         Some(editor.last_sql.clone())
                     } else {
                         None
@@ -913,6 +831,89 @@ impl Workbench {
                     }
                 }
             }
+            PendingAction::EditorSchemas(conn_id) => {
+                let schemas = parse_list::<String>(&resp.data);
+                self.conn_schemas.insert(conn_id, schemas);
+            }
+            PendingAction::UseDatabase(conn_id, label, _) => {
+                if let Some(catalog) = resp.data.get("catalog").and_then(Value::as_str) {
+                    if !catalog.is_empty() {
+                        let entry = self.conn_catalogs.entry(conn_id.clone()).or_default();
+                        if !entry.iter().any(|c| c == catalog) { entry.push(catalog.to_string()); }
+                    }
+                }
+                if let Some(schema) = resp.data.get("schema").and_then(Value::as_str) {
+                    if !schema.is_empty() {
+                        let entry = self.conn_schemas.entry(conn_id.clone()).or_default();
+                        if !entry.iter().any(|s| s == schema) { entry.push(schema.to_string()); }
+                    }
+                }
+                self.conn_database.insert(conn_id, label.clone());
+                let status = format!("已切换数据库 {label}");
+                self.status = status.clone();
+                self.toast = Some((status, false));
+            }
+            PendingAction::CellValue => {
+                if let Some(view) = self.cell_view.as_mut() {
+                    view.value = resp.data.get("value").and_then(Value::as_str).unwrap_or("").to_string();
+                    view.binary = resp.data.get("binary").and_then(Value::as_bool).unwrap_or(false);
+                    view.length = resp.data.get("length").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    view.hex_mode = view.binary;
+                    view.loading = false;
+                    view.status = if view.binary {
+                        format!("二进制字段 · {} 字节", view.length)
+                    } else {
+                        format!("完整内容 · {} 字符", view.length)
+                    };
+                }
+                self.status = "已读取完整单元格内容".into();
+            }
+            PendingAction::Source(tab_id) => {
+                let sql = resp.data.get("sql").and_then(Value::as_str).unwrap_or("").to_string();
+                let note = resp.data.get("note").and_then(Value::as_str).unwrap_or("").to_string();
+                let available = resp.data.get("available").and_then(Value::as_bool).unwrap_or(true);
+                let status = if available { "已读取源码".to_string() } else { "源码不可用".to_string() };
+                let mut for_editor = None;
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if let TabKind::Source(ref mut s) = tab.kind {
+                        s.sql = sql.clone();
+                        s.note = note;
+                        s.loading = false;
+                        s.status = status.clone();
+                        if self.pending_edit_source.as_ref().map(|(id, _)| *id) == Some(tab_id) {
+                            for_editor = Some((s.conn_id.clone(), sql));
+                        }
+                    }
+                }
+                if for_editor.is_some() {
+                    self.pending_edit_source = None;
+                }
+                if let Some((conn_id, sql)) = for_editor {
+                    self.open_sql_tab(Some(conn_id), sql);
+                }
+                self.status = status;
+            }
+            PendingAction::ErModel(tab_id) => {
+                let model = crate::bridge::protocol::ErModel {
+                    tables: parse_list(&resp.data.get("tables").unwrap_or(&Value::Null)),
+                    relations: parse_list(&resp.data.get("relations").unwrap_or(&Value::Null)),
+                };
+                let positions = crate::ui::er_diagram::layout_positions(&model);
+                let status = format!(
+                    "{} 个表 · {} 条外键关系",
+                    model.tables.len(), model.relations.len()
+                );
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if let TabKind::ErDiagram(ref mut d) = tab.kind {
+                        d.tables = model.tables;
+                        d.relations = model.relations;
+                        d.positions = positions;
+                        d.loading = false;
+                        d.status = status.clone();
+                    }
+                }
+                self.status = status;
+            }
             PendingAction::Ping(conn_id) => {
                 self.status = format!("连接 {conn_id} 健康检查完成");
             }
@@ -948,7 +949,7 @@ impl Workbench {
             }
             PendingAction::ImportBatch => {
                 let (stop, message) = {
-                    let Some(dlg) = self.import.as_mut() else { return };
+                    let Some(dlg) = self.transfer.import.as_mut() else { return };
                     let inserted = resp.data.get("inserted").and_then(Value::as_u64).unwrap_or(0) as usize;
                     let failed = resp.data.get("failed").and_then(Value::as_u64).unwrap_or(0) as usize;
                     dlg.inserted += inserted;
@@ -1374,55 +1375,55 @@ impl Workbench {
     }
 
     pub fn sync_settings_drafts(&mut self) {
-        self.settings_java_edit = self.config.settings.java_path.clone();
-        self.settings_driver_bindings = self.config.settings.driver_bindings.clone();
-        self.settings_driver_path_edit.clear();
-        if !self.settings_driver_type.is_empty()
-            && crate::ui::connections::preset_by_label(&self.settings_driver_type).is_none()
-            && !self.settings_driver_bindings.contains_key(&self.settings_driver_type)
-            && self.settings_driver_type != config::LEGACY_DRIVER_GROUP
+        self.settings_form.java_edit = self.config.settings.java_path.clone();
+        self.settings_form.driver_bindings = self.config.settings.driver_bindings.clone();
+        self.settings_form.driver_path_edit.clear();
+        if !self.settings_form.driver_type.is_empty()
+            && crate::ui::connections::preset_by_label(&self.settings_form.driver_type).is_none()
+            && !self.settings_form.driver_bindings.contains_key(&self.settings_form.driver_type)
+            && self.settings_form.driver_type != config::LEGACY_DRIVER_GROUP
         {
-            self.settings_driver_type = crate::ui::connections::PRESETS[0].0.to_string();
+            self.settings_form.driver_type = crate::ui::connections::PRESETS[0].0.to_string();
         }
-        self.settings_driver_classes = self.config.settings.driver_classes.clone();
-        self.settings_driver_class_edit = self
-            .settings_driver_classes
-            .get(&self.settings_driver_type)
+        self.settings_form.driver_classes = self.config.settings.driver_classes.clone();
+        self.settings_form.driver_class_edit = self
+            .settings_form.driver_classes
+            .get(&self.settings_form.driver_type)
             .cloned()
             .unwrap_or_default();
-        self.settings_appearance_edit = self.config.settings.appearance.clone();
-        self.settings_page_size_edit = self.config.settings.page_size.to_string();
-        self.settings_timeout_edit = self.config.settings.query_timeout.to_string();
-        self.settings_confirm_production_edit = self.config.settings.confirm_production;
-        self.settings_save_passwords_edit = self.config.settings.save_passwords;
+        self.settings_form.appearance_edit = self.config.settings.appearance.clone();
+        self.settings_form.page_size_edit = self.config.settings.page_size.to_string();
+        self.settings_form.timeout_edit = self.config.settings.query_timeout.to_string();
+        self.settings_form.confirm_production_edit = self.config.settings.confirm_production;
+        self.settings_form.save_passwords_edit = self.config.settings.save_passwords;
     }
 
     /// Switch the JDBC driver manager to another database type, keeping the edited class.
     pub fn select_driver_type(&mut self, db_type: String) {
-        if db_type == self.settings_driver_type {
+        if db_type == self.settings_form.driver_type {
             return;
         }
         self.store_driver_class_edit();
-        self.settings_driver_type = db_type;
-        self.settings_driver_class_edit = self
-            .settings_driver_classes
-            .get(&self.settings_driver_type)
+        self.settings_form.driver_type = db_type;
+        self.settings_form.driver_class_edit = self
+            .settings_form.driver_classes
+            .get(&self.settings_form.driver_type)
             .cloned()
             .unwrap_or_default();
-        self.settings_driver_path_edit.clear();
+        self.settings_form.driver_path_edit.clear();
     }
 
     /// Write the driver-class editor back into the draft map (empty removes the override).
     pub fn store_driver_class_edit(&mut self) {
-        if self.settings_driver_type.trim().is_empty() {
+        if self.settings_form.driver_type.trim().is_empty() {
             return;
         }
-        let value = self.settings_driver_class_edit.trim().to_string();
+        let value = self.settings_form.driver_class_edit.trim().to_string();
         if value.is_empty() {
-            self.settings_driver_classes.remove(&self.settings_driver_type);
+            self.settings_form.driver_classes.remove(&self.settings_form.driver_type);
         } else {
-            self.settings_driver_classes
-                .insert(self.settings_driver_type.clone(), value);
+            self.settings_form.driver_classes
+                .insert(self.settings_form.driver_type.clone(), value);
         }
     }
 
@@ -1502,7 +1503,7 @@ impl Workbench {
         if path.is_empty() || db_type.trim().is_empty() {
             return;
         }
-        let entry = self.settings_driver_bindings.entry(db_type.to_string()).or_default();
+        let entry = self.settings_form.driver_bindings.entry(db_type.to_string()).or_default();
         if !entry.contains(&path) {
             entry.push(path);
         }
@@ -1626,6 +1627,176 @@ impl Workbench {
     }
 
     /// Opens (or focuses and refreshes) the read-only object browser for a catalog/schema.
+    pub fn open_er_diagram(&mut self, node: &DbNode) {
+        let scope = node.schema.clone().or_else(|| node.catalog.clone())
+            .unwrap_or_else(|| "当前库".into());
+        let tab = Tab::new(
+            self.next_tab_id,
+            format!("ER 图: {scope}"),
+            TabKind::ErDiagram(crate::model::ErDiagramTab {
+                conn_id: node.conn_id.clone(),
+                catalog: node.catalog.clone(),
+                schema: node.schema.clone(),
+                zoom: 1.0,
+                loading: true,
+                status: "正在读取表与外键元数据…".into(),
+                ..Default::default()
+            }),
+        );
+        let id = tab.id;
+        self.next_tab_id += 1;
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+        self.send_er_model(id);
+    }
+
+    pub fn send_er_model(&mut self, tab_id: usize) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else { return };
+        let TabKind::ErDiagram(d) = &tab.kind else { return };
+        self.send(
+            "er_model",
+            json!({
+                "session": d.conn_id,
+                "catalog": d.catalog,
+                "schema": d.schema,
+            }),
+            PendingAction::ErModel(tab_id),
+        );
+    }
+
+    pub fn open_source_tab(&mut self, node: &DbNode) {
+        let title = format!("源码 · {} {}", node.object_type, node.name);
+        let tab = Tab::new(self.next_tab_id, title, TabKind::Source(crate::model::SourceTab {
+            conn_id: node.conn_id.clone(),
+            catalog: node.catalog.clone(),
+            schema: node.schema.clone(),
+            name: node.name.clone(),
+            object_type: node.object_type.clone(),
+            status: "正在读取源码…".into(),
+            loading: true,
+            ..Default::default()
+        }));
+        let id = tab.id;
+        self.next_tab_id += 1;
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+        self.send_source(id);
+    }
+
+    pub fn send_source(&mut self, tab_id: usize) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else { return };
+        let TabKind::Source(s) = &tab.kind else { return };
+        self.send(
+            "ddl",
+            json!({
+                "session": s.conn_id,
+                "catalog": s.catalog,
+                "schema": s.schema,
+                "name": s.name,
+                "type": s.object_type,
+            }),
+            PendingAction::Source(tab_id),
+        );
+    }
+
+    /// Opens the full-cell dialog, fetching LOB content directly from the database by primary key.
+    pub fn open_cell_value(
+        &mut self,
+        conn_id: &str,
+        catalog: Option<String>,
+        schema: Option<String>,
+        table: &str,
+        pk_columns: &[String],
+        block: &ResultSetBlock,
+        col_idx: usize,
+        row_idx: usize,
+    ) {
+        let (Some(row), Some(col)) = (block.rows.get(row_idx), block.columns.get(col_idx)) else {
+            return;
+        };
+        let mut pk = serde_json::Map::new();
+        for name in pk_columns {
+            if let Some(pos) = block.columns.iter().position(|c| c.name.eq_ignore_ascii_case(name)) {
+                if let Some(Some(v)) = row.get(pos) {
+                    pk.insert(block.columns[pos].name.clone(), json!(v));
+                }
+            }
+        }
+        if pk.is_empty() {
+            // No declared primary key: fall back to short non-null columns of this row.
+            for (i, c) in block.columns.iter().enumerate() {
+                if let Some(Some(v)) = row.get(i) {
+                    if v.len() < 512 {
+                        pk.insert(c.name.clone(), json!(v));
+                    }
+                }
+            }
+        }
+        if pk.is_empty() {
+            self.toast = Some(("无法确定行定位条件，无法读取完整单元格".into(), true));
+            return;
+        }
+        let view = crate::model::CellView {
+            conn_id: conn_id.to_string(),
+            catalog,
+            schema,
+            table: table.to_string(),
+            column: col.name.clone(),
+            pk: pk.clone(),
+            status: "正在读取完整内容…".into(),
+            loading: true,
+            ..Default::default()
+        };
+        self.cell_view = Some(view);
+        self.send(
+            "cell_value",
+            json!({
+                "session": conn_id,
+                "catalog": self.cell_view.as_ref().and_then(|v| v.catalog.clone()),
+                "schema": self.cell_view.as_ref().and_then(|v| v.schema.clone()),
+                "table": table,
+                "column": col.name,
+                "pk": pk,
+            }),
+            PendingAction::CellValue,
+        );
+    }
+
+    pub fn save_snippet_dialog(&mut self) -> Result<(), String> {
+        let Some(dlg) = self.snippet_dialog.clone() else { return Ok(()) };
+        let title = dlg.title.trim().to_string();
+        if title.is_empty() { return Err("片段名称不能为空".into()); }
+        let body = dlg.body.trim().to_string();
+        if body.is_empty() { return Err("片段内容不能为空".into()); }
+        let snippet = crate::snippets::Snippet {
+            title,
+            prefix: dlg.prefix.trim().to_ascii_lowercase(),
+            body,
+        };
+        if let Some(idx) = dlg.editing {
+            if let Some(item) = self.snippets.get_mut(idx) { *item = snippet; }
+        } else {
+            self.snippets.push(snippet);
+        }
+        crate::snippets::save_snippets(&self.snippets)
+            .map_err(|e| format!("保存片段失败: {e}"))?;
+        self.snippet_dialog = None;
+        self.status = "SQL 片段已保存".into();
+        Ok(())
+    }
+
+    pub fn delete_snippet(&mut self, idx: usize) {
+        if idx < self.snippets.len() {
+            self.snippets.remove(idx);
+            if let Err(e) = crate::snippets::save_snippets(&self.snippets) {
+                self.toast = Some((format!("保存片段失败: {e}"), true));
+            } else {
+                self.status = "SQL 片段已删除".into();
+            }
+        }
+        self.snippet_dialog = None;
+    }
+
     pub fn open_object_browser(&mut self, node: &DbNode) {
         let scope = node.schema.as_deref().or(node.catalog.as_deref()).unwrap_or(&node.name);
         let title = format!("浏览对象 · {scope}");
@@ -1694,6 +1865,56 @@ impl Workbench {
     }
 
     /// Table and view names loaded in the object tree, for SQL completion.
+    /// Databases (or schemas) selectable in the SQL editor for `conn_id`.
+    pub fn database_options(&self, conn_id: &str) -> Vec<(String, Option<String>, Option<String>)> {
+        let catalogs = self.conn_catalogs.get(conn_id).cloned().unwrap_or_default();
+        let schemas = self.conn_schemas.get(conn_id).cloned().unwrap_or_default();
+        const SYSTEM: &[&str] = &[
+            "INFORMATION_SCHEMA", "PG_CATALOG", "PG_TOAST", "SYS", "SYSTEM", "SYSCAT",
+            "SYSIBM", "PERFORMANCE_SCHEMA", "MYSQL", "SQLJ", "SQLITE_MASTER",
+        ];
+        let mut out = Vec::new();
+        if catalogs.len() > 1 {
+            for c in catalogs {
+                out.push((c.clone(), Some(c), None));
+            }
+        } else if !schemas.is_empty() {
+            let cat = catalogs.first().cloned();
+            for s in schemas {
+                if s.is_empty() || SYSTEM.contains(&s.to_ascii_uppercase().as_str()) {
+                    continue;
+                }
+                out.push((s.clone(), cat.clone(), Some(s)));
+            }
+        } else {
+            for c in catalogs {
+                out.push((c.clone(), Some(c), None));
+            }
+        }
+        out
+    }
+
+    pub fn selected_database(&self, conn_id: &str) -> Option<(Option<String>, Option<String>)> {
+        let label = self.conn_database.get(conn_id)?;
+        self.database_options(conn_id).into_iter()
+            .find(|(name, _, _)| name == label)
+            .map(|(_, catalog, schema)| (catalog, schema))
+    }
+
+    pub fn select_database(&mut self, conn_id: &str, label: &str) {
+        if label.is_empty() { return; }
+        let Some((_, catalog, schema)) = self.database_options(conn_id).into_iter()
+            .find(|(name, _, _)| name == label) else { return };
+        let previous = self.conn_database.get(conn_id).cloned();
+        self.conn_database.insert(conn_id.to_string(), label.to_string());
+        self.send(
+            "use_database",
+            json!({ "session": conn_id, "catalog": catalog, "schema": schema }),
+            PendingAction::UseDatabase(conn_id.to_string(), label.to_string(), previous),
+        );
+        self.status = format!("正在切换数据库 {label}…");
+    }
+
     pub fn table_names(&self, conn_id: Option<&str>) -> Vec<(String, Option<String>)> {
         fn walk(node: &DbNode, conn: Option<&str>, out: &mut Vec<(String, Option<String>)>) {
             if matches!(node.kind, NodeKind::Table | NodeKind::View)
@@ -1808,14 +2029,23 @@ impl Workbench {
     pub fn start_connection(&mut self, profile: &ConnectionProfile, session: &str, test: bool) {
         let url = if profile.ssh_host.trim().is_empty() {
             profile.url.clone()
-        } else if let Some((url, _)) = self
-            .ssh
-            .as_ref()
-            .and_then(|ssh| ssh.current_url(&profile.id, &profile.url))
-        {
+        } else if let Some(url) = self.ssh.current_url(&profile.id, &profile.url) {
             url
         } else {
-            self.request_ssh_tunnel(profile, session.to_string(), test);
+            match self.ssh.begin(
+                profile,
+                &self.config.settings.ssh_known_hosts,
+                session.to_string(),
+                test,
+            ) {
+                Ok(host_key) => {
+                    self.status = format!("正在建立 SSH 隧道 {host_key}…（界面可继续操作）");
+                }
+                Err(e) => {
+                    self.status = e.clone();
+                    self.toast = Some((e, true));
+                }
+            }
             return;
         };
         self.send_connect_request(profile, session, test, url);
@@ -1949,15 +2179,20 @@ impl Workbench {
         }
         let timeout = self.config.settings.query_timeout;
         let max_rows = self.config.settings.page_size as i64;
+        let (catalog, schema) = self.selected_database(&conn_id)
+            .unwrap_or((None, None));
         if explain {
-            self.send("explain", json!({ "session": conn_id, "sql": sql, "timeout": timeout }),
+            self.send("explain", json!({ "session": conn_id, "sql": sql, "timeout": timeout,
+                "catalog": catalog, "schema": schema }),
                 PendingAction::Explain(tab_id));
         } else if util::sql_is_readonly(&sql) {
             self.send("query", json!({ "session": conn_id, "sql": sql, "maxRows": max_rows,
-                "timeout": timeout, "fetchSize": 200 }), PendingAction::Query(tab_id));
+                "timeout": timeout, "fetchSize": 200,
+                "catalog": catalog, "schema": schema }), PendingAction::Query(tab_id));
         } else {
             self.send("execute", json!({ "session": conn_id, "sql": sql, "maxRows": max_rows,
-                "timeout": timeout }), PendingAction::Execute(tab_id));
+                "timeout": timeout, "catalog": catalog, "schema": schema }),
+                PendingAction::Execute(tab_id));
         }
     }
 
@@ -1979,114 +2214,24 @@ impl Workbench {
         }
     }
 
-    /// Builds the tunnel options for `profile`, or an error message when they are unusable.
-    fn ssh_options(&self, profile: &ConnectionProfile) -> Result<(String, SshOptions), String> {
-        let host = profile.ssh_host.trim().to_string();
-        let port = if profile.ssh_port == 0 { 22 } else { profile.ssh_port };
-        let host_key = format!("{host}:{port}");
-        let remote_port = if profile.ssh_remote_port == 0 {
-            crate::ssh::url_port(&profile.url).unwrap_or(0)
-        } else {
-            profile.ssh_remote_port
-        };
-        if remote_port == 0 {
-            return Err("请在「SSH 隧道」标签填写远程数据库端口（或让 JDBC URL 包含端口）".into());
-        }
-        let opts = SshOptions {
-            host,
-            port,
-            user: profile.ssh_user.clone(),
-            password: profile.ssh_password.clone(),
-            key_path: profile.ssh_key_path.clone(),
-            local_port: profile.ssh_local_port,
-            remote_host: profile.ssh_remote_host.clone(),
-            remote_port,
-            known_fingerprint: self.config.settings.ssh_known_hosts.get(&host_key).cloned(),
-        };
-        Ok((host_key, opts))
-    }
-
-    /// Establishes the tunnel on a worker thread so the UI keeps repainting during the
-    /// SSH handshake (a wrong host or password used to freeze the window for up to 20s).
-    fn request_ssh_tunnel(&mut self, profile: &ConnectionProfile, session: String, test: bool) {
-        let (host_key, opts) = match self.ssh_options(profile) {
-            Ok(v) => v,
-            Err(e) => {
-                self.status = e.clone();
-                self.toast = Some((e, true));
-                return;
-            }
-        };
-        if self.ssh_pending.contains_key(&profile.id) {
-            self.status = format!("正在建立 SSH 隧道 {host_key}（请稍候）…");
-            return;
-        }
-        if self.ssh.is_none() {
-            match SshManager::new() {
-                Ok(mgr) => self.ssh = Some(std::sync::Arc::new(mgr)),
-                Err(e) => {
-                    self.status = e.clone();
-                    self.toast = Some((e, true));
-                    return;
-                }
-            }
-        }
-        let Some(mgr) = self.ssh.as_ref().cloned() else { return };
-        let conn_id = profile.id.clone();
-        let key = profile.id.clone();
-        let url = profile.url.clone();
-        let tx = self.ssh_jobs.0.clone();
-        self.ssh_pending
-            .insert(conn_id.clone(), SshPending { session, test });
-        self.status = format!("正在建立 SSH 隧道 {host_key}…（界面可继续操作）");
-        std::thread::spawn(move || {
-            let outcome = match mgr.ensure_tunnel(&key, &opts, &url) {
-                Ok(_) => SshOutcome::Ready { conn_id },
-                Err(TunnelError::NeedsTrust { fingerprint }) => SshOutcome::NeedsTrust {
-                    conn_id,
-                    host_key,
-                    fingerprint,
-                },
-                Err(TunnelError::Failed(message)) => SshOutcome::Failed { conn_id, message },
-            };
-            let _ = tx.send(outcome);
-        });
-    }
-
     /// Applies finished tunnel attempts; called once per frame before rendering.
     pub fn drain_ssh(&mut self) {
-        let mut outcomes = Vec::new();
-        while let Ok(outcome) = self.ssh_jobs.1.try_recv() {
-            outcomes.push(outcome);
-        }
-        for outcome in outcomes {
-            match outcome {
-                SshOutcome::Ready { conn_id } => {
-                    if let Some(pending) = self.ssh_pending.remove(&conn_id) {
-                        self.status = "SSH 隧道已就绪，正在连接数据库…".into();
-                        self.replay_connect(&conn_id, &pending);
+        for event in self.ssh.drain() {
+            match event {
+                crate::ssh_controller::Event::Ready {
+                    conn_id,
+                    session,
+                    test,
+                } => {
+                    self.status = "SSH 隧道已就绪，正在连接数据库…".into();
+                    if let Some(profile) = self.profile_by_id(&conn_id) {
+                        self.start_connection(&profile, &session, test);
                     }
                 }
-                SshOutcome::NeedsTrust {
-                    conn_id,
-                    host_key,
-                    fingerprint,
-                } => {
-                    let pending = self.ssh_pending.remove(&conn_id);
-                    self.status = format!("SSH 主机 {host_key} 的密钥需要确认");
-                    self.ssh_trust = Some(SshTrustPrompt {
-                        conn_id,
-                        host_key,
-                        fingerprint,
-                        session: pending
-                            .as_ref()
-                            .map(|p| p.session.clone())
-                            .unwrap_or_default(),
-                        test: pending.map(|p| p.test).unwrap_or(false),
-                    });
+                crate::ssh_controller::Event::NeedsTrust(prompt) => {
+                    self.status = format!("SSH 主机 {} 的密钥需要确认", prompt.host_key);
                 }
-                SshOutcome::Failed { conn_id, message } => {
-                    self.ssh_pending.remove(&conn_id);
+                crate::ssh_controller::Event::Failed { message } => {
                     self.status = message.clone();
                     self.toast = Some((message, true));
                 }
@@ -2094,33 +2239,27 @@ impl Workbench {
         }
     }
 
-    fn replay_connect(&mut self, conn_id: &str, pending: &SshPending) {
-        if let Some(profile) = self
-            .config
+    fn profile_by_id(&self, conn_id: &str) -> Option<ConnectionProfile> {
+        self.config
             .connections
             .iter()
             .find(|c| c.id == conn_id)
             .cloned()
-        {
-            self.start_connection(&profile, &pending.session, pending.test);
-        }
     }
 
     pub fn connect_profile_by_id(&mut self, conn_id: &str) {
-        if let Some(profile) = self
-            .config
-            .connections
-            .iter()
-            .find(|c| c.id == conn_id)
-            .cloned()
-        {
+        if let Some(profile) = self.profile_by_id(conn_id) {
             self.connect_profile(&profile);
         }
     }
 
+    pub fn ssh_trust_prompt(&self) -> Option<&SshTrustPrompt> {
+        self.ssh.trust_prompt()
+    }
+
     /// Accepts the pending host key, stores the fingerprint and retries the connection.
     pub fn trust_ssh_host(&mut self) {
-        let Some(prompt) = self.ssh_trust.take() else { return };
+        let Some(prompt) = self.ssh.take_trust() else { return };
         self.config
             .settings
             .ssh_known_hosts
@@ -2130,23 +2269,19 @@ impl Workbench {
             format!("已信任 SSH 主机 {} 的密钥指纹", prompt.host_key),
             false,
         ));
-        let pending = SshPending {
-            session: prompt.session,
-            test: prompt.test,
-        };
-        self.replay_connect(&prompt.conn_id, &pending);
+        if let Some(profile) = self.profile_by_id(&prompt.conn_id) {
+            self.start_connection(&profile, &prompt.session, prompt.test);
+        }
     }
 
     pub fn cancel_ssh_trust(&mut self) {
-        if let Some(prompt) = self.ssh_trust.take() {
+        if let Some(prompt) = self.ssh.cancel_trust() {
             self.status = format!("已取消连接：未信任 SSH 主机 {}", prompt.host_key);
         }
     }
 
     pub fn stop_ssh_tunnel(&mut self, key: &str) {
-        if let Some(ssh) = self.ssh.as_ref() {
-            ssh.stop_tunnel(key);
-        }
+        self.ssh.stop(key);
     }
 
     pub fn set_auto_commit(&mut self, conn_id: &str, auto: bool) {
@@ -2431,7 +2566,7 @@ impl Workbench {
             .iter()
             .map(|c| c.id.clone())
             .collect();
-        self.conn_io = Some(ConnectionIo {
+        self.conn_io.dialog = Some(ConnectionIo {
             mode: ConnIoMode::Export,
             selected,
             bundle: None,
@@ -2440,7 +2575,7 @@ impl Workbench {
     }
 
     pub fn begin_connection_import(&mut self) {
-        self.conn_io_pending_open = true;
+        self.conn_io.pending_open = true;
     }
 
     pub fn load_connection_import(&mut self, path: &std::path::Path) {
@@ -2452,7 +2587,7 @@ impl Workbench {
                 }
                 let selected = bundle.connections.iter().map(|c| c.id.clone()).collect();
                 let count = bundle.connections.len();
-                self.conn_io = Some(ConnectionIo {
+                self.conn_io.dialog = Some(ConnectionIo {
                     mode: ConnIoMode::Import,
                     selected,
                     bundle: Some(bundle),
@@ -2468,7 +2603,7 @@ impl Workbench {
     }
 
     pub fn export_connection_file(&mut self, path: &std::path::Path) {
-        let Some(io) = self.conn_io.clone() else { return };
+        let Some(io) = self.conn_io.dialog.clone() else { return };
         if io.mode != ConnIoMode::Export {
             return;
         }
@@ -2488,7 +2623,7 @@ impl Workbench {
                 let msg = format!("已导出 {count} 个连接配置到 {}", path.display());
                 self.status = msg.clone();
                 self.toast = Some((msg, false));
-                self.conn_io = None;
+                self.conn_io.dialog = None;
             }
             Err(e) => {
                 let msg = format!("导出失败: {e}");
@@ -2500,7 +2635,7 @@ impl Workbench {
 
     /// Merge the selected connections: same id replaces the existing profile, new ids are added.
     pub fn apply_connection_import(&mut self) {
-        let Some(io) = self.conn_io.clone() else { return };
+        let Some(io) = self.conn_io.dialog.clone() else { return };
         if io.mode != ConnIoMode::Import {
             return;
         }
@@ -2535,7 +2670,7 @@ impl Workbench {
         self.config.groups.dedup();
         self.rebuild_tree();
         self.persist();
-        self.conn_io = None;
+        self.conn_io.dialog = None;
         let msg = format!("导入完成：新增 {added} 个，覆盖 {updated} 个连接");
         self.status = msg.clone();
         self.toast = Some((msg, false));
@@ -2551,7 +2686,7 @@ impl Workbench {
             && matches!(node.kind, NodeKind::Catalog | NodeKind::Schema)
             && !node.children_loaded;
         let selected = tables.iter().map(|(name, _)| name.clone()).collect();
-        self.export_sql = Some(ExportSqlDialog {
+        self.transfer.export = Some(ExportSqlDialog {
             conn_id: node.conn_id.clone(),
             catalog: node.catalog.clone(),
             schema: node.schema.clone(),
@@ -2571,7 +2706,7 @@ impl Workbench {
     }
 
     pub fn send_export_sql(&mut self, file: String) {
-        let Some(dialog) = self.export_sql.clone() else { return };
+        let Some(dialog) = self.transfer.export.clone() else { return };
         if !dialog.include_schema && !dialog.include_data {
             self.toast = Some(("请至少选择“表结构”或“数据”".into(), true));
             return;
@@ -2593,7 +2728,7 @@ impl Workbench {
             ExportFormat::Sql => "export_sql",
             ExportFormat::Csv => "export_csv",
         };
-        self.export_sql = None;
+        self.transfer.export = None;
         self.send(
             cmd,
             json!({
@@ -2665,7 +2800,7 @@ impl Workbench {
             Some(n) => (n.catalog.clone(), n.schema.clone(), n.name.clone()),
             None => (None, None, String::new()),
         };
-        self.import = Some(ImportDialog {
+        self.transfer.import = Some(ImportDialog {
             conn_id: conn_id.clone(),
             catalog: catalog.clone(),
             schema: schema.clone(),
@@ -2696,12 +2831,12 @@ impl Workbench {
     }
 
     pub fn load_import_file(&mut self, path: &std::path::Path) {
-        let (has_header, sheet) = self.import.as_ref()
+        let (has_header, sheet) = self.transfer.import.as_ref()
             .map(|d| (d.has_header, d.sheet.clone()))
             .unwrap_or((true, String::new()));
         match ImportSource::load(path, has_header, if sheet.is_empty() { None } else { Some(&sheet) }) {
             Ok(source) => {
-                if let Some(dlg) = self.import.as_mut() {
+                if let Some(dlg) = self.transfer.import.as_mut() {
                     dlg.sheet = source.sheet.clone();
                     dlg.mapping = vec![usize::MAX; source.headers.len()];
                     dlg.source = Some(source);
@@ -2715,7 +2850,7 @@ impl Workbench {
     }
 
     pub fn reload_import_file(&mut self) {
-        let Some(path) = self.import.as_ref()
+        let Some(path) = self.transfer.import.as_ref()
             .and_then(|d| d.source.as_ref())
             .map(|s| s.path.clone())
         else { return };
@@ -2723,7 +2858,7 @@ impl Workbench {
     }
 
     pub fn start_import(&mut self) {
-        let Some(dlg) = self.import.as_ref() else { return };
+        let Some(dlg) = self.transfer.import.as_ref() else { return };
         if dlg.table.trim().is_empty() {
             self.toast = Some(("请填写目标表名".into(), true));
             return;
@@ -2736,7 +2871,7 @@ impl Workbench {
             self.toast = Some(("请至少映射一列".into(), true));
             return;
         }
-        if let Some(dlg) = self.import.as_mut() {
+        if let Some(dlg) = self.transfer.import.as_mut() {
             dlg.stage = ImportStage::Running;
             dlg.sent_rows = 0;
             dlg.inserted = 0;
@@ -2750,7 +2885,7 @@ impl Workbench {
 
     /// Sends the next batch of mapped rows to the JDBC bridge.
     pub fn send_import_batch(&mut self) {
-        let Some(dlg) = self.import.as_mut() else { return };
+        let Some(dlg) = self.transfer.import.as_mut() else { return };
         if dlg.stage != ImportStage::Running {
             return;
         }
@@ -2819,7 +2954,7 @@ impl Workbench {
 
     pub fn handle_import_columns(&mut self, data: &Value) {
         let cols: Vec<ColumnInfo> = parse_list(data);
-        if let Some(dlg) = self.import.as_mut() {
+        if let Some(dlg) = self.transfer.import.as_mut() {
             dlg.target_columns = cols;
             auto_map_import(dlg);
         }
@@ -2827,33 +2962,6 @@ impl Workbench {
 }
 
 /// Maps source columns to target columns by name first, then by position.
-fn auto_map_import(dlg: &mut ImportDialog) {
-    let Some(source) = dlg.source.as_ref() else { return };
-    let mut mapping = vec![usize::MAX; source.headers.len()];
-    let mut used = vec![false; dlg.target_columns.len()];
-    for (i, name) in source.headers.iter().enumerate() {
-        let key = name.trim().to_ascii_lowercase();
-        if let Some(dst) = dlg.target_columns.iter().position(|c| c.name.to_ascii_lowercase() == key) {
-            mapping[i] = dst;
-            used[dst] = true;
-        }
-    }
-    let mut next = 0;
-    for (i, slot) in mapping.iter_mut().enumerate() {
-        if *slot != usize::MAX { continue; }
-        while next < used.len() && used[next] { next += 1; }
-        if next < used.len() {
-            *slot = next;
-            used[next] = true;
-        } else if i < dlg.target_columns.len() && !used[i] {
-            *slot = i;
-            used[i] = true;
-        }
-    }
-    dlg.mapping = mapping;
-}
-
-/// Table/view names below a tree node, used to prefill the SQL export dialog.
 fn collect_table_nodes(node: &DbNode) -> Vec<(String, String)> {
     fn walk(node: &DbNode, out: &mut Vec<(String, String)>) {
         match node.kind {
@@ -3053,7 +3161,7 @@ pub(crate) mod tests {
             });
         }
         wb.begin_export_sql(&schema);
-        let dialog = wb.export_sql.unwrap();
+        let dialog = wb.transfer.export.unwrap();
         assert_eq!(dialog.tables.len(), 2);
         assert!(dialog.selected.contains("t1"));
         assert!(dialog.selected.contains("v1"));

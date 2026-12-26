@@ -3,7 +3,7 @@ use cpui::{IconName, TableColumn, Ui};
 use crate::app::{ImportStage, Workbench};
 
 pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
-    let Some(dlg) = wb.import.as_mut() else { return };
+    let Some(dlg) = wb.transfer.import.as_mut() else { return };
     let mut choose_file = false;
     let mut reload = false;
     let mut start = false;
@@ -166,16 +166,16 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
     });
 
     if close {
-        wb.import = None;
+        wb.transfer.import = None;
         ui.close_dialog("import-data");
     } else if choose_file {
-        wb.import_pending_open = true;
+        wb.transfer.import_open_pending = true;
     } else if reload {
         wb.reload_import_file();
     } else if start {
         wb.start_import();
     } else if stop {
-        if let Some(dlg) = wb.import.as_mut() {
+        if let Some(dlg) = wb.transfer.import.as_mut() {
             dlg.cancel_requested = true;
         }
     }

@@ -19,6 +19,7 @@ pub enum CellAction {
     Revert,
     Null,
     Empty,
+    ViewFull,
 }
 
 /// Interactive cell-editing state for a data grid.
@@ -210,6 +211,9 @@ pub fn render_grid(
                     if state.enabled {
                         let mut action = None;
                         ui.context_menu(&cell_resp).children(|ui| {
+                            if ui.menu_item("查看完整内容").clicked() {
+                                action = Some(CellAction::ViewFull);
+                            }
                             if ui.menu_item("恢复本格原值").clicked() {
                                 action = Some(CellAction::Revert);
                             }
@@ -377,6 +381,7 @@ fn apply_cell_action(
             CellAction::Empty => {
                 insert_drafts.insert(insert_key, Some(String::new()));
             }
+            CellAction::ViewFull => {}
         }
         return;
     }
@@ -386,6 +391,7 @@ fn apply_cell_action(
         }
         CellAction::Null => store_draft(drafts, block, key, None),
         CellAction::Empty => store_draft(drafts, block, key, Some(String::new())),
+        CellAction::ViewFull => {}
     }
 }
 
@@ -612,6 +618,12 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     .text_sm()
                     .muted();
                 ui.spacer();
+                if ui.button("查看完整内容").small().disabled(target_key.is_none()).clicked() {
+                    if let (Some(key), Some(block)) = (target_key, block.as_ref()) {
+                        wb.open_cell_value(&conn_id, catalog.clone(), schema.clone(), &table,
+                            &pk_columns, block, key.1, key.0);
+                    }
+                }
                 if ui.button("恢复本格").small().disabled(target_key.is_none()).clicked() {
                     if let (Some(key), Some(block)) = (target_key, block.as_ref()) {
                         apply_cell_action(CellAction::Revert, key, block, &mut drafts, &mut insert_drafts);
@@ -837,9 +849,14 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 }
             }
             if let Some((key, action)) = cell_action {
-                apply_cell_action(action, key, block, &mut drafts, &mut insert_drafts);
-                if edit_cell == Some(key) {
-                    edit_cell = None;
+                if action == CellAction::ViewFull {
+                    wb.open_cell_value(&conn_id, catalog.clone(), schema.clone(), &table,
+                        &pk_columns, block, key.1, key.0);
+                } else {
+                    apply_cell_action(action, key, block, &mut drafts, &mut insert_drafts);
+                    if edit_cell == Some(key) {
+                        edit_cell = None;
+                    }
                 }
             }
             let prev_active = edit_cell;

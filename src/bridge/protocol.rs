@@ -183,6 +183,56 @@ impl TableStat {
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct ErColumn {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub type_name: String,
+    #[serde(default)]
+    pub primary_key: bool,
+    #[serde(default)]
+    pub nullable: bool,
+    #[serde(default)]
+    pub remark: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ErTable {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub remark: String,
+    #[serde(default)]
+    pub columns: Vec<ErColumn>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ErRelation {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub from_table: String,
+    #[serde(default)]
+    pub from_column: String,
+    #[serde(default)]
+    pub to_table: String,
+    #[serde(default)]
+    pub to_column: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ErModel {
+    #[serde(default)]
+    pub tables: Vec<ErTable>,
+    #[serde(default)]
+    pub relations: Vec<ErRelation>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct ColumnInfo {
     #[serde(default)]
     pub ordinal: i32,

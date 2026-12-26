@@ -251,26 +251,18 @@ pub fn save_history(entries: &[String]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Writes the selected connections (with passwords obfuscated, same as `config.json`)
-/// plus the group paths to a portable JSON file.
+/// Writes the selected connections plus the group paths to a portable JSON file.
+/// Passwords are exported as plain text, exactly like `config.json`.
 pub fn export_connections(
     path: &Path,
     connections: &[ConnectionProfile],
     groups: &[Vec<String>],
 ) -> std::io::Result<usize> {
-    let mut bundle = ConnectionBundle {
+    let bundle = ConnectionBundle {
         version: 1,
         connections: connections.to_vec(),
         groups: groups.to_vec(),
     };
-    for conn in &mut bundle.connections {
-        if !conn.password.is_empty() {
-            conn.password = obfuscate(&conn.password);
-        }
-        if !conn.ssh_password.is_empty() {
-            conn.ssh_password = obfuscate(&conn.ssh_password);
-        }
-    }
     let text = serde_json::to_string_pretty(&bundle)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     fs::write(path, text)?;
@@ -282,19 +274,11 @@ pub fn export_connections(
     Ok(bundle.connections.len())
 }
 
-/// Reads an exported bundle and restores the obfuscated passwords.
+/// Reads an exported bundle. Passwords are stored as plain text (see `export_connections`).
 pub fn load_connection_bundle(path: &Path) -> Result<ConnectionBundle, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("无法读取文件: {e}"))?;
-    let mut bundle: ConnectionBundle =
+    let bundle: ConnectionBundle =
         serde_json::from_str(&text).map_err(|e| format!("不是有效的连接配置文件: {e}"))?;
-    for conn in &mut bundle.connections {
-        if !conn.password.is_empty() {
-            conn.password = deobfuscate(&conn.password);
-        }
-        if !conn.ssh_password.is_empty() {
-            conn.ssh_password = deobfuscate(&conn.ssh_password);
-        }
-    }
     Ok(bundle)
 }
 
@@ -314,7 +298,7 @@ pub fn load_config_report() -> (AppConfig, LoadReport) {
     let Ok(text) = fs::read_to_string(&path) else {
         return (AppConfig::default(), report);
     };
-    let mut cfg: AppConfig = match serde_json::from_str(&text) {
+    let cfg: AppConfig = match serde_json::from_str(&text) {
         Ok(cfg) => cfg,
         Err(e) => {
             // Never let a later save overwrite the user's connections with defaults:
@@ -327,14 +311,6 @@ pub fn load_config_report() -> (AppConfig, LoadReport) {
             AppConfig::default()
         }
     };
-    for conn in &mut cfg.connections {
-        if !conn.password.is_empty() {
-            conn.password = deobfuscate(&conn.password);
-        }
-        if !conn.ssh_password.is_empty() {
-            conn.ssh_password = deobfuscate(&conn.ssh_password);
-        }
-    }
     (cfg, report)
 }
 
@@ -354,16 +330,7 @@ fn unix_secs() -> String {
 pub fn save_config(cfg: &AppConfig) -> std::io::Result<()> {
     let dir = config_dir();
     fs::create_dir_all(&dir)?;
-    let mut copy = cfg.clone();
-    for conn in &mut copy.connections {
-        if !conn.password.is_empty() {
-            conn.password = obfuscate(&conn.password);
-        }
-        if !conn.ssh_password.is_empty() {
-            conn.ssh_password = obfuscate(&conn.ssh_password);
-        }
-    }
-    let text = serde_json::to_string_pretty(&copy)
+    let text = serde_json::to_string_pretty(cfg)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     // Write then rename so an interrupted save can never leave a half-written config,
     // which would otherwise be treated as corrupt on the next start.
@@ -379,58 +346,28 @@ pub fn save_config(cfg: &AppConfig) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Lightweight obfuscation so passwords are not stored in plain text.
-/// This is NOT encryption: use OS credential storage for high-security needs.
-/// Keep the historical key so existing saved passwords remain readable after the rename.
-pub(crate) fn obfuscate(plain: &str) -> String {
-    const KEY: &[u8] = b"JdbcWorkbench-0.1";
-    let mut out = String::with_capacity(plain.len() * 2);
-    for (i, b) in plain.as_bytes().iter().enumerate() {
-        let x = b ^ KEY[i % KEY.len()] ^ 0x5a;
-        out.push_str(&format!("{:02x}", x));
-    }
-    out
-}
-
-pub(crate) fn deobfuscate(encoded: &str) -> String {
-    const KEY: &[u8] = b"JdbcWorkbench-0.1";
-    // Hand-edited or corrupted configs may hold plain text here; decode only when the
-    // value is well-formed hex so slicing can never land inside a multi-byte character.
-    if encoded.len() % 2 != 0 || !encoded.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return encoded.to_string();
-    }
-    let bytes: Vec<u8> = (0..encoded.len())
-        .step_by(2)
-        .filter_map(|i| u8::from_str_radix(&encoded[i..i + 2], 16).ok())
-        .collect();
-    let mut out = Vec::with_capacity(bytes.len());
-    for (i, b) in bytes.iter().enumerate() {
-        out.push(b ^ KEY[i % KEY.len()] ^ 0x5a);
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn password_roundtrip() {
-        let p = "p@ssw0rd-中文-!@#$%";
-        assert_eq!(deobfuscate(&obfuscate(p)), p);
-        assert_ne!(obfuscate(p), p);
+    fn passwords_are_serialized_as_plain_text() {
+        let conn = ConnectionProfile {
+            id: "c1".into(),
+            password: "p@ssw0rd-中文-!@#$%".into(),
+            ssh_password: "ssh-secret".into(),
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&conn).unwrap();
+        assert!(text.contains("p@ssw0rd-中文-!@#$%"), "config must not transform passwords");
+        assert!(text.contains("ssh-secret"));
+        let back: ConnectionProfile = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.password, conn.password);
+        assert_eq!(back.ssh_password, conn.ssh_password);
     }
 
     #[test]
-    fn deobfuscate_keeps_plain_text_that_is_not_hex() {
-        // Hand-edited configs must not crash the startup path.
-        assert_eq!(deobfuscate("明文密码"), "明文密码");
-        assert_eq!(deobfuscate("p@ss"), "p@ss");
-        assert_eq!(deobfuscate("abc"), "abc");
-    }
-
-    #[test]
-    fn connection_bundle_roundtrip_obfuscates_password() {
+    fn connection_bundle_keeps_plain_password() {
         let path = std::env::temp_dir().join(format!(
             "rustdb-wb-bundle-{}-{}.json",
             std::process::id(),
@@ -444,7 +381,7 @@ mod tests {
         }];
         assert_eq!(export_connections(&path, &conns, &[vec!["生产".into()]]).unwrap(), 1);
         let raw = fs::read_to_string(&path).unwrap();
-        assert!(!raw.contains("秘密-pass"));
+        assert!(raw.contains("秘密-pass"));
         let loaded = load_connection_bundle(&path).unwrap();
         assert_eq!(loaded.connections[0].password, "秘密-pass");
         assert_eq!(loaded.groups, vec![vec!["生产".to_string()]]);

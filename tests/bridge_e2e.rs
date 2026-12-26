@@ -291,6 +291,153 @@ fn driver_groups_are_isolated_and_missing_group_is_reported() {
     );
 }
 
+#[test]
+fn er_model_extracts_tables_columns_and_foreign_keys() {
+    let Some(mut h) = setup_e2e("er") else { eprintln!("skip: no JDBC driver"); return };
+    let id = h.send("execute", json!({
+        "session": "e2e",
+        "sql": "CREATE TABLE users(id INT PRIMARY KEY, name VARCHAR(50)); \
+                CREATE TABLE orders(id INT PRIMARY KEY, user_id INT, \
+                  CONSTRAINT fk_user FOREIGN KEY(user_id) REFERENCES users(id));"
+    }));
+    assert!(h.wait_for(id).ok);
+
+    let id = h.send("er_model", json!({ "session": "e2e" }));
+    let resp = h.wait_for(id);
+    assert!(resp.ok, "er_model failed: {:?}", resp.error);
+    let tables = resp.data["tables"].as_array().unwrap();
+    assert!(tables.iter().any(|t| t["name"] == "USERS" && t["columns"].as_array().unwrap()[0]["primaryKey"] == true));
+    assert!(tables.iter().any(|t| t["name"] == "ORDERS"));
+    let rels = resp.data["relations"].as_array().unwrap();
+    assert_eq!(rels.len(), 1);
+    assert_eq!(rels[0]["fromTable"], "ORDERS");
+    assert_eq!(rels[0]["toTable"], "USERS");
+    assert_eq!(rels[0]["fromColumn"], "USER_ID");
+}
+
+#[test]
+fn explain_returns_plan_rows_for_select() {
+    let Some(mut h) = setup_e2e("explain") else { eprintln!("skip: no JDBC driver"); return };
+    let id = h.send("execute", json!({
+        "session": "e2e",
+        "sql": "CREATE TABLE users(id INT PRIMARY KEY, name VARCHAR(50));"
+    }));
+    assert!(h.wait_for(id).ok);
+    let id = h.send("explain", json!({
+        "session": "e2e",
+        "sql": "SELECT * FROM users WHERE id = 1",
+        "timeout": 10
+    }));
+    let resp = h.wait_for(id);
+    assert!(resp.ok, "explain failed: {:?}", resp.error);
+    let block = &resp.data["statements"][0];
+    assert!(!block["rows"].as_array().unwrap().is_empty());
+    let text = block["rows"].to_string();
+    assert!(text.to_ascii_uppercase().contains("USERS"), "{text}");
+}
+
+#[test]
+fn routine_and_trigger_source_are_retrievable() {
+    let Some(mut h) = setup_e2e("routine") else { eprintln!("skip: no JDBC driver"); return };
+    let id = h.send("execute", json!({
+        "session": "e2e",
+        "sql": "CREATE TABLE users(id INT PRIMARY KEY); \
+                CREATE ALIAS MY_ABS FOR 'java.lang.Math.abs(double)'; \
+                CREATE TRIGGER my_trig BEFORE INSERT ON users FOR EACH ROW \
+                  CALL \"org.h2.fulltext.FullText$FullTextTrigger\";"
+    }));
+    assert!(h.wait_for(id).ok, "setup failed");
+
+    let id = h.send("objects", json!({
+        "session": "e2e", "types": ["TRIGGER"]
+    }));
+    let resp = h.wait_for(id);
+    assert!(resp.ok, "objects failed: {:?}", resp.error);
+    let objs = resp.data.as_array().unwrap();
+    assert!(objs.iter().any(|o| o["name"] == "MY_TRIG" && o["type"] == "TRIGGER"), "{objs:?}");
+
+    let id = h.send("ddl", json!({
+        "session": "e2e", "name": "MY_TRIG", "type": "TRIGGER"
+    }));
+    let resp = h.wait_for(id);
+    assert!(resp.ok, "trigger ddl failed: {:?}", resp.error);
+    assert_eq!(resp.data["available"], true);
+    assert!(resp.data["sql"].as_str().unwrap().contains("CREATE TRIGGER \"MY_TRIG\""), "{}", resp.data["sql"]);
+
+    let id = h.send("ddl", json!({
+        "session": "e2e", "name": "MY_ABS", "type": "FUNCTION"
+    }));
+    let resp = h.wait_for(id);
+    assert!(resp.ok, "function ddl failed: {:?}", resp.error);
+    assert_eq!(resp.data["available"], true);
+    assert!(resp.data["sql"].as_str().unwrap().contains("MY_ABS"), "{}", resp.data["sql"]);
+}
+
+#[test]
+fn cell_value_reads_full_clob_and_blob() {
+    let Some(mut h) = setup_e2e("cell") else { eprintln!("skip: no JDBC driver"); return };
+    let big = "A".repeat(10_000);
+    let hex: String = (0..100).map(|i| format!("{:02x}", i % 256)).collect();
+    let id = h.send("execute", json!({
+        "session": "e2e",
+        "sql": format!(
+            "CREATE TABLE docs(id INT PRIMARY KEY, txt CLOB, bin BLOB); \
+             INSERT INTO docs VALUES(1, '{big}', X'{hex}');"
+        )
+    }));
+    assert!(h.wait_for(id).ok, "setup failed");
+
+    let id = h.send("cell_value", json!({
+        "session": "e2e", "table": "DOCS", "column": "TXT", "pk": { "ID": 1 }
+    }));
+    let resp = h.wait_for(id);
+    assert!(resp.ok, "clob cell_value failed: {:?}", resp.error);
+    assert_eq!(resp.data["binary"], false);
+    assert_eq!(resp.data["length"], 10_000);
+    assert_eq!(resp.data["value"].as_str().unwrap(), big);
+
+    let id = h.send("cell_value", json!({
+        "session": "e2e", "table": "DOCS", "column": "BIN", "pk": { "ID": 1 }
+    }));
+    let resp = h.wait_for(id);
+    assert!(resp.ok, "blob cell_value failed: {:?}", resp.error);
+    assert_eq!(resp.data["binary"], true);
+    assert_eq!(resp.data["length"], 100);
+    assert_eq!(resp.data["value"].as_str().unwrap(), hex);
+}
+
+#[test]
+fn use_database_switches_schema_for_sql_execution() {
+    let Some(mut h) = setup_e2e("usedb") else { eprintln!("skip: no JDBC driver"); return };
+    let id = h.send("execute", json!({
+        "session": "e2e",
+        "sql": "CREATE SCHEMA sales; CREATE TABLE sales.items(id INT PRIMARY KEY, name VARCHAR(20)); \
+                INSERT INTO sales.items VALUES(1, 'widget'); \
+                CREATE TABLE PUBLIC.items(id INT PRIMARY KEY, name VARCHAR(20)); \
+                INSERT INTO PUBLIC.items VALUES(2, 'public-item');"
+    }));
+    assert!(h.wait_for(id).ok, "setup failed");
+
+    let id = h.send("use_database", json!({ "session": "e2e", "schema": "SALES" }));
+    let resp = h.wait_for(id);
+    assert!(resp.ok, "use_database failed: {:?}", resp.error);
+    assert_eq!(resp.data["schema"], "SALES");
+
+    let id = h.send("query", json!({ "session": "e2e", "sql": "SELECT name FROM items" }));
+    let resp = h.wait_for(id);
+    assert!(resp.ok, "query after switch failed: {:?}", resp.error);
+    assert_eq!(resp.data["statements"][0]["rows"][0][0], "widget");
+
+    // Explicit catalog/schema on a SQL request ensures the right database even if the
+    // session was switched elsewhere.
+    let id = h.send("query", json!({
+        "session": "e2e", "schema": "PUBLIC", "sql": "SELECT name FROM items"
+    }));
+    let resp = h.wait_for(id);
+    assert!(resp.ok, "query with schema param failed: {:?}", resp.error);
+    assert_eq!(resp.data["statements"][0]["rows"][0][0], "public-item");
+}
+
 fn setup_e2e(name: &str) -> Option<Harness> {
     let driver = driver_dir()?;
     let settings = Settings {
@@ -536,6 +683,6 @@ fn connect_profile_starts_ssh_tunnel() {
     };
     wb.connect_profile(&profile);
     assert!(wb.toast.as_ref().is_none_or(|(_, danger)| !*danger), "unexpected error: {:?}", wb.toast);
-    assert!(wb.ssh.as_ref().is_some_and(|m| m.is_active("ssh-tree-connect")));
+    assert!(wb.ssh.is_active("ssh-tree-connect"));
     wb.stop_ssh_tunnel("ssh-tree-connect");
 }

@@ -19,15 +19,15 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         .text_sm()
                         .muted();
                     ui.row().w_fill().gap(8).children(|ui| {
-                        ui.text_input(&mut wb.settings_java_edit).placeholder("留空自动检测，或填写 java 路径");
+                        ui.text_input(&mut wb.settings_form.java_edit).placeholder("留空自动检测，或填写 java 路径");
                         if ui.button("浏览…").small().clicked() {
                             ui.show_file_dialog("choose_java", FileDialog::open_file().title("选择 java 可执行文件"));
                         }
                         if ui.button("自动检测").small().clicked() {
-                            wb.settings_java_edit.clear();
+                            wb.settings_form.java_edit.clear();
                         }
                         if ui.button("测试").icon(IconName::Check).small().clicked() {
-                            let path = wb.settings_java_edit.trim().to_string();
+                            let path = wb.settings_form.java_edit.trim().to_string();
                             let resolved = discover::resolve_java(&path);
                             wb.toast = Some(match resolved {
                                 Some(p) => (format!("Java 可用: {} ({})", p.display(), discover::java_version(&p)), false),
@@ -35,7 +35,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                             });
                         }
                     });
-                    let resolved = discover::resolve_java(&wb.settings_java_edit);
+                    let resolved = discover::resolve_java(&wb.settings_form.java_edit);
                     match resolved {
                         Some(p) => {
                             ui.text(format!("当前解析: {}  |  {}", p.display(), discover::java_version(&p)))
@@ -49,7 +49,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
 
             if let Some(paths) = ui.file_dialog_result("choose_java") {
                 if let Some(path) = paths.first() {
-                    wb.settings_java_edit = path.to_string_lossy().into_owned();
+                    wb.settings_form.java_edit = path.to_string_lossy().into_owned();
                 }
             }
 
@@ -66,7 +66,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         .map(|(label, _, _)| (*label).to_string())
                         .collect();
                     if wb
-                        .settings_driver_bindings
+                        .settings_form.driver_bindings
                         .contains_key(crate::config::LEGACY_DRIVER_GROUP)
                     {
                         type_keys.push(crate::config::LEGACY_DRIVER_GROUP.to_string());
@@ -85,7 +85,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         .collect();
                     let mut selected = type_keys
                         .iter()
-                        .position(|key| *key == wb.settings_driver_type)
+                        .position(|key| *key == wb.settings_form.driver_type)
                         .unwrap_or(0);
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
                         ui.text("数据库类型").w(96).text_sm().muted();
@@ -93,11 +93,11 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                             wb.select_driver_type(type_keys[selected].clone());
                         }
                     });
-                    let db_type = wb.settings_driver_type.clone();
+                    let db_type = wb.settings_form.driver_type.clone();
                     let preset_default = preset_by_label(&db_type)
                         .map(|(_, class, _)| class)
                         .unwrap_or("");
-                    let edited_class = wb.settings_driver_class_edit.trim().to_string();
+                    let edited_class = wb.settings_form.driver_class_edit.trim().to_string();
                     let expected = if edited_class.is_empty() {
                         preset_default.to_string()
                     } else {
@@ -105,7 +105,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     };
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
                         ui.text("驱动类").w(96).text_sm().muted();
-                        ui.text_input(&mut wb.settings_driver_class_edit)
+                        ui.text_input(&mut wb.settings_form.driver_class_edit)
                             .mono()
                             .w(360)
                             .placeholder(if preset_default.is_empty() {
@@ -137,13 +137,13 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     ui.text(status).text_sm();
 
                     ui.row().w_fill().gap(8).children(|ui| {
-                        ui.text_input(&mut wb.settings_driver_path_edit)
+                        ui.text_input(&mut wb.settings_form.driver_path_edit)
                             .placeholder("输入 .jar 文件或目录路径，点击添加");
                         if ui.button("添加路径").small().clicked() {
-                            let path = wb.settings_driver_path_edit.trim().to_string();
+                            let path = wb.settings_form.driver_path_edit.trim().to_string();
                             if !path.is_empty() {
                                 wb.add_driver_binding(&db_type, path);
-                                wb.settings_driver_path_edit.clear();
+                                wb.settings_form.driver_path_edit.clear();
                             }
                         }
                     });
@@ -156,7 +156,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                                 FileDialog::open_file().filter("JDBC 驱动", &["jar"]));
                         }
                         if ui.button("清空当前类型").small().clicked() {
-                            wb.settings_driver_bindings.remove(&db_type);
+                            wb.settings_form.driver_bindings.remove(&db_type);
                         }
                         ui.spacer();
                         if ui.button("保存并重启 JDBC 桥接").icon(IconName::Refresh).primary().small().clicked() {
@@ -164,7 +164,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         }
                     });
 
-                    let paths = wb.settings_driver_bindings.get(&db_type).cloned().unwrap_or_default();
+                    let paths = wb.settings_form.driver_bindings.get(&db_type).cloned().unwrap_or_default();
                     if paths.is_empty() {
                         ui.text("当前类型尚未关联 JAR 或目录").text_sm().muted();
                     } else {
@@ -179,16 +179,16 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                             });
                         }
                         if let Some(idx) = remove_idx {
-                            if let Some(list) = wb.settings_driver_bindings.get_mut(&db_type) {
+                            if let Some(list) = wb.settings_form.driver_bindings.get_mut(&db_type) {
                                 if idx < list.len() {
                                     list.remove(idx);
                                 }
                             }
                         }
                     }
-                    if wb.settings_driver_bindings.get(&db_type)
+                    if wb.settings_form.driver_bindings.get(&db_type)
                         != wb.config.settings.driver_bindings.get(&db_type)
-                        || wb.settings_driver_class_edit.trim()
+                        || wb.settings_form.driver_class_edit.trim()
                             != wb
                                 .config
                                 .settings
@@ -206,13 +206,13 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
 
             if let Some(paths) = ui.file_dialog_result("choose_driver_dir") {
                 if let Some(path) = paths.first() {
-                    let db_type = wb.settings_driver_type.clone();
+                    let db_type = wb.settings_form.driver_type.clone();
                     wb.add_driver_binding(&db_type, path.to_string_lossy().into_owned());
                 }
             }
             if let Some(paths) = ui.file_dialog_result("choose_driver_jar") {
                 if let Some(path) = paths.first() {
-                    let db_type = wb.settings_driver_type.clone();
+                    let db_type = wb.settings_form.driver_type.clone();
                     wb.add_driver_binding(&db_type, path.to_string_lossy().into_owned());
                 }
             }
@@ -250,31 +250,31 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     ];
                     ui.row().gap(8).children(|ui| {
                         ui.text("外观").w(120);
-                        ui.select(&mut wb.settings_appearance_edit, &options).w(180);
+                        ui.select(&mut wb.settings_form.appearance_edit, &options).w(180);
                     });
                     ui.row().gap(8).children(|ui| {
                         ui.text("数据网格每页行数").w(120);
-                        ui.text_input(&mut wb.settings_page_size_edit).w(100);
+                        ui.text_input(&mut wb.settings_form.page_size_edit).w(100);
                     });
                     ui.row().gap(8).children(|ui| {
                         ui.text("查询超时（秒）").w(120);
-                        ui.text_input(&mut wb.settings_timeout_edit).w(100);
+                        ui.text_input(&mut wb.settings_form.timeout_edit).w(100);
                     });
                     ui.checkbox(
-                        &mut wb.settings_confirm_production_edit,
+                        &mut wb.settings_form.confirm_production_edit,
                         "生产连接执行写入 / 危险 SQL 前二次确认",
                     );
                     ui.checkbox(
-                        &mut wb.settings_save_passwords_edit,
-                        "记住密码（本地配置仅做简单混淆，非强加密）",
+                        &mut wb.settings_form.save_passwords_edit,
+                        "记住密码（密码以明文保存在本地配置文件中）",
                     );
 
                     if ui.button("保存偏好").small().primary().clicked() {
-                        wb.config.settings.appearance = wb.settings_appearance_edit.clone();
-                        wb.config.settings.page_size = wb.settings_page_size_edit.parse().unwrap_or(500).clamp(10, 10000);
-                        wb.config.settings.query_timeout = wb.settings_timeout_edit.parse().unwrap_or(30).clamp(1, 3600);
-                        wb.config.settings.confirm_production = wb.settings_confirm_production_edit;
-                        wb.config.settings.save_passwords = wb.settings_save_passwords_edit;
+                        wb.config.settings.appearance = wb.settings_form.appearance_edit.clone();
+                        wb.config.settings.page_size = wb.settings_form.page_size_edit.parse().unwrap_or(500).clamp(10, 10000);
+                        wb.config.settings.query_timeout = wb.settings_form.timeout_edit.parse().unwrap_or(30).clamp(1, 3600);
+                        wb.config.settings.confirm_production = wb.settings_form.confirm_production_edit;
+                        wb.config.settings.save_passwords = wb.settings_form.save_passwords_edit;
                         wb.persist();
                         wb.toast = Some(("偏好已保存".into(), false));
                     }
@@ -300,9 +300,9 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
 
 fn apply_settings(wb: &mut Workbench) {
     wb.store_driver_class_edit();
-    wb.config.settings.java_path = wb.settings_java_edit.trim().to_string();
-    wb.config.settings.driver_bindings = wb.settings_driver_bindings.clone();
-    wb.config.settings.driver_classes = wb.settings_driver_classes.clone();
+    wb.config.settings.java_path = wb.settings_form.java_edit.trim().to_string();
+    wb.config.settings.driver_bindings = wb.settings_form.driver_bindings.clone();
+    wb.config.settings.driver_classes = wb.settings_form.driver_classes.clone();
     wb.persist();
     // Restart right here: CPUI only runs `App::update` on wake events, so a deferred restart
     // never happened and the newly added JARs stayed invisible until the tool was restarted.

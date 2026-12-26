@@ -40,6 +40,7 @@ pub enum Kind {
     Function,
     Table,
     Column,
+    Snippet,
 }
 
 impl Kind {
@@ -49,6 +50,7 @@ impl Kind {
             Kind::Function => "函数",
             Kind::Table => "表",
             Kind::Column => "列",
+            Kind::Snippet => "片段",
         }
     }
 }
@@ -413,13 +415,17 @@ pub fn suggestions(
 
     if let Some(qualifier) = &ctx.qualifier {
         let qualifier = qualifier.to_ascii_lowercase();
+        let tail = qualifier.rsplit('.').next().unwrap_or(&qualifier).to_string();
         let resolved = referenced_tables(sql)
             .into_iter()
             .find(|(table, alias)| {
-                alias.as_deref() == Some(qualifier.as_str()) || table == &qualifier
+                alias.as_deref() == Some(qualifier.as_str())
+                    || alias.as_deref() == Some(tail.as_str())
+                    || table == &qualifier
+                    || table == &tail
             })
             .map(|(table, _)| table)
-            .unwrap_or_else(|| qualifier.clone());
+            .unwrap_or_else(|| tail.clone());
         if let Some(cols) = wb.column_cache.get(&resolved) {
             for col in cols {
                 if let Some(rank) = matches(&col.name, prefix) {
@@ -470,10 +476,43 @@ pub fn suggestions(
                     rank + 2,
                     Suggestion {
                         text: table.clone(),
-                        insert: table,
+                        insert: table.clone(),
                         kind: Kind::Table,
-                        detail: schema.unwrap_or_else(|| "表 / 视图".into()),
+                        detail: schema.clone().unwrap_or_else(|| "表 / 视图".into()),
                         caret_from_end: 0,
+                    },
+                ));
+            }
+            if let Some(schema) = schema {
+                let qualified = format!("{schema}.{table}");
+                if let Some(rank) = matches(&qualified, prefix) {
+                    found.push((
+                        rank + 2,
+                        Suggestion {
+                            text: qualified.clone(),
+                            insert: qualified,
+                            kind: Kind::Table,
+                            detail: format!("限定表名 · {schema}"),
+                            caret_from_end: 0,
+                        },
+                    ));
+                }
+            }
+        }
+        for snippet in &wb.snippets {
+            let rank = matches(&snippet.prefix, prefix)
+                .or_else(|| matches(&snippet.title, prefix));
+            if let Some(rank) = rank {
+                let (body, caret) = crate::snippets::expand(&snippet.body);
+                let caret_from_end = caret.map(|c| body.len().saturating_sub(c)).unwrap_or(0);
+                found.push((
+                    rank + 4,
+                    Suggestion {
+                        text: snippet.prefix.clone(),
+                        insert: body,
+                        kind: Kind::Snippet,
+                        detail: format!("片段 · {}", snippet.title),
+                        caret_from_end,
                     },
                 ));
             }

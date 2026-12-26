@@ -64,10 +64,22 @@ impl BridgeClient {
         let mut cmd = discover::build_command(&java, settings)
             .ok_or_else(|| "未找到 jdbc-bridge.jar 或 JdbcBridge.java，请重新构建工程".to_string())?;
         cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
 
         let mut child = cmd.spawn().map_err(|e| format!("启动 Java 失败: {e}"))?;
         let stdin = child.stdin.take().ok_or_else(|| "无法连接 Java 标准输入".to_string())?;
         let stdout = child.stdout.take().ok_or_else(|| "无法连接 Java 标准输出".to_string())?;
+        crate::logging::info(&format!("桥接启动: {} (pid {})", java.display(), child.id()));
+        if let Some(stderr) = child.stderr.take() {
+            // Java stack traces used to be lost: a GUI has no terminal to print them to.
+            std::thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    if !line.trim().is_empty() {
+                        crate::logging::error(&format!("java: {line}"));
+                    }
+                }
+            });
+        }
 
         let (tx, rx) = mpsc::channel::<Response>();
         let waker = Arc::clone(&self.waker);
@@ -78,9 +90,16 @@ impl BridgeClient {
             for line in reader.lines() {
                 match line {
                     Ok(text) => {
-                        if let Ok(resp) = serde_json::from_str::<Response>(&text) {
-                            let _ = tx.send(resp);
-                            waker.wake();
+                        match serde_json::from_str::<Response>(&text) {
+                            Ok(resp) => {
+                                let _ = tx.send(resp);
+                                waker.wake();
+                            }
+                            // Drivers sometimes print to stdout; keep the text for diagnosis.
+                            Err(e) => crate::logging::error(&format!(
+                                "无法解析桥接输出: {e}: {}",
+                                text.chars().take(400).collect::<String>()
+                            )),
                         }
                     }
                     Err(_) => break,
@@ -93,6 +112,7 @@ impl BridgeClient {
                     state.last_error = Some("Java JDBC 桥接进程已退出".into());
                 }
             }
+            crate::logging::error("桥接进程已退出");
             waker.wake();
         });
 
@@ -159,6 +179,8 @@ impl BridgeClient {
             params,
         };
         let line = serde_json::to_string(&req).map_err(|e| e.to_string())?;
+        // Only the command name is logged: params carry credentials.
+        crate::logging::info(&format!("请求 #{id} {cmd}"));
         if let Some(stdin) = state.stdin.as_mut() {
             let written = stdin
                 .write_all(line.as_bytes())

@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::bridge::protocol::{ColumnInfo, ForeignKeyInfo, IndexInfo, QueryResult, TableStat};
+use crate::bridge::protocol::{
+    ColumnInfo, ErRelation, ErTable, ForeignKeyInfo, IndexInfo, QueryResult, TableStat,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeKind {
@@ -92,6 +94,16 @@ pub struct SqlTab {
     pub completion_count: usize,
     /// 按 Esc 关闭补全时所在单词的起点；同一单词内不再自动弹出。
     pub completion_suppress_start: usize,
+    /// 结果区当前展示的是执行计划还是普通查询结果。
+    pub is_explain: bool,
+    /// 执行计划以图形树展示（false 时显示原始文本表格）。
+    pub plan_graph: bool,
+    pub plan_filter: String,
+    pub plan_zoom: f32,
+    pub snippets_open: bool,
+    pub snippet_filter: String,
+    pub lint_open: bool,
+    pub issues: Vec<crate::lint::SqlIssue>,
 }
 
 impl Default for SqlTab {
@@ -111,8 +123,40 @@ impl Default for SqlTab {
             completion_selected: 0,
             completion_count: 0,
             completion_suppress_start: usize::MAX,
+            is_explain: false,
+            plan_graph: true,
+            plan_filter: String::new(),
+            plan_zoom: 1.0,
+            snippets_open: false,
+            snippet_filter: String::new(),
+            lint_open: false,
+            issues: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CellView {
+    pub conn_id: String,
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub table: String,
+    pub column: String,
+    pub pk: serde_json::Map<String, serde_json::Value>,
+    pub value: String,
+    pub binary: bool,
+    pub length: usize,
+    pub hex_mode: bool,
+    pub status: String,
+    pub loading: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SnippetDialog {
+    pub editing: Option<usize>,
+    pub title: String,
+    pub prefix: String,
+    pub body: String,
 }
 
 #[derive(Debug, Clone)]
@@ -281,6 +325,36 @@ pub struct ObjectBrowserTab {
     pub loading: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ErDiagramTab {
+    pub conn_id: String,
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub tables: Vec<ErTable>,
+    pub relations: Vec<ErRelation>,
+    pub filter: String,
+    pub positions: BTreeMap<String, (f32, f32)>,
+    pub selected: Option<String>,
+    pub zoom: f32,
+    pub status: String,
+    pub loading: bool,
+    pub dragging: Option<String>,
+    pub last_pointer: Option<(f32, f32)>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SourceTab {
+    pub conn_id: String,
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub name: String,
+    pub object_type: String,
+    pub sql: String,
+    pub note: String,
+    pub status: String,
+    pub loading: bool,
+}
+
 /// Context for a schema/data mutation (CREATE / ALTER / DROP / UPDATE), used to refresh the UI after success.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MutationContext {
@@ -300,6 +374,8 @@ pub enum TabKind {
     DataGrid(DataTab),
     Structure(StructureTab),
     ObjectBrowser(ObjectBrowserTab),
+    ErDiagram(ErDiagramTab),
+    Source(SourceTab),
     Settings,
     Connections,
     History,
@@ -340,6 +416,11 @@ pub enum PendingAction {
     StructureFks(usize),
     StructureDdl(usize),
     ObjectBrowser(usize),
+    ErModel(usize),
+    Source(usize),
+    CellValue,
+    UseDatabase(String, String, Option<String>),
+    EditorSchemas(String),
     Ping(String),
     Cancel(String),
     SetAutoCommit(String),

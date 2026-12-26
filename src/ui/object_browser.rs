@@ -52,6 +52,21 @@ fn visible_items(tab: &ObjectBrowserTab) -> Vec<TableStat> {
     items
 }
 
+fn node_for_tab(tab: &ObjectBrowserTab) -> DbNode {
+    DbNode {
+        id: format!("browse:{}:{}", tab.schema.as_deref().or(tab.catalog.as_deref()).unwrap_or(""), ""),
+        label: tab.schema.clone().or_else(|| tab.catalog.clone()).unwrap_or_default(),
+        kind: NodeKind::Schema,
+        conn_id: tab.conn_id.clone(),
+        catalog: tab.catalog.clone(),
+        schema: tab.schema.clone(),
+        name: String::new(),
+        object_type: "SCHEMA".into(),
+        children_loaded: true,
+        children: Vec::new(),
+    }
+}
+
 fn node_for(stat: &TableStat, tab: &ObjectBrowserTab) -> DbNode {
     let kind = if stat.is_view() {
         NodeKind::View
@@ -87,12 +102,16 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     let mut open_structure = None;
     let mut edit_structure = None;
     let mut delete_table = None;
+    let mut open_er = None;
 
     ui.column().w_fill().h_fill().gap(6).children(|ui| {
         ui.row().w_fill().gap(8).px(8).py(4).items_center().children(|ui| {
             ui.text(format!("库: {scope}")).font_bold();
             ui.spacer();
             ui.text_input(&mut filter).placeholder("筛选表名 / 注释…").w(220);
+            if ui.button("ER 图").icon(IconName::Layers).small().clicked() {
+                open_er = Some(node_for_tab(b));
+            }
             if ui.button("刷新").icon(IconName::Refresh).small().clicked() {
                 refresh = true;
             }
@@ -191,6 +210,9 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     }
     if let Some(node) = delete_table {
         wb.delete_table = Some(node);
+    }
+    if let Some(node) = open_er {
+        wb.open_er_diagram(&node);
     }
 }
 

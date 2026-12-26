@@ -3,8 +3,15 @@
 pub mod app;
 pub mod bridge;
 pub mod config;
+pub mod explain;
 pub mod import;
+pub mod lint;
+pub mod logging;
 pub mod model;
+pub mod settings_form;
+pub mod snippets;
 pub mod ssh;
+pub mod ssh_controller;
+pub mod transfer;
 pub mod ui;
 pub mod util;

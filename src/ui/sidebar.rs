@@ -21,6 +21,9 @@ enum TreeAction {
     ExportSql(DbNode),
     ImportData(DbNode),
     BrowseObjects(DbNode),
+    ErDiagram(DbNode),
+    ViewSource(DbNode),
+    EditSource(DbNode),
     Activate(DbNode),
     ExpandNode(String),
     RefreshNode(String),
@@ -151,6 +154,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         }
                     }
                     NodeKind::Table | NodeKind::View => wb.open_data_tab(&node),
+                    NodeKind::Routine => wb.open_source_tab(&node),
                     _ => {}
                 },
                 TreeAction::ExpandNode(id) => {
@@ -174,6 +178,22 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 }
                 TreeAction::BrowseObjects(node) => {
                     wb.open_object_browser(&node);
+                }
+                TreeAction::ErDiagram(node) => {
+                    wb.open_er_diagram(&node);
+                }
+                TreeAction::ViewSource(node) => {
+                    wb.open_source_tab(&node);
+                }
+                TreeAction::EditSource(node) => {
+                    wb.open_source_tab(&node);
+                    if let Some(tab) = wb.tabs.iter()
+                        .find(|t| matches!(&t.kind, crate::model::TabKind::Source(s)
+                            if s.conn_id == node.conn_id && s.name == node.name))
+                    {
+                        // Pre-fill the SQL editor once the source response arrives.
+                        wb.pending_edit_source = Some((tab.id, node.conn_id.clone()));
+                    }
                 }
             }
         }
@@ -302,9 +322,21 @@ fn declare_node(
                     actions.push(TreeAction::DropTable(n));
                 }
             }
+            NodeKind::Routine => {
+                let n = node.clone();
+                if ui.menu_item("查看源码").icon(IconName::Code).clicked() {
+                    actions.push(TreeAction::ViewSource(n.clone()));
+                }
+                if ui.menu_item("在 SQL 编辑器中编辑").icon(IconName::Wrench).clicked() {
+                    actions.push(TreeAction::EditSource(n));
+                }
+            }
             NodeKind::Catalog | NodeKind::Schema => {
                 if ui.menu_item("浏览对象").icon(IconName::Table).clicked() {
                     actions.push(TreeAction::BrowseObjects(node.clone()));
+                }
+                if ui.menu_item("查看 ER 图…").icon(IconName::Layers).clicked() {
+                    actions.push(TreeAction::ErDiagram(node.clone()));
                 }
                 if ui.menu_item("展开 / 加载对象").icon(IconName::ChevronRight).clicked() {
                     actions.push(TreeAction::ExpandNode(node.id.clone()));
@@ -357,7 +389,7 @@ fn is_branch(kind: NodeKind) -> bool {
     // "结构" tab instead of cluttering the object browser.
     matches!(
         kind,
-        NodeKind::Group | NodeKind::Connection | NodeKind::Catalog | NodeKind::Schema | NodeKind::Routine
+        NodeKind::Group | NodeKind::Connection | NodeKind::Catalog | NodeKind::Schema
     )
 }
 

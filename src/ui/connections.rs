@@ -466,14 +466,14 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
 
 /// "导出配置 / 导入配置" dialog: pick which saved connections to include.
 pub fn connection_io_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
-    if wb.conn_io.is_none() {
+    if wb.conn_io.dialog.is_none() {
         return;
     }
     if ui.dialog_dismissed("conn-io") {
-        wb.conn_io = None;
+        wb.conn_io.dialog = None;
         return;
     }
-    let Some(mut io) = wb.conn_io.clone() else { return };
+    let Some(mut io) = wb.conn_io.dialog.clone() else { return };
     let entries: Vec<(String, String)> = match io.mode {
         crate::app::ConnIoMode::Export => wb
             .config
@@ -509,7 +509,7 @@ pub fn connection_io_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
     ui.dialog("conn-io").title(title).children(|ui| {
         ui.column().w_fill().gap(8).children(|ui| {
             ui.text(if export {
-                "选择要写入配置文件的连接（包含密码，沿用本地混淆）。"
+                "选择要写入配置文件的连接（密码将以明文写入，文件权限 600）。"
             } else {
                 "选择要导入的连接；ID 相同的连接会被覆盖，其余为新增。"
             })
@@ -565,21 +565,21 @@ pub fn connection_io_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
         });
     });
     if cancel {
-        wb.conn_io = None;
+        wb.conn_io.dialog = None;
         ui.close_dialog("conn-io");
     } else if submit {
         if export {
             // Keep the selection until the save dialog returns; close the picker now.
-            wb.conn_io = Some(io);
-            wb.conn_io_pending_save = true;
+            wb.conn_io.dialog = Some(io);
+            wb.conn_io.pending_save = true;
             ui.close_dialog("conn-io");
         } else {
-            wb.conn_io = Some(io);
+            wb.conn_io.dialog = Some(io);
             wb.apply_connection_import();
             ui.close_dialog("conn-io");
         }
     } else {
-        wb.conn_io = Some(io);
+        wb.conn_io.dialog = Some(io);
     }
 }
 

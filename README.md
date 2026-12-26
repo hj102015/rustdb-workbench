@@ -19,17 +19,21 @@ RustDB Workbench 是基于 **Rust + CPUI + Java JDBC** 的轻量级跨平台数�
 
 ## 功能
 
-- **连接管理**：内置常见数据库与信创数据库 JDBC URL 模板；支持无限层级分组（新建/重命名/删除子分组）、只读连接、生产环境标记、连接测试与保存密码开关。支持按某个 / 部分 / 全部连接**导出配置**与**导入配置**：导出文件包含密码（沿用本地混淆），导入时 ID 相同覆盖、不同新增。
-- **对象浏览器**：连接 → Catalog/Database → Schema → 表/视图/存储过程/函数，按需懒加载，支持关键字搜索与右键菜单。表与视图在树中是叶子节点，不展开列/索引；字段、索引、外键与 DDL 统一在「结构」标签页查看（右键「查看结构 / DDL」或数据页「结构」按钮打开）。
+- **连接管理**：内置常见数据库与信创数据库 JDBC URL 模板；支持无限层级分组（新建/重命名/删除子分组）、只读连接、生产环境标记、连接测试与保存密码开关。支持按某个 / 部分 / 全部连接**导出配置**与**导入配置**：导出文件包含明文密码（与本地配置一致，文件权限 600），导入时 ID 相同覆盖、不同新增。
+- **对象浏览器**：连接 → Catalog/Database → Schema → 表/视图/存储过程/函数/触发器，按需懒加载，支持关键字搜索与右键菜单。表与视图在树中是叶子节点，不展开列/索引；字段、索引、外键与 DDL 统一在「结构」标签页查看（右键「查看结构 / DDL」或数据页「结构」按钮打开）。存储过程 / 函数 / 触发器双击或右键「查看源码」可打开只读源码页，并支持「在 SQL 编辑器中编辑」与「另存 .sql」；源码 retrieval 按方言分别使用 `SHOW CREATE`（MySQL/MariaDB）、`pg_get_functiondef` / `pg_get_triggerdef`（PostgreSQL）、`ALL_SOURCE`（Oracle）、`OBJECT_DEFINITION`（SQL Server）与 `INFORMATION_SCHEMA`（H2 等）。库 / Schema 右键还可打开「浏览对象」与「ER 图」。
+- **ER 图**：库 / Schema 右键「查看 ER 图…」或对象浏览器工具栏「ER 图」，基于 JDBC 元数据提取表、列、主键与外键关系，自动过滤系统 schema 并按限定名去重；CPUI canvas 绘制表卡片、PK 标记与外键连线，支持拖动表头、筛选、缩放、重新布局，以及从选中表直接打开数据与结构。
 - **SQL 导出**：右键库 / Schema 或单张表选择「导出 SQL…」，可勾选要导出的表以及「表结构」「数据」。表结构统一输出 `CREATE TABLE IF NOT EXISTS`（Oracle / SQL Server / DB2 等不支持该语法的方言保留原生 `CREATE`），数据逐表生成 `INSERT`；VIEW 也可导出结构或数据。
-- **SQL 编辑器**：多连接切换、执行全部 / 运行选中语句、执行计划、SQL 关键字格式化、多结果集标签、结果排序与 CSV 导出、查询历史；执行中可点「停止」通过 `Statement.cancel()` 中断语句。编辑器带 SQL 语法高亮，以及基于关键字、函数、对象树表名与列信息（`别名.` 触发）的补全：输入两个字符或按 `Ctrl+Space` 自动弹出，`↑/↓` 选择、`Tab`/`Enter` 接受、`Esc` 关闭；数据页的 WHERE 输入框与「新建表」的 CREATE TABLE 语句同样有高亮。查询历史单独保存在 `history.json`，最多保留 200 条，不再写入 `config.json`。
-- **数据网格**：WHERE / ORDER BY / LIMIT 过滤、分页、排序、行选中、导出 CSV（带 UTF-8 BOM）。单元格编辑支持单击/双击进入，Enter / Shift+Enter 上下移动，Tab / Shift+Tab 左右移动，Esc 取消；右键菜单或工具栏可「恢复本格原值」「设为 NULL」「设为空字符串」；支持新增行与删除行。保存时统一生成可审查的 `UPDATE` / `INSERT` / `DELETE`，不直接写库；刷新、翻页、修改筛选前若有未保存的修改会先确认，避免草稿错位到别的行。
+- **SQL 编辑器**：多连接切换，并可按当前连接选择目标 **database / schema**（连接后自动列出 Catalog 或 Schema，切换后状态栏同步显示当前数据库，执行 SQL 与执行计划时会切换到该数据库）；执行全部 / 运行选中语句、执行计划、SQL 关键字格式化、多结果集标签、结果排序与 CSV 导出、查询历史；执行中可点「停止」通过 `Statement.cancel()` 中断语句。编辑器带 SQL 语法高亮，以及基于关键字、函数、对象树表名（含 `schema.table` 限定名）、列信息（`别名.` 或 `schema.table.` 触发）与 SQL 片段的补全：输入两个字符或按 `Ctrl+Space` 自动弹出，`↑/↓` 选择、`Tab`/`Enter` 接受、`Esc` 关闭；数据页的 WHERE 输入框与「新建表」的 CREATE TABLE 语句同样有高亮。查询历史单独保存在 `history.json`，最多保留 200 条，不再写入 `config.json`。
+  - **执行计划可视化**：点击「执行计划」后默认以图形树展示，解析 PostgreSQL 箭头树、MySQL 表格与 Oracle `PLAN_TABLE` 输出为节点树，显示 cost / rows / 过滤条件，支持节点筛选、缩放与「文本计划」切换查看原始结果。
+  - **SQL 片段**：工具栏「片段」打开片段面板，内置常用模板并支持新建 / 编辑 / 删除；模板支持 `${1:列名}` 占位符，插入后光标定位到首个占位符，持久化为 `snippets.json`。片段也可通过补全面板按前缀或标题触发。
+  - **静态检查**：工具栏「静态检查」列出未闭合引号 / 注释 / 括号、缺失 `WHERE` 的 `UPDATE`/`DELETE`、`SELECT *`、`WHERE 1 = 1`、`==` 及常见关键字拼写错误，按错误 / 警告分级。
+- **数据网格**：WHERE / ORDER BY / LIMIT 过滤、分页、排序、行选中、导出 CSV（带 UTF-8 BOM）。单元格编辑支持单击/双击进入，Enter / Shift+Enter 上下移动，Tab / Shift+Tab 左右移动，Esc 取消；右键菜单或工具栏可「查看完整内容」「恢复本格原值」「设为 NULL」「设为空字符串」；支持新增行与删除行。「查看完整内容」按主键从数据库重新读取该单元格全文（CLOB 不受 4096 字符预览限制、BLOB 不受 64 字节预览限制），可切换十六进制 / UTF-8 文本预览并另存为文件。保存时统一生成可审查的 `UPDATE` / `INSERT` / `DELETE`，不直接写库；刷新、翻页、修改筛选前若有未保存的修改会先确认，避免草稿错位到别的行。
 - **表结构**：字段、索引、外键、DDL 视图与复制。
 - **显式事务控制**：工具栏可切换「自动提交 / 手动事务」，并提供「提交」「回滚」，状态栏显示当前连接事务状态；关闭自动提交后，SQL 编辑器、数据网格保存、CSV/Excel 导入与结构变更都处于同一事务中，直到提交或回滚（切回自动提交会隐式提交未提交事务）。
 - **CSV / Excel 导入**：从对象树表右键「导入 CSV / Excel…」或菜单「工具 → 导入 CSV / Excel 数据…」打开向导。支持 `.csv/.tsv/.txt` 与 `.xlsx/.xls/.xlsb/.ods`，自动识别 UTF-8（含 BOM）/GB18030 编码、逗号/分号/制表符分隔与工作表；可预览、配置首行表头、空值处理、列映射、批次大小与遇错策略；按批流式提交到 JDBC，逐行定位错误，只读连接禁止导入。
 - **大表流式导出与备份恢复**：「导出 SQL…」支持 SQL 备份脚本（多值批 `INSERT`、可选 Gzip 压缩）与 CSV 数据（UTF-8 BOM、每表一个文件、可选 Gzip）；均从 JDBC 结果集流式写出，不受分页大小限制。菜单「工具 → 执行 SQL 文件 / 恢复备份…」可从磁盘流式逐条执行 `.sql` / `.sql.gz` 脚本，遇错即停，只读连接禁止执行写入脚本。
 - **SSH 隧道**：连接对话框「SSH 隧道」标签填写 SSH 主机即启用本地端口转发（纯 Rust 实现，密码或私钥认证，私钥失败会自动回退密码），连接时自动将 JDBC URL 改写为 `127.0.0.1:<本地端口>`，断开连接时关闭隧道；建连在后台线程进行，不阻塞界面。首次连接会**先中止握手并弹框要求确认主机密钥的 SHA256 指纹**（确认前不发送任何凭据），后续指纹变化将直接拒绝连接。带口令（passphrase）的私钥暂不支持，请使用无口令私钥或密码认证。
-- **安全**：SSH 密码采用与数据库密码相同的本地混淆（非强加密）；只读连接逐条校验脚本中的每条语句（含 `WITH ... DELETE`、`EXPLAIN ANALYZE`、`SELECT ... INTO`、`SELECT 1; DROP ...` 等绕法）；生产连接的写入/危险 SQL 二次确认；本地配置仅做简单混淆（非强加密，敏感环境请关闭“记住密码”）。配置解析失败时会先把原文件备份为 `config.broken-<时间戳>.json` 再以空配置启动，不会静默覆盖。
+- **安全**：数据库密码与 SSH 密码以**明文**保存在本地 `config.json`（文件权限 600，不做加密或混淆，敏感环境请关闭"记住密码"）；只读连接逐条校验脚本中的每条语句（含 `WITH ... DELETE`、`EXPLAIN ANALYZE`、`SELECT ... INTO`、`SELECT 1; DROP ...` 等绕法）；生产连接的写入/危险 SQL 二次确认。配置解析失败时会先把原文件备份为 `config.broken-<时间戳>.json` 再以空配置启动，不会静默覆盖。
 
 ## 设置（Java 路径与 JDBC 驱动管理）
 
@@ -43,8 +47,8 @@ RustDB Workbench 是基于 **Rust + CPUI + Java JDBC** 的轻量级跨平台数�
 
 配置保存在：
 
-- Windows：`%APPDATA%\RustDBWorkbench\config.json`（查询历史在 `history.json`）
-- Linux / 银河麒麟：`~/.config/RustDBWorkbench/config.json`（查询历史在 `history.json`）
+- Windows：`%APPDATA%\RustDBWorkbench\config.json`（查询历史在 `history.json`，SQL 片段在 `snippets.json`）
+- Linux / 银河麒麟：`~/.config/RustDBWorkbench/config.json`（查询历史在 `history.json`，SQL 片段在 `snippets.json`）
 
 首次启动会自动迁移旧版 `JdbcWorkbench\config.json`，已保存的连接与密码不会丢失；旧版 `config.json` 中的查询历史会一次性迁移到 `history.json`，之后不再写回配置文件。
 
@@ -137,22 +141,27 @@ rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
 # 单元测试
 cargo test
 
-# 含真实 JDBC 驱动的 Rust ↔ Java ↔ JDBC 端到端测试（覆盖事务、导入、gzip 备份与恢复）
+# JDBC 桥接纯逻辑自检（分页方言、只读守卫、语句拆分、CSV 转义），只需要 JRE 11+
+bash scripts/test-java.sh
+
+# 含真实 JDBC 驱动的 Rust ↔ Java ↔ JDBC 端到端测试（覆盖事务、导入、gzip 备份与恢复、ER 图、执行计划、例程/触发器源码、大字段读取与 database/schema 切换）
 # 将 h2-*.jar 放入 resources/test-drivers/ 或设置环境变量：
 RUSTDBWORKBENCH_TEST_DRIVER=/path/to/driver-dir cargo test
 ```
 
-Java 桥接渲染异常时，可设置 `RUSTDBWORKBENCH_DEBUG=1` 将 Java stderr 输出到终端。
+运行日志与崩溃记录位于 `~/.local/state/RustDBWorkbench/`（`run.log` 记录启动、桥接请求与错误，`crash.log` 记录 panic 位置与堆栈），排查问题时可直接查看。Java 桥接渲染异常时，可设置 `RUSTDBWORKBENCH_DEBUG=1` 将 Java stderr 输出到终端。
 
 ## 已知边界
 
 - 自动提交模式下多语句按分号顺序逐条执行，不开启事务、不回滚：第 3 条失败时前 2 条已生效；需要原子性请先切换到「手动事务」并在确认后提交/回滚。数据网格一次保存生成的 `UPDATE` / `INSERT` / `DELETE` 以及「执行 SQL 文件 / 恢复备份」同样遵循当前会话的事务模式。
 - 多语句拆分按引号与注释处理，不解析存储过程 `BEGIN ... END` 等完整 SQL 语法；此类脚本请单条执行。
 - 数据网格分页按方言生成：MySQL/PostgreSQL/SQLite/H2 等用 `LIMIT/OFFSET`，Oracle 12c+/SQL Server 2012+/DB2 用 `OFFSET ... FETCH`，Oracle 11g 用 `ROWNUM` 包装（带偏移时会多出一列 `RN_LIMIT`）。
-- 执行计划：MySQL/PostgreSQL/Oracle 支持一键查看（Oracle 需 `PLAN_TABLE` 查询权限），SQL Server 请使用 `SET SHOWPLAN_ALL ON` 批处理。
-- `DDL` 优先尝试 `SHOW CREATE TABLE`，不支持时依据 JDBC 元数据生成简易 `CREATE TABLE`。
+- 执行计划：MySQL/PostgreSQL/Oracle 支持一键查看及图形树展示（Oracle 需 `PLAN_TABLE` 查询权限），SQL Server 请使用 `SET SHOWPLAN_ALL ON` 批处理；图形解析基于常见输出格式，特殊方言或非标准缩进可能退回文本计划。
+- `DDL` 优先尝试 `SHOW CREATE TABLE`，不支持时依据 JDBC 元数据生成简易 `CREATE TABLE`；存储过程 / 函数 / 触发器源码依赖目标数据库元数据是否保存文本（如 H2 的 Java ALIAS 只能展示实现信息）。
+- 完整单元格读取按主键定位行；无主键表会退化为用该行短字段拼装定位条件，若存在重复行可能定位到多行中的第一条。静态检查为本地轻量规则，不替代数据库语法解析。
 - 结果集受「每页行数」限制，超大表请使用 WHERE 条件分批查询。
 - 取消语句依赖驱动的 `Statement.cancel()` 实现；元数据类请求（对象树、字段列表）无法中断。
 - 数据导入：CSV 按 UTF-8/GB18030 自动识别（以预览为准，不提供手动覆盖），空字段默认按 `NULL` 写入；解析或读取出错会中止并给出第几行，但未闭合的引号会被解析器当成跨行字段，导入前请先核对预览。
 - 数据导出：CSV 为完整内容（BLOB 转 `0x…`、CLOB 全文、NULL 与空串都输出为空），SQL 格式导出为可回放的 `INSERT` 语句；两者都不带行数上限，导出超大表请配合 WHERE 逐步进行。
 - SQL 补全的列补全依赖表元数据：打开过数据页/结构页的表直接可用；未打开的表在输入 `别名.` 后会在后台请求一次 `columns`，返回后再次触发补全即可看到列名。
+- SQL 编辑器的 database / schema 切换依赖 JDBC `setCatalog` / `setSchema` 或方言语句（`USE`、`SET search_path`、`ALTER SESSION SET CURRENT_SCHEMA`）；若驱动不支持目标切换，会提示错误并回滚下拉框选择。
