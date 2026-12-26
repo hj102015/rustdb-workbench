@@ -134,8 +134,8 @@ jobs:
               *.tar.gz) tar -xzf "$archive" -C dist ;;
             esac
           done
-          # The Windows zip now contains the platform folder; normalise the tar layout too.
-          find dist -maxdepth 2 -type f | sort | head -40
+          # The Windows zip and the Linux tarballs both carry the platform folder.
+          find dist -maxdepth 2 -type f | sort
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f dist/

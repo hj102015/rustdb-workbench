@@ -25,7 +25,11 @@ RustDB Workbench 是基于 **Rust + CPUI + Java JDBC** 的轻量级跨平台数�
 - **SQL 编辑器**：多连接切换、执行全部 / 运行选中语句、执行计划、SQL 关键字格式化、多结果集标签、结果排序与 CSV 导出、查询历史；执行中可点「停止」通过 `Statement.cancel()` 中断语句。编辑器带 SQL 语法高亮，以及基于关键字、函数、对象树表名与列信息（`别名.` 触发）的补全：输入两个字符或按 `Ctrl+Space` 自动弹出，`↑/↓` 选择、`Tab`/`Enter` 接受、`Esc` 关闭；数据页的 WHERE 输入框与「新建表」的 CREATE TABLE 语句同样有高亮。查询历史单独保存在 `history.json`，最多保留 200 条，不再写入 `config.json`。
 - **数据网格**：WHERE / ORDER BY / LIMIT 过滤、分页、排序、行选中、导出 CSV（带 UTF-8 BOM）。单元格编辑支持单击/双击进入，Enter / Shift+Enter 上下移动，Tab / Shift+Tab 左右移动，Esc 取消；右键菜单或工具栏可「恢复本格原值」「设为 NULL」「设为空字符串」；支持新增行与删除行。保存时统一生成可审查的 `UPDATE` / `INSERT` / `DELETE`，不直接写库；刷新、翻页、修改筛选前若有未保存的修改会先确认，避免草稿错位到别的行。
 - **表结构**：字段、索引、外键、DDL 视图与复制。
-- **安全**：只读连接逐条校验脚本中的每条语句（含 `WITH ... DELETE`、`EXPLAIN ANALYZE`、`SELECT ... INTO`、`SELECT 1; DROP ...` 等绕法）；生产连接的写入/危险 SQL 二次确认；本地配置仅做简单混淆（非强加密，敏感环境请关闭“记住密码”）。配置解析失败时会先把原文件备份为 `config.broken-<时间戳>.json` 再以空配置启动，不会静默覆盖。
+- **显式事务控制**：工具栏可切换「自动提交 / 手动事务」，并提供「提交」「回滚」，状态栏显示当前连接事务状态；关闭自动提交后，SQL 编辑器、数据网格保存、CSV/Excel 导入与结构变更都处于同一事务中，直到提交或回滚（切回自动提交会隐式提交未提交事务）。
+- **CSV / Excel 导入**：从对象树表右键「导入 CSV / Excel…」或菜单「工具 → 导入 CSV / Excel 数据…」打开向导。支持 `.csv/.tsv/.txt` 与 `.xlsx/.xls/.xlsb/.ods`，自动识别 UTF-8（含 BOM）/GB18030 编码、逗号/分号/制表符分隔与工作表；可预览、配置首行表头、空值处理、列映射、批次大小与遇错策略；按批流式提交到 JDBC，逐行定位错误，只读连接禁止导入。
+- **大表流式导出与备份恢复**：「导出 SQL…」支持 SQL 备份脚本（多值批 `INSERT`、可选 Gzip 压缩）与 CSV 数据（UTF-8 BOM、每表一个文件、可选 Gzip）；均从 JDBC 结果集流式写出，不受分页大小限制。菜单「工具 → 执行 SQL 文件 / 恢复备份…」可从磁盘流式逐条执行 `.sql` / `.sql.gz` 脚本，遇错即停，只读连接禁止执行写入脚本。
+- **SSH 隧道**：连接对话框「SSH 隧道」标签填写 SSH 主机即启用本地端口转发（纯 Rust 实现，密码或私钥认证），连接时自动将 JDBC URL 改写为 `127.0.0.1:<本地端口>`，断开连接时关闭隧道；首次连接记录主机密钥 SHA256 指纹（信任首次），后续指纹变化将拒绝连接。
+- **安全**：SSH 密码采用与数据库密码相同的本地混淆（非强加密）；只读连接逐条校验脚本中的每条语句（含 `WITH ... DELETE`、`EXPLAIN ANALYZE`、`SELECT ... INTO`、`SELECT 1; DROP ...` 等绕法）；生产连接的写入/危险 SQL 二次确认；本地配置仅做简单混淆（非强加密，敏感环境请关闭“记住密码”）。配置解析失败时会先把原文件备份为 `config.broken-<时间戳>.json` 再以空配置启动，不会静默覆盖。
 
 ## 设置（Java 路径与 JDBC 驱动管理）
 
@@ -133,7 +137,7 @@ rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
 # 单元测试
 cargo test
 
-# 含真实 JDBC 驱动的 Rust ↔ Java ↔ JDBC 端到端测试
+# 含真实 JDBC 驱动的 Rust ↔ Java ↔ JDBC 端到端测试（覆盖事务、导入、gzip 备份与恢复）
 # 将 h2-*.jar 放入 resources/test-drivers/ 或设置环境变量：
 RUSTDBWORKBENCH_TEST_DRIVER=/path/to/driver-dir cargo test
 ```
@@ -142,11 +146,13 @@ Java 桥接渲染异常时，可设置 `RUSTDBWORKBENCH_DEBUG=1` 将 Java stderr
 
 ## 已知边界
 
-- 多语句按分号顺序逐条执行，不开启事务、不回滚：第 3 条失败时前 2 条已生效，请谨慎执行混合脚本。数据网格一次保存生成的 `UPDATE` / `INSERT` / `DELETE` 也按此规则执行，建议在确认弹窗中核对后再提交。
+- 自动提交模式下多语句按分号顺序逐条执行，不开启事务、不回滚：第 3 条失败时前 2 条已生效；需要原子性请先切换到「手动事务」并在确认后提交/回滚。数据网格一次保存生成的 `UPDATE` / `INSERT` / `DELETE` 以及「执行 SQL 文件 / 恢复备份」同样遵循当前会话的事务模式。
 - 多语句拆分按引号与注释处理，不解析存储过程 `BEGIN ... END` 等完整 SQL 语法；此类脚本请单条执行。
 - 数据网格分页按方言生成：MySQL/PostgreSQL/SQLite/H2 等用 `LIMIT/OFFSET`，Oracle 12c+/SQL Server 2012+/DB2 用 `OFFSET ... FETCH`，Oracle 11g 用 `ROWNUM` 包装（带偏移时会多出一列 `RN_LIMIT`）。
 - 执行计划：MySQL/PostgreSQL/Oracle 支持一键查看（Oracle 需 `PLAN_TABLE` 查询权限），SQL Server 请使用 `SET SHOWPLAN_ALL ON` 批处理。
 - `DDL` 优先尝试 `SHOW CREATE TABLE`，不支持时依据 JDBC 元数据生成简易 `CREATE TABLE`。
 - 结果集受「每页行数」限制，超大表请使用 WHERE 条件分批查询。
 - 取消语句依赖驱动的 `Statement.cancel()` 实现；元数据类请求（对象树、字段列表）无法中断。
+- 数据导入：CSV 按 UTF-8/GB18030 自动识别（以预览为准，不提供手动覆盖），空字段默认按 `NULL` 写入；解析或读取出错会中止并给出第几行，但未闭合的引号会被解析器当成跨行字段，导入前请先核对预览。
+- 数据导出：CSV 为完整内容（BLOB 转 `0x…`、CLOB 全文、NULL 与空串都输出为空），SQL 格式导出为可回放的 `INSERT` 语句；两者都不带行数上限，导出超大表请配合 WHERE 逐步进行。
 - SQL 补全的列补全依赖表元数据：打开过数据页/结构页的表直接可用；未打开的表在输入 `别名.` 后会在后台请求一次 `columns`，返回后再次触发补全即可看到列名。

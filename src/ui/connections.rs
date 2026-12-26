@@ -1,4 +1,4 @@
-use cpui::{IconName, TableColumn, Ui};
+use cpui::{FileDialog, IconName, TableColumn, Ui};
 use serde_json::json;
 
 use crate::app::{ConnectionForm, Workbench};
@@ -215,6 +215,9 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
         .collect();
     let group_options = wb.group_options();
     let driver_count = wb.drivers.len();
+    let mut ssh_port_text = wb.connection_dialog.as_ref().map(|p| p.ssh_port.to_string()).unwrap_or_default();
+    let mut ssh_local_text = wb.connection_dialog.as_ref().map(|p| p.ssh_local_port.to_string()).unwrap_or_default();
+    let mut ssh_remote_text = wb.connection_dialog.as_ref().map(|p| p.ssh_remote_port.to_string()).unwrap_or_default();
 
     ui.dialog("connection").title(title).children(|ui| {
         ui.column().w_fill().gap(10).children(|ui| {
@@ -265,7 +268,7 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
             let form = &mut wb.connection_form;
             let (_, _, template) = PRESETS[form.preset_idx.min(PRESETS.len() - 1)];
             let has_params = template.contains('{');
-            let tab_list = [(0usize, "常规"), (1usize, "高级")];
+            let tab_list = [(0usize, "常规"), (1usize, "高级"), (2usize, "SSH 隧道")];
             ui.tabs(&mut form.tab, &tab_list);
 
             if form.tab == 0 {
@@ -329,7 +332,7 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         ui.checkbox(&mut profile.production, "生产环境");
                     });
                 }
-            } else {
+            } else if form.tab == 1 {
                 ui.column().w_fill().gap(8).children(|ui| {
                     ui.text("附加 JDBC 属性（每行 key=value，# 开头为注释）")
                         .text_sm().muted();
@@ -339,6 +342,60 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     ))
                     .text_sm()
                     .muted();
+                });
+            } else if let Some(profile) = wb.connection_dialog.as_mut() {
+                ui.column().w_fill().gap(8).children(|ui| {
+                    ui.text("填写 SSH 主机即启用隧道；连接时会自动把 JDBC URL 的主机/端口改写到本地隧道端口。")
+                        .text_sm().muted();
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.text("SSH 主机").w(96).text_sm().muted();
+                        ui.text_input(&mut profile.ssh_host).placeholder("留空表示直连").w_fill();
+                        ui.text("端口").w(36).text_sm().muted();
+                        if ui.text_input(&mut ssh_port_text).w(70).changed() {
+                            profile.ssh_port = ssh_port_text.parse().unwrap_or(22);
+                        }
+                    });
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.text("SSH 用户").w(96).text_sm().muted();
+                        ui.text_input(&mut profile.ssh_user).w_fill();
+                        ui.text("密码").w(40).text_sm().muted();
+                        ui.text_input(&mut profile.ssh_password)
+                            .password().revealable().w_fill();
+                    });
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.text("私钥文件").w(96).text_sm().muted();
+                        ui.text_input(&mut profile.ssh_key_path).placeholder("留空则使用密码认证").w_fill();
+                        if ui.button("浏览…").small().clicked() {
+                            ui.show_file_dialog("ssh_key", FileDialog::open_file().title("选择 SSH 私钥"));
+                        }
+                    });
+                    if !profile.ssh_key_path.trim().is_empty() && !profile.ssh_password.is_empty() {
+                        ui.text("私钥与密码都填写时，先尝试私钥，失败后再用密码认证。")
+                            .text_sm()
+                            .muted();
+                    }
+                    if let Some(paths) = ui.file_dialog_result("ssh_key") {
+                        if let Some(path) = paths.first() {
+                            profile.ssh_key_path = path.to_string_lossy().into_owned();
+                        }
+                    }
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.text("本地端口").w(96).text_sm().muted();
+                        if ui.text_input(&mut ssh_local_text)
+                            .placeholder("0 = 自动分配").w(120).changed()
+                        {
+                            profile.ssh_local_port = ssh_local_text.parse().unwrap_or(0);
+                        }
+                        ui.text("远程数据库").w(80).text_sm().muted();
+                        ui.text_input(&mut profile.ssh_remote_host)
+                            .placeholder("SSH 服务器可达的 DB 主机").w_fill();
+                        ui.text("端口").w(36).text_sm().muted();
+                        if ui.text_input(&mut ssh_remote_text).w(70).changed() {
+                            profile.ssh_remote_port = ssh_remote_text.parse().unwrap_or(0);
+                        }
+                    });
+                    ui.text("首次连接将记录 SSH 主机密钥指纹（信任首次），后续指纹变化会拒绝连接。")
+                        .text_sm().muted();
                 });
             }
 
@@ -539,32 +596,14 @@ fn parse_props(text: &str) -> Vec<(String, String)> {    text.lines()
 }
 
 fn send_connect_request(wb: &mut Workbench, profile: &ConnectionProfile, test: bool) {
-    let mut props = serde_json::Map::new();
-    for (k, v) in &profile.properties {
-        if !k.is_empty() {
-            props.insert(k.clone(), serde_json::Value::String(v.clone()));
-        }
-    }
-    let session = if test { "__test__" } else { profile.id.as_str() };
-    let driver = wb.effective_driver(&profile.db_type, &profile.driver);
-    let params = json!({
-        "session": session,
-        "dbType": profile.db_type,
-        "url": profile.url,
-        "driver": driver,
-        "user": profile.user,
-        "password": profile.password,
-        "properties": serde_json::Value::Object(props),
-        "readOnly": profile.read_only,
-        "loginTimeout": wb.config.settings.query_timeout,
-        "timeout": wb.config.settings.query_timeout,
-    });
-    wb.send(
-        "connect",
-        params,
-        if test { crate::model::PendingAction::TestConnect }
-        else { crate::model::PendingAction::Connect(profile.id.clone()) },
-    );
+    // The tunnel and parameter building live in Workbench so the tree, the dialog and the
+    // post-tunnel retry all go through the same path.
+    let session = if test {
+        "__test__".to_string()
+    } else {
+        profile.id.clone()
+    };
+    wb.start_connection(profile, &session, test);
 }
 
 #[cfg(test)]

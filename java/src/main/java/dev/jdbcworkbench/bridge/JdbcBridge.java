@@ -21,6 +21,7 @@ import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
 import java.sql.Driver;
 import java.sql.DriverManager;
 import java.sql.DriverPropertyInfo;
@@ -52,7 +53,8 @@ import java.util.jar.JarFile;
 
 public final class JdbcBridge {
 
-    private static final String BRIDGE_VERSION = "0.2.0";
+    /** Must match `version` in Cargo.toml; `bridge_version_matches_crate` guards the pair. */
+    private static final String BRIDGE_VERSION = "0.1.2";
     private static final PrintStream OUT = protocolOut();
 
     private static PrintStream protocolOut() {
@@ -260,6 +262,20 @@ public final class JdbcBridge {
             r.put("elapsedMs", System.currentTimeMillis() - start);
             return r;
         }
+        if ("set_auto_commit".equals(cmd)) {
+            s.setAutoCommit(Json.asBool(p.get("autoCommit"), true));
+            Map<String, Object> r = new LinkedHashMap<String, Object>();
+            r.put("autoCommit", s.isAutoCommit());
+            return r;
+        }
+        if ("commit".equals(cmd)) {
+            s.commit();
+            return Collections.emptyMap();
+        }
+        if ("rollback".equals(cmd)) {
+            s.rollback();
+            return Collections.emptyMap();
+        }
         if ("catalogs".equals(cmd)) {
             return s.catalogs();
         }
@@ -306,6 +322,15 @@ public final class JdbcBridge {
         }
         if ("export_sql".equals(cmd)) {
             return s.exportSql(p);
+        }
+        if ("export_csv".equals(cmd)) {
+            return s.exportCsv(p);
+        }
+        if ("execute_file".equals(cmd)) {
+            return s.executeFile(p);
+        }
+        if ("import_rows".equals(cmd)) {
+            return s.importRows(p);
         }
         if ("query".equals(cmd)) {
             return s.executeSql(Json.asString(p.get("sql"), ""),
@@ -976,6 +1001,41 @@ public final class JdbcBridge {
 
         boolean isReadOnly() { return readOnly; }
 
+        private void requireOpen() throws SQLException {
+            if (conn == null || conn.isClosed()) {
+                throw new SQLException("Connection is not open");
+            }
+        }
+
+        void setAutoCommit(boolean value) throws SQLException {
+            requireOpen();
+            if (value == conn.getAutoCommit()) return;
+            // Flush any pending work before switching modes so no statement is silently lost.
+            if (!value) conn.commit();
+            conn.setAutoCommit(value);
+        }
+
+        boolean isAutoCommit() throws SQLException {
+            requireOpen();
+            return conn.getAutoCommit();
+        }
+
+        void commit() throws SQLException {
+            requireOpen();
+            if (conn.getAutoCommit()) {
+                throw new SQLException("当前为自动提交模式，无需提交");
+            }
+            conn.commit();
+        }
+
+        void rollback() throws SQLException {
+            requireOpen();
+            if (conn.getAutoCommit()) {
+                throw new SQLException("当前为自动提交模式，无需回滚");
+            }
+            conn.rollback();
+        }
+
         Map<String, Object> summary() throws SQLException {
             DatabaseMetaData md = conn.getMetaData();
             Map<String, Object> m = Json.map();
@@ -1395,7 +1455,9 @@ public final class JdbcBridge {
                     sb.append("  ").append(quoteSimple(Json.asString(c.get("name"), "")))
                             .append(" ").append(Json.asString(c.get("typeName"), "VARCHAR"));
                     long size = Json.asLong(c.get("size"), 0);
-                    if (size > 0) sb.append("(").append(size).append(")");
+                    if (size > 0 && typeUsesSize(Json.asString(c.get("typeName"), ""))) {
+                        sb.append("(").append(size).append(")");
+                    }
                     if (!Json.asBool(c.get("nullable"), true)) sb.append(" NOT NULL");
                 }
                 sb.append("\n);");
@@ -1408,6 +1470,13 @@ public final class JdbcBridge {
             return m;
         }
 
+        private static boolean typeUsesSize(String typeName) {
+            String t = typeName.toUpperCase(Locale.ROOT);
+            return t.contains("CHAR") || t.contains("TEXT") || t.contains("BINARY")
+                    || t.contains("DECIMAL") || t.contains("NUMERIC") || t.contains("FLOAT")
+                    || t.contains("TIME") || t.contains("INTERVAL");
+        }
+
         /** Export tables/views to a .sql file: optional DDL and/or INSERT rows. */
         Map<String, Object> exportSql(Map<String, Object> p) throws Exception {
             String catalog = Json.asString(p.get("catalog"), null);
@@ -1416,6 +1485,8 @@ public final class JdbcBridge {
             List<String> types = Json.asStringList(p.get("types"));
             boolean includeSchema = Json.asBool(p.get("includeSchema"), true);
             boolean includeData = Json.asBool(p.get("includeData"), true);
+            boolean gzip = Json.asBool(p.get("gzip"), false);
+            int batchSize = (int) Math.max(1, Math.min(1000, Json.asLong(p.get("batchSize"), 100)));
             String file = Json.asString(p.get("file"), "");
             if (file.isEmpty()) throw new SQLException("导出文件路径为空");
             if (!includeSchema && !includeData) throw new SQLException("请至少选择表结构或数据");
@@ -1429,11 +1500,12 @@ public final class JdbcBridge {
                     }
                 }
             }
+            String target = gzip && !file.toLowerCase(Locale.ROOT).endsWith(".gz") ? file + ".gz" : file;
             List<String> failed = new ArrayList<String>();
             long rows = 0;
-            java.io.Writer out = new java.io.BufferedWriter(
-                    new java.io.OutputStreamWriter(new java.io.FileOutputStream(file),
-                            StandardCharsets.UTF_8));
+            java.io.OutputStream raw = new java.io.FileOutputStream(target);
+            java.io.Writer out = new java.io.BufferedWriter(new java.io.OutputStreamWriter(
+                    gzip ? new java.util.zip.GZIPOutputStream(raw) : raw, StandardCharsets.UTF_8));
             try {
                 out.write("-- RustDB Workbench SQL export\n");
                 out.write("-- generated: " + new Timestamp(System.currentTimeMillis()) + "\n\n");
@@ -1454,7 +1526,7 @@ public final class JdbcBridge {
                             }
                         }
                         if (includeData) {
-                            rows += writeInserts(out, catalog, schema, name);
+                            rows += writeInserts(out, catalog, schema, name, batchSize);
                         }
                     } catch (Throwable t) {
                         failed.add(name + ": " + t.getMessage());
@@ -1465,12 +1537,416 @@ public final class JdbcBridge {
                 try { out.close(); } catch (Throwable ignored) {}
             }
             Map<String, Object> result = Json.map();
-            result.put("file", file);
+            result.put("file", target);
             result.put("tables", names.size() - failed.size());
             result.put("rows", rows);
-            result.put("bytes", new File(file).length());
+            result.put("bytes", new File(target).length());
             result.put("failed", failed);
             return result;
+        }
+
+        /** Streams selected tables to UTF-8 BOM CSV file(s), one file per table. */
+        Map<String, Object> exportCsv(Map<String, Object> p) throws Exception {
+            String catalog = Json.asString(p.get("catalog"), null);
+            String schema = Json.asString(p.get("schema"), null);
+            List<String> names = new ArrayList<String>(Json.asStringList(p.get("tables")));
+            boolean gzip = Json.asBool(p.get("gzip"), false);
+            String file = Json.asString(p.get("file"), "");
+            if (file.isEmpty()) throw new SQLException("导出文件路径为空");
+            if (names.isEmpty()) {
+                for (Map<String, Object> o : objects(catalog, schema, Arrays.asList("TABLE", "VIEW"))) {
+                    String name = Json.asString(o.get("name"), "");
+                    if (!name.isEmpty()) names.add(name);
+                }
+            }
+            List<String> files = new ArrayList<String>();
+            List<String> failed = new ArrayList<String>();
+            long rows = 0;
+            String stem = file;
+            int dot = file.lastIndexOf('.');
+            if (dot > 0) stem = file.substring(0, dot);
+            for (int i = 0; i < names.size(); i++) {
+                String name = names.get(i);
+                String target = names.size() == 1 ? file : stem + "_" + safeExportName(name) + ".csv";
+                if (gzip && !target.toLowerCase(Locale.ROOT).endsWith(".gz")) target += ".gz";
+                try {
+                    java.io.OutputStream raw = new java.io.FileOutputStream(target);
+                    java.io.Writer out = new java.io.BufferedWriter(new java.io.OutputStreamWriter(
+                            gzip ? new java.util.zip.GZIPOutputStream(raw) : raw, StandardCharsets.UTF_8));
+                    try {
+                        out.write('\ufeff');
+                        rows += writeCsv(out, catalog, schema, name);
+                    } finally {
+                        try { out.close(); } catch (Throwable ignored) {}
+                    }
+                    files.add(target);
+                } catch (Throwable t) {
+                    failed.add(name + ": " + t.getMessage());
+                }
+            }
+            Map<String, Object> result = Json.map();
+            result.put("files", files);
+            result.put("file", files.isEmpty() ? "" : files.get(0));
+            result.put("tables", files.size());
+            result.put("rows", rows);
+            result.put("failed", failed);
+            return result;
+        }
+
+        private static String safeExportName(String name) {
+            return name.replaceAll("[^A-Za-z0-9_\\u4e00-\\u9fff.-]", "_");
+        }
+
+        private long writeCsv(java.io.Writer out, String catalog, String schema, String table)
+                throws Exception {
+            String q = quoteIdent(catalog, schema, table);
+            Statement st = conn.createStatement(
+                    ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY);
+            long rows = 0;
+            running = st;
+            try {
+                try {
+                    st.setFetchSize(product.contains("mysql") ? Integer.MIN_VALUE : 1000);
+                } catch (Throwable ignored) {}
+                ResultSet rs = st.executeQuery("SELECT * FROM " + q);
+                try {
+                    ResultSetMetaData md = rs.getMetaData();
+                    int count = md.getColumnCount();
+                    StringBuilder head = new StringBuilder();
+                    for (int i = 1; i <= count; i++) {
+                        if (i > 1) head.append(',');
+                        head.append(csvCell(md.getColumnLabel(i)));
+                    }
+                    out.write(head.toString());
+                    out.write('\n');
+                    while (rs.next()) {
+                        StringBuilder line = new StringBuilder();
+                        for (int i = 1; i <= count; i++) {
+                            if (i > 1) line.append(',');
+                            // Export must not reuse formatValue(): that one truncates
+                            // binary/text for grid display and would lose data here.
+                            line.append(csvCell(csvValue(rs, i)));
+                        }
+                        out.write(line.toString());
+                        out.write('\n');
+                        rows++;
+                        if (rows % 500 == 0) out.flush();
+                    }
+                } finally {
+                    try { rs.close(); } catch (Throwable ignored) {}
+                }
+            } finally {
+                running = null;
+                try { st.close(); } catch (Throwable ignored) {}
+            }
+            return rows;
+        }
+
+        private static String csvCell(String value) {
+            if (value == null) return "";
+            if (value.indexOf(',') < 0 && value.indexOf('"') < 0
+                    && value.indexOf('\n') < 0 && value.indexOf('\r') < 0) {
+                return value;
+            }
+            return '"' + value.replace("\"", "\"\"") + '"';
+        }
+
+        /** Full-fidelity cell text for CSV export: no truncation of LOBs, NULL stays empty. */
+        private String csvValue(ResultSet rs, int index) {
+            Object v;
+            try {
+                v = rs.getObject(index);
+            } catch (SQLException e) {
+                return "";
+            }
+            if (v == null) return "";
+            try {
+                if (v instanceof byte[]) {
+                    return "0x" + hex((byte[]) v);
+                }
+                if (v instanceof java.sql.Blob) {
+                    java.sql.Blob blob = (java.sql.Blob) v;
+                    return "0x" + hex(blob.getBytes(1, (int) blob.length()));
+                }
+                if (v instanceof java.sql.Clob) {
+                    return readAll(((java.sql.Clob) v).getCharacterStream());
+                }
+                if (v instanceof java.io.Reader) {
+                    return readAll((java.io.Reader) v);
+                }
+                return formatValue(v);
+            } catch (Exception e) {
+                // Report the failure inside the cell instead of silently exporting an
+                // empty value that looks like NULL.
+                return "<读取失败: " + e.getMessage() + ">";
+            }
+        }
+
+        private static String readAll(java.io.Reader reader) throws java.io.IOException {
+            if (reader == null) return "";
+            try {
+                StringBuilder sb = new StringBuilder();
+                char[] buf = new char[8192];
+                int n;
+                while ((n = reader.read(buf)) != -1) {
+                    sb.append(buf, 0, n);
+                }
+                return sb.toString();
+            } finally {
+                try { reader.close(); } catch (Throwable ignored) {}
+            }
+        }
+
+        /** Streams a .sql / .sql.gz script from disk and executes statements one by one. */
+        Map<String, Object> executeFile(Map<String, Object> p) throws Exception {
+            requireOpen();
+            String file = Json.asString(p.get("file"), "");
+            if (file.isEmpty()) throw new SQLException("脚本文件路径为空");
+            long timeout = Json.asLong(p.get("timeout"), 30);
+            boolean stopOnError = Json.asBool(p.get("stopOnError"), true);
+            java.io.InputStream raw = new java.io.FileInputStream(file);
+            java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(
+                    file.toLowerCase(Locale.ROOT).endsWith(".gz")
+                            ? new java.util.zip.GZIPInputStream(raw) : raw,
+                    StandardCharsets.UTF_8));
+            long start = System.currentTimeMillis();
+            int statements = 0;
+            long updateCount = 0;
+            List<Map<String, Object>> errors = new ArrayList<Map<String, Object>>();
+            StatementStream stream = new StatementStream();
+            boolean aborted = false;
+            try {
+                String line;
+                boolean first = true;
+                while ((line = reader.readLine()) != null) {
+                    if (first) {
+                        first = false;
+                        if (!line.isEmpty() && line.charAt(0) == '\ufeff') line = line.substring(1);
+                    }
+                    List<String> found = stream.feed(line + '\n');
+                    for (String stmtSql : found) {
+                        statements++;
+                        try {
+                            updateCount += runFileStatement(stmtSql, timeout);
+                        } catch (SQLException e) {
+                            Map<String, Object> err = Json.map();
+                            err.put("statement", statements);
+                            err.put("message", e.getMessage() == null ? e.toString() : e.getMessage());
+                            errors.add(err);
+                            if (stopOnError) break;
+                        }
+                    }
+                    if (stopOnError && !errors.isEmpty()) {
+                        aborted = true;
+                        break;
+                    }
+                }
+                // The trailing statement (no final semicolon) must run even when the
+                // caller keeps going after errors; only a real abort skips it.
+                if (!aborted) {
+                    for (String stmtSql : stream.finish()) {
+                        statements++;
+                        try {
+                            updateCount += runFileStatement(stmtSql, timeout);
+                        } catch (SQLException e) {
+                            Map<String, Object> err = Json.map();
+                            err.put("statement", statements);
+                            err.put("message", e.getMessage() == null ? e.toString() : e.getMessage());
+                            errors.add(err);
+                        }
+                    }
+                }
+            } finally {
+                try { reader.close(); } catch (Throwable ignored) {}
+            }
+            Map<String, Object> result = Json.map();
+            result.put("file", file);
+            result.put("statements", statements);
+            result.put("updateCount", updateCount);
+            result.put("errors", errors);
+            result.put("elapsedMs", System.currentTimeMillis() - start);
+            return result;
+        }
+
+        private long runFileStatement(String stmtSql, long timeout) throws SQLException {
+            if (readOnly && !isSelectOnly(stmtSql)) {
+                throw new SQLException("Connection is read-only: write statements are blocked");
+            }
+            Statement st = conn.createStatement();
+            running = st;
+            try {
+                st.setQueryTimeout((int) Math.max(1, timeout));
+                st.execute(stmtSql);
+                int count = st.getUpdateCount();
+                return count > 0 ? count : 0;
+            } finally {
+                running = null;
+                try { st.close(); } catch (Throwable ignored) {}
+            }
+        }
+
+        /** Incrementally splits SQL text on top-level semicolons, respecting quotes/comments. */
+        private static final class StatementStream {
+            private final StringBuilder cur = new StringBuilder();
+            private char quote = 0;
+            private boolean lineComment = false;
+            private boolean blockComment = false;
+
+            List<String> feed(String text) {
+                List<String> out = new ArrayList<String>();
+                for (int i = 0; i < text.length(); i++) {
+                    char c = text.charAt(i);
+                    char next = i + 1 < text.length() ? text.charAt(i + 1) : 0;
+                    if (lineComment) {
+                        if (c == '\n') { lineComment = false; cur.append('\n'); }
+                        continue;
+                    }
+                    if (blockComment) {
+                        cur.append(c);
+                        if (c == '*' && next == '/') { cur.append(next); i++; blockComment = false; }
+                        continue;
+                    }
+                    if (quote != 0) {
+                        cur.append(c);
+                        if (c == quote) {
+                            if (next == quote) { cur.append(next); i++; }
+                            else quote = 0;
+                        }
+                        continue;
+                    }
+                    if (c == '-' && next == '-') { lineComment = true; cur.append(c).append(next); i++; continue; }
+                    if (c == '/' && next == '*') { blockComment = true; cur.append(c).append(next); i++; continue; }
+                    if (c == '\'' || c == '"' || c == '`') { quote = c; cur.append(c); continue; }
+                    if (c == ';') {
+                        String stmt = cur.toString().trim();
+                        cur.setLength(0);
+                        if (!stmt.isEmpty()) out.add(stmt);
+                    } else {
+                        cur.append(c);
+                    }
+                }
+                return out;
+            }
+
+            List<String> finish() {
+                String stmt = cur.toString().trim();
+                cur.setLength(0);
+                return stmt.isEmpty() ? Collections.<String>emptyList() : Collections.singletonList(stmt);
+            }
+        }
+
+        /** Batch-inserts mapped rows with a PreparedStatement, respecting the session's
+         *  auto-commit / manual transaction mode. Errors are reported with 1-based row numbers. */
+        Map<String, Object> importRows(Map<String, Object> p) throws SQLException {
+            requireOpen();
+            if (readOnly) throw new SQLException("Connection is read-only: import is blocked");
+            String catalog = Json.asString(p.get("catalog"), null);
+            String schema = Json.asString(p.get("schema"), null);
+            String table = Json.asString(p.get("table"), "");
+            List<String> columns = Json.asStringList(p.get("columns"));
+            List<Object> rows = Json.asArray(p.get("rows"));
+            if (table.trim().isEmpty()) throw new SQLException("Import target table is empty");
+            if (columns.isEmpty()) throw new SQLException("Import target columns are empty");
+
+            StringBuilder sql = new StringBuilder("INSERT INTO ").append(quoteIdent(catalog, schema, table))
+                    .append(" (");
+            for (int i = 0; i < columns.size(); i++) {
+                if (i > 0) sql.append(", ");
+                sql.append(quoteSimple(columns.get(i), identifierQuote()));
+            }
+            sql.append(") VALUES (");
+            for (int i = 0; i < columns.size(); i++) {
+                if (i > 0) sql.append(", ");
+                sql.append('?');
+            }
+            sql.append(')');
+
+            int batchSize = (int) Math.max(1, Math.min(10000, Json.asLong(p.get("batchSize"), 500)));
+            boolean stopOnError = Json.asBool(p.get("stopOnError"), true);
+            long start = System.currentTimeMillis();
+            int inserted = 0;
+            int failed = 0;
+            List<Map<String, Object>> errors = new ArrayList<Map<String, Object>>();
+            boolean autoCommit = conn.getAutoCommit();
+            PreparedStatement ps = conn.prepareStatement(sql.toString());
+            running = ps;
+            try {
+                for (int r = 0; r < rows.size(); r++) {
+                    List<Object> values = Json.asArray(rows.get(r));
+                    for (int i = 0; i < columns.size(); i++) {
+                        Object v = i < values.size() ? values.get(i) : null;
+                        if (v == null) {
+                            // Types.NULL is rejected by Oracle/达梦 (ORA-17004); a typed
+                            // setObject(null) lets the driver infer the column type.
+                            ps.setObject(i + 1, null);
+                        } else {
+                            ps.setString(i + 1, String.valueOf(v));
+                        }
+                    }
+                    ps.addBatch();
+                    if ((r + 1) % batchSize == 0 || r + 1 == rows.size()) {
+                        int from = (r / batchSize) * batchSize;
+                        try {
+                            ps.executeBatch();
+                            inserted += r + 1 - from;
+                        } catch (SQLException batchErr) {
+                            // JDBC drivers may have already executed some rows of the batch
+                            // before the failure; honour getUpdateCounts() so successful rows
+                            // are never inserted twice.
+                            int succeeded = 0;
+                            if (batchErr instanceof java.sql.BatchUpdateException) {
+                                int[] counts = ((java.sql.BatchUpdateException) batchErr).getUpdateCounts();
+                                if (counts != null) {
+                                    for (int c : counts) {
+                                        if (c >= 0 || c == Statement.SUCCESS_NO_INFO) succeeded++;
+                                        else break;
+                                    }
+                                }
+                            }
+                            inserted += succeeded;
+                            ps.clearBatch();
+                            for (int j = from + succeeded; j <= r; j++) {
+                                List<Object> rv = Json.asArray(rows.get(j));
+                                for (int i = 0; i < columns.size(); i++) {
+                                    Object v = i < rv.size() ? rv.get(i) : null;
+                                    if (v == null) ps.setNull(i + 1, Types.NULL);
+                                    else ps.setString(i + 1, String.valueOf(v));
+                                }
+                                try {
+                                    ps.executeUpdate();
+                                    inserted++;
+                                } catch (SQLException rowErr) {
+                                    failed++;
+                                    Map<String, Object> err = Json.map();
+                                    err.put("row", j + 1);
+                                    err.put("message", rowErr.getMessage() == null
+                                            ? rowErr.toString() : rowErr.getMessage());
+                                    errors.add(err);
+                                    if (stopOnError) break;
+                                }
+                            }
+                            if (stopOnError) break;
+                        }
+                        ps.clearBatch();
+                    }
+                }
+            } finally {
+                running = null;
+                try { ps.close(); } catch (Throwable ignored) {}
+            }
+            Map<String, Object> result = Json.map();
+            result.put("inserted", inserted);
+            result.put("rows", rows.size());
+            result.put("failed", failed);
+            result.put("errors", errors);
+            result.put("autoCommit", autoCommit);
+            result.put("elapsedMs", System.currentTimeMillis() - start);
+            return result;
+        }
+
+        private String identifierQuote() throws SQLException {
+            String q = safe(conn.getMetaData()::getIdentifierQuoteString);
+            return (q == null || q.trim().isEmpty()) ? "\"" : q.trim();
         }
 
         /**
@@ -1494,12 +1970,14 @@ public final class JdbcBridge {
             return s;
         }
 
-        private long writeInserts(java.io.Writer out, String catalog, String schema, String table)
-                throws Exception {
+        private long writeInserts(java.io.Writer out, String catalog, String schema,
+                                  String table, int batchSize) throws Exception {
             String q = quoteIdent(catalog, schema, table);
+            String identQuote = identifierQuote();
             Statement st = conn.createStatement(
                     ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY);
             long rows = 0;
+            running = st;
             try {
                 try {
                     st.setFetchSize(product.contains("mysql") ? Integer.MIN_VALUE : 1000);
@@ -1513,24 +1991,40 @@ public final class JdbcBridge {
                     StringBuilder cols = new StringBuilder();
                     for (int i = 1; i <= count; i++) {
                         if (i > 1) cols.append(", ");
-                        cols.append(quoteSimple(md.getColumnName(i)));
+                        cols.append(quoteSimple(md.getColumnName(i), identQuote));
                     }
-                    String head = "INSERT INTO " + q + " (" + cols + ") VALUES (";
+                    String head = "INSERT INTO " + q + " (" + cols + ") VALUES ";
+                    StringBuilder batch = new StringBuilder();
+                    int pending = 0;
                     while (rs.next()) {
-                        StringBuilder line = new StringBuilder(head);
+                        if (pending > 0) batch.append(",\n");
+                        batch.append('(');
                         for (int i = 1; i <= count; i++) {
-                            if (i > 1) line.append(", ");
-                            line.append(literal(rs.getObject(i)));
+                            if (i > 1) batch.append(", ");
+                            batch.append(literal(rs.getObject(i)));
                         }
-                        line.append(");\n");
-                        out.write(line.toString());
+                        batch.append(')');
+                        pending++;
                         rows++;
-                        if (rows % 500 == 0) out.flush();
+                        if (pending >= batchSize) {
+                            out.write(head);
+                            out.write(batch.toString());
+                            out.write(";\n");
+                            batch.setLength(0);
+                            pending = 0;
+                            if (rows % 500 == 0) out.flush();
+                        }
+                    }
+                    if (pending > 0) {
+                        out.write(head);
+                        out.write(batch.toString());
+                        out.write(";\n");
                     }
                 } finally {
                     try { rs.close(); } catch (Throwable ignored) {}
                 }
             } finally {
+                running = null;
                 try { st.close(); } catch (Throwable ignored) {}
             }
             out.write("\n");

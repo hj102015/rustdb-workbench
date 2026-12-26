@@ -19,6 +19,7 @@ enum TreeAction {
     NewTable(DbNode),
     DropTable(DbNode),
     ExportSql(DbNode),
+    ImportData(DbNode),
     BrowseObjects(DbNode),
     Activate(DbNode),
     ExpandNode(String),
@@ -168,6 +169,9 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 TreeAction::ExportSql(node) => {
                     wb.begin_export_sql(&node);
                 }
+                TreeAction::ImportData(node) => {
+                    wb.begin_import(Some(&node));
+                }
                 TreeAction::BrowseObjects(node) => {
                     wb.open_object_browser(&node);
                 }
@@ -282,6 +286,11 @@ fn declare_node(
                 }
                 if ui.menu_item("查看结构 / DDL").icon(IconName::Layers).clicked() {
                     actions.push(TreeAction::OpenStructure(n.clone()));
+                }
+                if n.kind == NodeKind::Table {
+                    if ui.menu_item("导入 CSV / Excel…").icon(IconName::Download).clicked() {
+                        actions.push(TreeAction::ImportData(n.clone()));
+                    }
                 }
                 if ui.menu_item("导出 SQL…").icon(IconName::Save).clicked() {
                     actions.push(TreeAction::ExportSql(n.clone()));

@@ -38,11 +38,15 @@ pub struct Settings {
     pub confirm_production: bool,
     #[serde(default = "default_true")]
     pub save_passwords: bool,
+    /// SSH host:port -> accepted SHA256 host key fingerprint (trust on first use).
+    #[serde(default)]
+    pub ssh_known_hosts: BTreeMap<String, String>,
 }
 
 fn default_appearance() -> String { "system".into() }
 fn default_page_size() -> usize { 500 }
 fn default_timeout() -> u64 { 30 }
+fn default_ssh_port() -> u16 { 22 }
 fn default_true() -> bool { true }
 
 impl Default for Settings {
@@ -57,6 +61,7 @@ impl Default for Settings {
             query_timeout: default_timeout(),
             confirm_production: true,
             save_passwords: true,
+            ssh_known_hosts: BTreeMap::new(),
         }
     }
 }
@@ -119,6 +124,25 @@ pub struct ConnectionProfile {
     pub production: bool,
     #[serde(default)]
     pub properties: Vec<(String, String)>,
+    /// SSH tunnel host. Empty = direct connection.
+    #[serde(default)]
+    pub ssh_host: String,
+    #[serde(default = "default_ssh_port")]
+    pub ssh_port: u16,
+    #[serde(default)]
+    pub ssh_user: String,
+    #[serde(default)]
+    pub ssh_password: String,
+    #[serde(default)]
+    pub ssh_key_path: String,
+    /// 0 = pick a free local port automatically.
+    #[serde(default)]
+    pub ssh_local_port: u16,
+    /// Database host:port as seen from the SSH server.
+    #[serde(default)]
+    pub ssh_remote_host: String,
+    #[serde(default)]
+    pub ssh_remote_port: u16,
 }
 
 impl Default for ConnectionProfile {
@@ -135,6 +159,14 @@ impl Default for ConnectionProfile {
             read_only: false,
             production: false,
             properties: Vec::new(),
+            ssh_host: String::new(),
+            ssh_port: default_ssh_port(),
+            ssh_user: String::new(),
+            ssh_password: String::new(),
+            ssh_key_path: String::new(),
+            ssh_local_port: 0,
+            ssh_remote_host: String::new(),
+            ssh_remote_port: 0,
         }
     }
 }
@@ -235,6 +267,9 @@ pub fn export_connections(
         if !conn.password.is_empty() {
             conn.password = obfuscate(&conn.password);
         }
+        if !conn.ssh_password.is_empty() {
+            conn.ssh_password = obfuscate(&conn.ssh_password);
+        }
     }
     let text = serde_json::to_string_pretty(&bundle)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -255,6 +290,9 @@ pub fn load_connection_bundle(path: &Path) -> Result<ConnectionBundle, String> {
     for conn in &mut bundle.connections {
         if !conn.password.is_empty() {
             conn.password = deobfuscate(&conn.password);
+        }
+        if !conn.ssh_password.is_empty() {
+            conn.ssh_password = deobfuscate(&conn.ssh_password);
         }
     }
     Ok(bundle)
@@ -293,6 +331,9 @@ pub fn load_config_report() -> (AppConfig, LoadReport) {
         if !conn.password.is_empty() {
             conn.password = deobfuscate(&conn.password);
         }
+        if !conn.ssh_password.is_empty() {
+            conn.ssh_password = deobfuscate(&conn.ssh_password);
+        }
     }
     (cfg, report)
 }
@@ -318,6 +359,9 @@ pub fn save_config(cfg: &AppConfig) -> std::io::Result<()> {
         if !conn.password.is_empty() {
             conn.password = obfuscate(&conn.password);
         }
+        if !conn.ssh_password.is_empty() {
+            conn.ssh_password = obfuscate(&conn.ssh_password);
+        }
     }
     let text = serde_json::to_string_pretty(&copy)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -338,7 +382,7 @@ pub fn save_config(cfg: &AppConfig) -> std::io::Result<()> {
 /// Lightweight obfuscation so passwords are not stored in plain text.
 /// This is NOT encryption: use OS credential storage for high-security needs.
 /// Keep the historical key so existing saved passwords remain readable after the rename.
-fn obfuscate(plain: &str) -> String {
+pub(crate) fn obfuscate(plain: &str) -> String {
     const KEY: &[u8] = b"JdbcWorkbench-0.1";
     let mut out = String::with_capacity(plain.len() * 2);
     for (i, b) in plain.as_bytes().iter().enumerate() {
@@ -348,7 +392,7 @@ fn obfuscate(plain: &str) -> String {
     out
 }
 
-fn deobfuscate(encoded: &str) -> String {
+pub(crate) fn deobfuscate(encoded: &str) -> String {
     const KEY: &[u8] = b"JdbcWorkbench-0.1";
     // Hand-edited or corrupted configs may hold plain text here; decode only when the
     // value is well-formed hex so slicing can never land inside a multi-byte character.

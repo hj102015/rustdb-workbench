@@ -342,7 +342,13 @@ pub enum PendingAction {
     ObjectBrowser(usize),
     Ping(String),
     Cancel(String),
-    /// Export a schema or table as a .sql file (structure and/or data).
-    ExportSql,
+    SetAutoCommit(String),
+    Commit(String),
+    Rollback(String),
+    /// Export a schema or table as a .sql / .csv file (structure and/or data).
+    ExportSql(String),
+    ExecuteFile(String),
+    ImportColumns,
+    ImportBatch,
     SchemaMutation(MutationContext),
 }

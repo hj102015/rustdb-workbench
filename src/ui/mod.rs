@@ -1,5 +1,6 @@
 pub mod connections;
 pub mod data_grid;
+pub mod import_dialog;
 pub mod object_browser;
 pub mod settings;
 pub mod sidebar;
@@ -9,8 +10,8 @@ pub mod structure;
 
 use cpui::{FileDialog, IconName, Ui};
 
-use crate::app::Workbench;
-use crate::model::{Tab, TabKind};
+use crate::app::{ExportFormat, Workbench};
+use crate::model::{PendingAction, Tab, TabKind};
 
 /// Standard row height for database tables and metadata grids.
 pub const GRID_ROW_HEIGHT: f32 = 28.0;
@@ -156,6 +157,12 @@ pub fn menu_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     |id| crate::model::Tab::new(id, "查询历史", TabKind::History),
                 );
             }
+            if ui.menu_item("导入 CSV / Excel 数据…").icon(IconName::FileOpen).clicked() {
+                wb.begin_import(None);
+            }
+            if ui.menu_item("执行 SQL 文件 / 恢复备份…").icon(IconName::FileOpen).clicked() {
+                wb.begin_execute_file();
+            }
             if ui.menu_item("设置 / JDBC 驱动").icon(IconName::Settings).clicked() {
                 wb.open_settings_tab();
             }
@@ -239,6 +246,18 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             wb.load_connection_import(path);
         }
     }
+    if wb.import_pending_open {
+        wb.import_pending_open = false;
+        ui.show_file_dialog(
+            "import_data",
+            FileDialog::open_file().filter("CSV / Excel", &["csv", "tsv", "txt", "xlsx", "xls", "xlsb", "ods"]),
+        );
+    }
+    if let Some(paths) = ui.file_dialog_result("import_data") {
+        if let Some(path) = paths.first() {
+            wb.load_import_file(path);
+        }
+    }
     if wb.export_sql_pending {
         wb.export_sql_pending = false;
         let name = wb
@@ -251,13 +270,32 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     .or_else(|| d.catalog.clone())
                     .or_else(|| d.tables.first().map(|(name, _)| name.clone()))
                     .unwrap_or_else(|| "export".into());
-                format!("{base}.sql")
+                let ext = match (d.format, d.gzip) {
+                    (ExportFormat::Csv, true) => "csv.gz",
+                    (ExportFormat::Csv, false) => "csv",
+                    (ExportFormat::Sql, true) => "sql.gz",
+                    (ExportFormat::Sql, false) => "sql",
+                };
+                format!("{base}.{ext}")
             })
             .unwrap_or_else(|| "export.sql".into());
+        let filter = match wb.export_sql.as_ref().map(|d| d.format) {
+            Some(ExportFormat::Csv) => FileDialog::save_file().file_name(&name).filter("CSV 数据", &["csv", "gz"]),
+            _ => FileDialog::save_file().file_name(&name).filter("SQL 脚本", &["sql", "gz"]),
+        };
+        ui.show_file_dialog("export_sql", filter);
+    }
+    if wb.execute_file_pending {
+        wb.execute_file_pending = false;
         ui.show_file_dialog(
-            "export_sql",
-            FileDialog::save_file().file_name(&name).filter("SQL 脚本", &["sql"]),
+            "execute_file",
+            FileDialog::open_file().filter("SQL 脚本 / 备份", &["sql", "gz"]),
         );
+    }
+    if let Some(paths) = ui.file_dialog_result("execute_file") {
+        if let Some(path) = paths.first() {
+            wb.send_execute_file(path.clone());
+        }
     }
     if let Some(paths) = ui.file_dialog_result("export_sql") {
         if let Some(path) = paths.first() {
@@ -305,6 +343,31 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             .disabled(!is_active_sql_tab(wb)).clicked()
         {
             run_active_sql(wb);
+        }
+        let active_conn = wb.active_conn_id().filter(|id| wb.connected.contains(id));
+        let auto_commit = active_conn.as_deref().map(|id| wb.is_auto_commit(id)).unwrap_or(true);
+        if ui.button(if auto_commit { "自动提交" } else { "手动事务" })
+            .small()
+            .disabled(active_conn.is_none())
+            .clicked()
+        {
+            if let Some(id) = &active_conn {
+                wb.set_auto_commit(id, auto_commit);
+            }
+        }
+        if ui.button("提交").small()
+            .disabled(active_conn.is_none() || auto_commit).clicked()
+        {
+            if let Some(id) = &active_conn {
+                wb.commit_tx(id);
+            }
+        }
+        if ui.button("回滚").small()
+            .disabled(active_conn.is_none() || auto_commit).clicked()
+        {
+            if let Some(id) = &active_conn {
+                wb.rollback_tx(id);
+            }
         }
         if ui.button("连接管理").icon(IconName::Plug).clicked() {
             wb.open_connections_tab();
@@ -438,7 +501,7 @@ fn about(wb: &mut Workbench, ui: &mut Ui<'_>) {
     });
 }
 
-pub fn status_bar(wb: &Workbench, ui: &mut Ui<'_>) {
+pub fn status_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
     ui.row().w_fill().gap(12).px(10).py(4).children(|ui| {
         let alive = wb.bridge.as_ref().map(|b| b.is_alive()).unwrap_or(false);
         let dot = if alive {
@@ -453,6 +516,22 @@ pub fn status_bar(wb: &Workbench, ui: &mut Ui<'_>) {
             }
         }
         ui.text(&wb.status).text_sm().muted();
+        // Long-running export / script execution has no other cancel affordance.
+        let busy = wb.pending.values().find_map(|action| match action {
+            PendingAction::ExportSql(conn_id) | PendingAction::ExecuteFile(conn_id) => {
+                Some(conn_id.clone())
+            }
+            _ => None,
+        });
+        if let Some(conn_id) = busy {
+            if ui.button("停止").icon(IconName::Stop).small().clicked() {
+                wb.cancel_query(&conn_id);
+            }
+        }
+        if let Some(conn_id) = wb.active_conn_id().filter(|id| wb.connected.contains(id)) {
+            let tx = if wb.is_auto_commit(&conn_id) { "自动提交" } else { "手动事务（未提交）" };
+            ui.text(tx).text_sm().muted();
+        }
         ui.spacer();
         ui.text(format!(
             "Java {} · {} 驱动 · {} 连接",
@@ -466,6 +545,54 @@ pub fn status_bar(wb: &Workbench, ui: &mut Ui<'_>) {
 }
 
 pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    // First connection to an SSH host: nothing is trusted (and no credential is sent)
+    // until the user compares the fingerprint with the server operator.
+    if let Some(prompt) = wb.ssh_trust.clone() {
+        if ui.dialog_dismissed("ssh-trust") {
+            wb.cancel_ssh_trust();
+        } else {
+            if !ui.is_dialog_open("ssh-trust") {
+                ui.open_dialog("ssh-trust");
+            }
+            let confirmed = ui
+                .alert_dialog("ssh-trust", "确认 SSH 主机密钥")
+                .description(format!(
+                    "首次连接 {}，尚未信任其主机密钥：\n\n{}\n\n请与服务器管理员核对指纹；指纹不符说明可能存在中间人攻击。",
+                    prompt.host_key, prompt.fingerprint
+                ))
+                .confirm("信任并连接")
+                .confirmed();
+            if confirmed {
+                wb.trust_ssh_host();
+            }
+        }
+    }
+    if wb.import.is_some() && !ui.is_dialog_open("import-data") {
+        ui.open_dialog("import-data");
+    }
+    if wb.import.is_some() {
+        import_dialog::render(wb, ui);
+    }
+    if let Some((conn_id, file)) = wb.confirm_sql_file.clone() {
+        if ui.dialog_dismissed("confirm-sql-file") {
+            wb.confirm_sql_file = None;
+        }
+        if wb.confirm_sql_file.is_some() && !ui.is_dialog_open("confirm-sql-file") {
+            ui.open_dialog("confirm-sql-file");
+        }
+        let confirmed = ui
+            .alert_dialog("confirm-sql-file", "执行 SQL 文件？")
+            .description(format!(
+                "将按分号逐条执行文件 {}，不会开启事务。\n遇错即停；生产库请务必先核对脚本内容。",
+                file
+            ))
+            .confirm("开始执行")
+            .confirmed();
+        if confirmed {
+            wb.confirm_sql_file = None;
+            wb.dispatch_execute_file(conn_id, file);
+        }
+    }
     // A refresh / page / filter change waits here when the data grid has unsaved edits.
     if wb.pending_data_reload.is_some() && !ui.is_dialog_open("discard-data") {
         ui.open_dialog("discard-data");
@@ -764,18 +891,46 @@ fn export_sql_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
         .or_else(|| dialog.catalog.clone())
         .unwrap_or_else(|| "当前连接".into());
     let tables = dialog.tables.clone();
-    ui.dialog("export-sql").title("导出 SQL").children(|ui| {
+    ui.dialog("export-sql").title("导出数据 / 备份").children(|ui| {
         ui.column().w_fill().gap(10).children(|ui| {
             ui.text(format!("导出对象：{target}"))
                 .text_sm()
                 .muted();
+            let mut fmt_idx = match dialog.format { ExportFormat::Sql => 0, ExportFormat::Csv => 1 };
+            ui.row().gap(12).items_center().children(|ui| {
+                ui.text("导出格式").w(70);
+                if ui.select(&mut fmt_idx, &[(0, "SQL 备份脚本"), (1, "CSV 数据")]).changed() {
+                    dialog.format = if fmt_idx == 0 { ExportFormat::Sql } else { ExportFormat::Csv };
+                    if dialog.format == ExportFormat::Csv {
+                        dialog.include_schema = false;
+                        dialog.include_data = true;
+                    }
+                }
+                ui.checkbox(&mut dialog.gzip, "Gzip 压缩");
+            });
             ui.row().gap(16).children(|ui| {
-                ui.checkbox(&mut dialog.include_schema, "表结构");
+                ui.checkbox(&mut dialog.include_schema, "表结构")
+                    .disabled(dialog.format == ExportFormat::Csv);
                 ui.checkbox(&mut dialog.include_data, "数据");
             });
-            ui.text("表结构使用 CREATE TABLE IF NOT EXISTS；Oracle / SQL Server / DB2 保留原生 CREATE。")
-                .text_sm()
-                .muted();
+            if dialog.format == ExportFormat::Sql {
+                let mut batch_idx = match dialog.insert_batch {
+                    1 => 0, 100 => 1, 500 => 2, _ => 3,
+                };
+                ui.row().gap(8).items_center().children(|ui| {
+                    ui.text("INSERT 批大小").w(110);
+                    if ui.select(&mut batch_idx, &[
+                        (0usize, "逐行 INSERT"), (1, "100 行/句"), (2, "500 行/句"), (3, "1000 行/句"),
+                    ]).changed() {
+                        dialog.insert_batch = match batch_idx { 0 => 1, 1 => 100, 2 => 500, _ => 1000 };
+                    }
+                });
+                ui.text("表结构使用 CREATE TABLE IF NOT EXISTS；Oracle / SQL Server / DB2 保留原生 CREATE。")
+                    .text_sm().muted();
+            } else {
+                ui.text("CSV 使用 UTF-8 BOM，每张表生成一个文件；多表导出时按表名添加后缀。")
+                    .text_sm().muted();
+            }
             if dialog.loading && tables.is_empty() {
                 ui.text("正在读取表列表…").text_sm().muted();
             } else if tables.is_empty() {

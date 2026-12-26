@@ -199,3 +199,30 @@ impl Drop for BridgeClient {
         self.shutdown();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// The Java bridge reports its own version in `info`; keep it in sync with the crate
+    /// so the About dialog never shows two different numbers.
+    #[test]
+    fn bridge_version_matches_crate() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/java/src/main/java/dev/jdbcworkbench/bridge/JdbcBridge.java"
+        ))
+        .expect("JdbcBridge.java 应存在");
+        let line = source
+            .lines()
+            .find(|l| l.contains("BRIDGE_VERSION ="))
+            .expect("JdbcBridge.java 应声明 BRIDGE_VERSION");
+        let value = line
+            .split('"')
+            .nth(1)
+            .expect("BRIDGE_VERSION 应为字符串字面量");
+        assert_eq!(
+            value,
+            env!("CARGO_PKG_VERSION"),
+            "JdbcBridge.java 的 BRIDGE_VERSION 与 Cargo.toml 的 version 不一致"
+        );
+    }
+}

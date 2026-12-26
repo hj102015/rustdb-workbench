@@ -3,6 +3,8 @@
 pub mod app;
 pub mod bridge;
 pub mod config;
+pub mod import;
 pub mod model;
+pub mod ssh;
 pub mod ui;
 pub mod util;

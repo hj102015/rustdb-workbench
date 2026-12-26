@@ -9,6 +9,8 @@ use crate::bridge::protocol::{
     parse_list, parse_query,
 };
 use crate::config::{self, AppConfig, ConnectionProfile};
+use crate::import::ImportSource;
+use crate::ssh::{SshManager, SshOptions, TunnelError};
 use crate::model::{
     ColumnEditor, DataTab, DbNode, MutationContext, NodeKind, ObjectBrowserTab, PendingAction,
     SqlTab, StructureTab, Tab, TabKind,
@@ -111,7 +113,13 @@ pub struct ConnectionIo {
     pub error: Option<String>,
 }
 
-/// State of the "导出 SQL" dialog for a schema/catalog or a single table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportFormat {
+    Sql,
+    Csv,
+}
+
+/// State of the "导出 SQL / CSV" dialog for a schema/catalog or a single table.
 #[derive(Debug, Clone)]
 pub struct ExportSqlDialog {
     pub conn_id: String,
@@ -124,19 +132,99 @@ pub struct ExportSqlDialog {
     pub selected: BTreeSet<String>,
     pub include_schema: bool,
     pub include_data: bool,
+    pub format: ExportFormat,
+    pub gzip: bool,
+    pub insert_batch: usize,
     /// True while the table list is still being fetched from JDBC metadata.
     pub loading: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportStage {
+    Configure,
+    Running,
+    Done,
+}
+
+/// State of the CSV / Excel → table import wizard.
+pub struct ImportDialog {
+    pub conn_id: String,
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub table: String,
+    pub target_columns: Vec<ColumnInfo>,
+    pub source: Option<ImportSource>,
+    pub has_header: bool,
+    pub sheet: String,
+    pub empty_as_null: bool,
+    /// Source column index -> target column index; `usize::MAX` means ignore.
+    pub mapping: Vec<usize>,
+    pub batch_size: usize,
+    pub stop_on_error: bool,
+    pub stage: ImportStage,
+    pub sent_rows: usize,
+    pub inserted: usize,
+    pub failed: usize,
+    pub errors: Vec<String>,
+    pub cancel_requested: bool,
+    pub message: String,
+}
+
+/// First-contact SSH host key awaiting the user's decision.
+#[derive(Debug, Clone)]
+pub struct SshTrustPrompt {
+    pub conn_id: String,
+    pub host_key: String,
+    pub fingerprint: String,
+    /// Session id and "test connection" flag to replay once the host is trusted.
+    pub session: String,
+    pub test: bool,
+}
+
+/// What to do once a background tunnel attempt finishes.
+#[derive(Debug, Clone)]
+struct SshPending {
+    session: String,
+    test: bool,
+}
+
+/// Result of a background SSH tunnel attempt.
+enum SshOutcome {
+    Ready {
+        conn_id: String,
+    },
+    NeedsTrust {
+        conn_id: String,
+        host_key: String,
+        fingerprint: String,
+    },
+    Failed {
+        conn_id: String,
+        message: String,
+    },
 }
 
 pub struct Workbench {
     pub config: AppConfig,
     pub bridge: Option<BridgeClient>,
+    pub ssh: Option<std::sync::Arc<SshManager>>,
+    /// Tunnel attempts run on a worker thread; results arrive here and are drained per frame.
+    ssh_jobs: (
+        std::sync::mpsc::Sender<SshOutcome>,
+        std::sync::mpsc::Receiver<SshOutcome>,
+    ),
+    /// Connections whose tunnel is currently being established, with the action to replay.
+    ssh_pending: HashMap<String, SshPending>,
+    /// First-contact SSH host key awaiting the user's decision.
+    pub ssh_trust: Option<SshTrustPrompt>,
     pub pending: HashMap<u64, PendingAction>,
     pub nodes: Vec<DbNode>,
     pub expanded: BTreeSet<String>,
     pub connected: HashSet<String>,
     pub conn_quote: HashMap<String, String>,
     pub conn_product: HashMap<String, String>,
+    /// Connection id -> auto-commit mode (`true` by default).
+    pub conn_tx: HashMap<String, bool>,
     /// 小写表名 -> 列信息，供 SQL 补全使用（来自数据页、结构页与按需加载）。
     pub column_cache: BTreeMap<String, Vec<ColumnInfo>>,
     pub selected_node: Option<String>,
@@ -180,6 +268,10 @@ pub struct Workbench {
     pub conn_io_pending_open: bool,
     pub export_sql: Option<ExportSqlDialog>,
     pub export_sql_pending: bool,
+    pub execute_file_pending: bool,
+    pub confirm_sql_file: Option<(String, String)>,
+    pub import: Option<ImportDialog>,
+    pub import_pending_open: bool,
     /// Reload waiting for confirmation because the data tab has unsaved changes.
     pub pending_data_reload: Option<DataReloadRequest>,
 }
@@ -276,12 +368,17 @@ impl Workbench {
         let mut wb = Self {
             config,
             bridge: None,
+            ssh: None,
+            ssh_jobs: std::sync::mpsc::channel(),
+            ssh_pending: HashMap::new(),
+            ssh_trust: None,
             pending: HashMap::new(),
             nodes: Vec::new(),
             expanded: BTreeSet::new(),
             connected: HashSet::new(),
             conn_quote: HashMap::new(),
             conn_product: HashMap::new(),
+            conn_tx: HashMap::new(),
             column_cache: BTreeMap::new(),
             selected_node: None,
             tree_search: String::new(),
@@ -321,6 +418,10 @@ impl Workbench {
             conn_io_pending_open: false,
             export_sql: None,
             export_sql_pending: false,
+            execute_file_pending: false,
+            confirm_sql_file: None,
+            import: None,
+            import_pending_open: false,
             pending_data_reload: None,
         };
         wb.rebuild_tree();
@@ -390,7 +491,11 @@ impl Workbench {
         self.connected.clear();
         self.conn_quote.clear();
         self.conn_product.clear();
+        self.conn_tx.clear();
         self.column_cache.clear();
+        if let Some(ssh) = self.ssh.as_ref() {
+            ssh.stop_all();
+        }
         for root in &mut self.nodes {
             reset_loaded_children(root);
         }
@@ -443,7 +548,13 @@ impl Workbench {
                 _ => msg,
             };
             self.status = full.clone();
-            self.toast = Some((full, true));
+            self.toast = Some((full.clone(), true));
+            if matches!(action, PendingAction::ImportBatch) {
+                if let Some(dlg) = self.import.as_mut() {
+                    dlg.stage = ImportStage::Done;
+                    dlg.message = full.clone();
+                }
+            }
             if let Some(tab_id) = match action {
                 PendingAction::OpenTable(id)
                 | PendingAction::Query(id)
@@ -478,6 +589,7 @@ impl Workbench {
                     info.identifier_quote.unwrap_or_else(|| "\"".into()),
                 );
                 self.conn_product.insert(conn_id.clone(), info.db_product.clone());
+                self.conn_tx.insert(conn_id.clone(), info.auto_commit);
                 self.expanded.insert(format!("conn:{conn_id}"));
                 self.status = format!(
                     "已连接 {} ({})",
@@ -496,11 +608,14 @@ impl Workbench {
                 let info: ConnectInfo = serde_json::from_value(resp.data).unwrap_or_default();
                 self.toast = Some((format!("连接测试成功: {} {}", info.db_product, info.db_version), false));
                 self.send("disconnect", json!({ "session": "__test__" }), PendingAction::Disconnect("__test__".into()));
+                self.stop_ssh_tunnel("__test__");
             }
             PendingAction::Disconnect(conn_id) => {
+                self.stop_ssh_tunnel(&conn_id);
                 self.connected.remove(&conn_id);
                 self.conn_quote.remove(&conn_id);
                 self.conn_product.remove(&conn_id);
+                self.conn_tx.remove(&conn_id);
                 self.expanded.remove(&format!("conn:{conn_id}"));
                 if let Some(node) = self.find_node_mut(&format!("conn:{conn_id}")) {
                     node.children_loaded = false;
@@ -811,7 +926,65 @@ impl Workbench {
                 self.status = msg.clone();
                 self.toast = Some((msg, danger));
             }
-            PendingAction::ExportSql => {
+            PendingAction::SetAutoCommit(conn_id) => {
+                let auto = resp.data.get("autoCommit").and_then(Value::as_bool).unwrap_or(true);
+                self.conn_tx.insert(conn_id, auto);
+                self.status = if auto {
+                    "已切换为自动提交（如有未提交事务已隐式提交）".into()
+                } else {
+                    "已开启手动事务：后续语句需点「提交」才会生效".into()
+                };
+            }
+            PendingAction::Commit(_) => {
+                self.status = "事务已提交".into();
+                self.toast = Some(("事务已提交".into(), false));
+            }
+            PendingAction::Rollback(_) => {
+                self.status = "事务已回滚".into();
+                self.toast = Some(("事务已回滚".into(), false));
+            }
+            PendingAction::ImportColumns => {
+                self.handle_import_columns(&resp.data);
+            }
+            PendingAction::ImportBatch => {
+                let (stop, message) = {
+                    let Some(dlg) = self.import.as_mut() else { return };
+                    let inserted = resp.data.get("inserted").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    let failed = resp.data.get("failed").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    dlg.inserted += inserted;
+                    dlg.failed += failed;
+                    if let Some(errs) = resp.data.get("errors").and_then(Value::as_array) {
+                        for e in errs.iter().take(200) {
+                            let row = e.get("row").and_then(Value::as_u64).unwrap_or(0);
+                            let msg = e.get("message").and_then(Value::as_str).unwrap_or("未知错误");
+                            dlg.errors.push(format!("第 {row} 行: {msg}"));
+                        }
+                    }
+                    let stop = dlg.cancel_requested
+                        || (dlg.stop_on_error && failed > 0)
+                        || dlg.source.as_ref().is_none_or(|s| s.is_done());
+                    if stop {
+                        dlg.stage = ImportStage::Done;
+                        dlg.message = if dlg.cancel_requested {
+                            format!("已停止导入：成功 {} 行，失败 {} 行", dlg.inserted, dlg.failed)
+                        } else if failed > 0 {
+                            format!("导入结束：成功 {} 行，失败 {} 行（请查看错误明细）", dlg.inserted, dlg.failed)
+                        } else {
+                            format!("导入完成：成功 {} 行，失败 {} 行", dlg.inserted, dlg.failed)
+                        };
+                    } else {
+                        dlg.message = format!("已导入 {} 行…", dlg.inserted);
+                    }
+                    (stop, dlg.message.clone())
+                };
+                self.status = message.clone();
+                if stop {
+                    self.toast = Some((message, false));
+                } else {
+                    self.send_import_batch();
+                }
+            }
+            PendingAction::ExportSql(_) => {
                 let file = resp.data.get("file").and_then(Value::as_str).unwrap_or("");
                 let tables = resp.data.get("tables").and_then(Value::as_u64).unwrap_or(0);
                 let rows = resp.data.get("rows").and_then(Value::as_u64).unwrap_or(0);
@@ -840,6 +1013,22 @@ impl Workbench {
                 }
                 self.status = msg.clone();
                 self.toast = Some((msg, failed > 0));
+            }
+            PendingAction::ExecuteFile(_) => {
+                let statements = resp.data.get("statements").and_then(Value::as_u64).unwrap_or(0);
+                let update_count = resp.data.get("updateCount").and_then(Value::as_u64).unwrap_or(0);
+                let errors = resp.data.get("errors").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
+                let mut msg = format!("SQL 文件已执行 {statements} 条语句，影响 {update_count} 行");
+                if errors > 0 {
+                    let first = resp.data.get("errors").and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                        .and_then(|e| e.get("message"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    msg.push_str(&format!("；{errors} 条失败：{first}"));
+                }
+                self.status = msg.clone();
+                self.toast = Some((msg, errors > 0));
             }
             PendingAction::SchemaMutation(ctx) => {
                 self.status = ctx.success_message.clone();
@@ -1611,6 +1800,34 @@ impl Workbench {
     }
 
     pub fn connect_profile(&mut self, profile: &ConnectionProfile) {
+        let session = profile.id.clone();
+        self.start_connection(profile, &session, false);
+    }
+
+    /// Entry point for both "连接" and "测试连接": waits for the SSH tunnel when needed.
+    pub fn start_connection(&mut self, profile: &ConnectionProfile, session: &str, test: bool) {
+        let url = if profile.ssh_host.trim().is_empty() {
+            profile.url.clone()
+        } else if let Some((url, _)) = self
+            .ssh
+            .as_ref()
+            .and_then(|ssh| ssh.current_url(&profile.id, &profile.url))
+        {
+            url
+        } else {
+            self.request_ssh_tunnel(profile, session.to_string(), test);
+            return;
+        };
+        self.send_connect_request(profile, session, test, url);
+    }
+
+    fn send_connect_request(
+        &mut self,
+        profile: &ConnectionProfile,
+        session: &str,
+        test: bool,
+        url: String,
+    ) {
         let mut props = serde_json::Map::new();
         for (k, v) in &profile.properties {
             if !k.trim().is_empty() {
@@ -1624,9 +1841,9 @@ impl Workbench {
         };
         let driver = self.effective_driver(&profile.db_type, &profile.driver);
         let params = json!({
-            "session": profile.id,
+            "session": session,
             "dbType": db_type,
-            "url": profile.url,
+            "url": url,
             "driver": driver,
             "user": profile.user,
             "password": profile.password,
@@ -1635,7 +1852,12 @@ impl Workbench {
             "loginTimeout": self.config.settings.query_timeout,
             "timeout": self.config.settings.query_timeout,
         });
-        self.send("connect", params, PendingAction::Connect(profile.id.clone()));
+        let action = if test {
+            PendingAction::TestConnect
+        } else {
+            PendingAction::Connect(profile.id.clone())
+        };
+        self.send("connect", params, action);
     }
 
     pub fn disconnect_profile(&mut self, conn_id: &str) {
@@ -1757,6 +1979,204 @@ impl Workbench {
         }
     }
 
+    /// Builds the tunnel options for `profile`, or an error message when they are unusable.
+    fn ssh_options(&self, profile: &ConnectionProfile) -> Result<(String, SshOptions), String> {
+        let host = profile.ssh_host.trim().to_string();
+        let port = if profile.ssh_port == 0 { 22 } else { profile.ssh_port };
+        let host_key = format!("{host}:{port}");
+        let remote_port = if profile.ssh_remote_port == 0 {
+            crate::ssh::url_port(&profile.url).unwrap_or(0)
+        } else {
+            profile.ssh_remote_port
+        };
+        if remote_port == 0 {
+            return Err("请在「SSH 隧道」标签填写远程数据库端口（或让 JDBC URL 包含端口）".into());
+        }
+        let opts = SshOptions {
+            host,
+            port,
+            user: profile.ssh_user.clone(),
+            password: profile.ssh_password.clone(),
+            key_path: profile.ssh_key_path.clone(),
+            local_port: profile.ssh_local_port,
+            remote_host: profile.ssh_remote_host.clone(),
+            remote_port,
+            known_fingerprint: self.config.settings.ssh_known_hosts.get(&host_key).cloned(),
+        };
+        Ok((host_key, opts))
+    }
+
+    /// Establishes the tunnel on a worker thread so the UI keeps repainting during the
+    /// SSH handshake (a wrong host or password used to freeze the window for up to 20s).
+    fn request_ssh_tunnel(&mut self, profile: &ConnectionProfile, session: String, test: bool) {
+        let (host_key, opts) = match self.ssh_options(profile) {
+            Ok(v) => v,
+            Err(e) => {
+                self.status = e.clone();
+                self.toast = Some((e, true));
+                return;
+            }
+        };
+        if self.ssh_pending.contains_key(&profile.id) {
+            self.status = format!("正在建立 SSH 隧道 {host_key}（请稍候）…");
+            return;
+        }
+        if self.ssh.is_none() {
+            match SshManager::new() {
+                Ok(mgr) => self.ssh = Some(std::sync::Arc::new(mgr)),
+                Err(e) => {
+                    self.status = e.clone();
+                    self.toast = Some((e, true));
+                    return;
+                }
+            }
+        }
+        let Some(mgr) = self.ssh.as_ref().cloned() else { return };
+        let conn_id = profile.id.clone();
+        let key = profile.id.clone();
+        let url = profile.url.clone();
+        let tx = self.ssh_jobs.0.clone();
+        self.ssh_pending
+            .insert(conn_id.clone(), SshPending { session, test });
+        self.status = format!("正在建立 SSH 隧道 {host_key}…（界面可继续操作）");
+        std::thread::spawn(move || {
+            let outcome = match mgr.ensure_tunnel(&key, &opts, &url) {
+                Ok(_) => SshOutcome::Ready { conn_id },
+                Err(TunnelError::NeedsTrust { fingerprint }) => SshOutcome::NeedsTrust {
+                    conn_id,
+                    host_key,
+                    fingerprint,
+                },
+                Err(TunnelError::Failed(message)) => SshOutcome::Failed { conn_id, message },
+            };
+            let _ = tx.send(outcome);
+        });
+    }
+
+    /// Applies finished tunnel attempts; called once per frame before rendering.
+    pub fn drain_ssh(&mut self) {
+        let mut outcomes = Vec::new();
+        while let Ok(outcome) = self.ssh_jobs.1.try_recv() {
+            outcomes.push(outcome);
+        }
+        for outcome in outcomes {
+            match outcome {
+                SshOutcome::Ready { conn_id } => {
+                    if let Some(pending) = self.ssh_pending.remove(&conn_id) {
+                        self.status = "SSH 隧道已就绪，正在连接数据库…".into();
+                        self.replay_connect(&conn_id, &pending);
+                    }
+                }
+                SshOutcome::NeedsTrust {
+                    conn_id,
+                    host_key,
+                    fingerprint,
+                } => {
+                    let pending = self.ssh_pending.remove(&conn_id);
+                    self.status = format!("SSH 主机 {host_key} 的密钥需要确认");
+                    self.ssh_trust = Some(SshTrustPrompt {
+                        conn_id,
+                        host_key,
+                        fingerprint,
+                        session: pending
+                            .as_ref()
+                            .map(|p| p.session.clone())
+                            .unwrap_or_default(),
+                        test: pending.map(|p| p.test).unwrap_or(false),
+                    });
+                }
+                SshOutcome::Failed { conn_id, message } => {
+                    self.ssh_pending.remove(&conn_id);
+                    self.status = message.clone();
+                    self.toast = Some((message, true));
+                }
+            }
+        }
+    }
+
+    fn replay_connect(&mut self, conn_id: &str, pending: &SshPending) {
+        if let Some(profile) = self
+            .config
+            .connections
+            .iter()
+            .find(|c| c.id == conn_id)
+            .cloned()
+        {
+            self.start_connection(&profile, &pending.session, pending.test);
+        }
+    }
+
+    pub fn connect_profile_by_id(&mut self, conn_id: &str) {
+        if let Some(profile) = self
+            .config
+            .connections
+            .iter()
+            .find(|c| c.id == conn_id)
+            .cloned()
+        {
+            self.connect_profile(&profile);
+        }
+    }
+
+    /// Accepts the pending host key, stores the fingerprint and retries the connection.
+    pub fn trust_ssh_host(&mut self) {
+        let Some(prompt) = self.ssh_trust.take() else { return };
+        self.config
+            .settings
+            .ssh_known_hosts
+            .insert(prompt.host_key.clone(), prompt.fingerprint.clone());
+        self.persist();
+        self.toast = Some((
+            format!("已信任 SSH 主机 {} 的密钥指纹", prompt.host_key),
+            false,
+        ));
+        let pending = SshPending {
+            session: prompt.session,
+            test: prompt.test,
+        };
+        self.replay_connect(&prompt.conn_id, &pending);
+    }
+
+    pub fn cancel_ssh_trust(&mut self) {
+        if let Some(prompt) = self.ssh_trust.take() {
+            self.status = format!("已取消连接：未信任 SSH 主机 {}", prompt.host_key);
+        }
+    }
+
+    pub fn stop_ssh_tunnel(&mut self, key: &str) {
+        if let Some(ssh) = self.ssh.as_ref() {
+            ssh.stop_tunnel(key);
+        }
+    }
+
+    pub fn set_auto_commit(&mut self, conn_id: &str, auto: bool) {
+        self.send(
+            "set_auto_commit",
+            json!({ "session": conn_id, "autoCommit": auto }),
+            PendingAction::SetAutoCommit(conn_id.to_string()),
+        );
+    }
+
+    pub fn commit_tx(&mut self, conn_id: &str) {
+        self.send(
+            "commit",
+            json!({ "session": conn_id }),
+            PendingAction::Commit(conn_id.to_string()),
+        );
+    }
+
+    pub fn rollback_tx(&mut self, conn_id: &str) {
+        self.send(
+            "rollback",
+            json!({ "session": conn_id }),
+            PendingAction::Rollback(conn_id.to_string()),
+        );
+    }
+
+    pub fn is_auto_commit(&self, conn_id: &str) -> bool {
+        self.conn_tx.get(conn_id).copied().unwrap_or(true)
+    }
+
     pub fn active_conn_id(&self) -> Option<String> {
         if let Some(tab) = self.tabs.get(self.active_tab) {
             if let TabKind::SqlEditor(e) = &tab.kind {
@@ -1770,6 +2190,7 @@ impl Workbench {
         profile.group = crate::config::split_group_path(&profile.group.join("/"));
         if !self.config.settings.save_passwords {
             profile.password.clear();
+            profile.ssh_password.clear();
         }
         if let Some(existing) = self.config.connections.iter_mut().find(|c| c.id == profile.id) {
             *existing = profile;
@@ -1802,6 +2223,7 @@ impl Workbench {
             read_only: false,
             production: false,
             properties: Vec::new(),
+            ..ConnectionProfile::default()
         }
     }
 
@@ -2138,6 +2560,9 @@ impl Workbench {
             selected,
             include_schema: true,
             include_data: true,
+            format: ExportFormat::Sql,
+            gzip: false,
+            insert_batch: 100,
             loading,
         });
         if loading {
@@ -2164,9 +2589,13 @@ impl Workbench {
             return;
         }
         let count = tables.len();
+        let cmd = match dialog.format {
+            ExportFormat::Sql => "export_sql",
+            ExportFormat::Csv => "export_csv",
+        };
         self.export_sql = None;
         self.send(
-            "export_sql",
+            cmd,
             json!({
                 "session": dialog.conn_id,
                 "catalog": dialog.catalog,
@@ -2175,13 +2604,253 @@ impl Workbench {
                 "types": types,
                 "includeSchema": dialog.include_schema,
                 "includeData": dialog.include_data,
+                "gzip": dialog.gzip,
+                "batchSize": dialog.insert_batch,
                 "file": file,
                 "timeout": self.config.settings.query_timeout,
             }),
-            PendingAction::ExportSql,
+            PendingAction::ExportSql(dialog.conn_id.clone()),
         );
-        self.status = format!("正在导出 {count} 个对象…");
+        self.status = format!("正在导出 {count} 个对象…（可点状态栏「停止」中断）");
     }
+
+    pub fn begin_execute_file(&mut self) {
+        let Some(conn_id) = self.active_conn_id() else {
+            self.toast = Some(("请先选择一个连接".into(), true));
+            return;
+        };
+        if !self.connected.contains(&conn_id) {
+            self.toast = Some(("当前连接尚未建立，请先连接".into(), true));
+            return;
+        }
+        self.execute_file_pending = true;
+    }
+
+    pub fn send_execute_file(&mut self, file: std::path::PathBuf) {
+        let Some(conn_id) = self.active_conn_id() else { return };
+        if let Some(profile) = self.config.connections.iter().find(|c| c.id == conn_id) {
+            if profile.read_only {
+                self.toast = Some(("只读连接禁止执行写入脚本".into(), true));
+                return;
+            }
+        }
+        self.confirm_sql_file = Some((conn_id, file.to_string_lossy().into_owned()));
+    }
+
+    pub fn dispatch_execute_file(&mut self, conn_id: String, file: String) {
+        self.send(
+            "execute_file",
+            json!({
+                "session": conn_id,
+                "file": file,
+                "timeout": self.config.settings.query_timeout,
+                "stopOnError": true,
+            }),
+            PendingAction::ExecuteFile(conn_id),
+        );
+        self.status = "正在执行 SQL 文件…（可点状态栏「停止」中断）".into();
+    }
+
+    pub fn begin_import(&mut self, node: Option<&DbNode>) {
+        let conn_id = node.map(|n| n.conn_id.clone()).or_else(|| self.active_conn_id());
+        let Some(conn_id) = conn_id else {
+            self.toast = Some(("请先选择一个连接".into(), true));
+            return;
+        };
+        if !self.connected.contains(&conn_id) {
+            self.toast = Some(("当前连接尚未建立，请先连接".into(), true));
+            return;
+        }
+        let (catalog, schema, table) = match node {
+            Some(n) => (n.catalog.clone(), n.schema.clone(), n.name.clone()),
+            None => (None, None, String::new()),
+        };
+        self.import = Some(ImportDialog {
+            conn_id: conn_id.clone(),
+            catalog: catalog.clone(),
+            schema: schema.clone(),
+            table: table.clone(),
+            target_columns: Vec::new(),
+            source: None,
+            has_header: true,
+            sheet: String::new(),
+            empty_as_null: true,
+            mapping: Vec::new(),
+            batch_size: 500,
+            stop_on_error: true,
+            stage: ImportStage::Configure,
+            sent_rows: 0,
+            inserted: 0,
+            failed: 0,
+            errors: Vec::new(),
+            cancel_requested: false,
+            message: String::new(),
+        });
+        if !table.is_empty() {
+            self.send(
+                "columns",
+                json!({ "session": conn_id, "catalog": catalog, "schema": schema, "table": table }),
+                PendingAction::ImportColumns,
+            );
+        }
+    }
+
+    pub fn load_import_file(&mut self, path: &std::path::Path) {
+        let (has_header, sheet) = self.import.as_ref()
+            .map(|d| (d.has_header, d.sheet.clone()))
+            .unwrap_or((true, String::new()));
+        match ImportSource::load(path, has_header, if sheet.is_empty() { None } else { Some(&sheet) }) {
+            Ok(source) => {
+                if let Some(dlg) = self.import.as_mut() {
+                    dlg.sheet = source.sheet.clone();
+                    dlg.mapping = vec![usize::MAX; source.headers.len()];
+                    dlg.source = Some(source);
+                    auto_map_import(dlg);
+                    dlg.message = String::new();
+                    dlg.errors.clear();
+                }
+            }
+            Err(e) => self.toast = Some((e, true)),
+        }
+    }
+
+    pub fn reload_import_file(&mut self) {
+        let Some(path) = self.import.as_ref()
+            .and_then(|d| d.source.as_ref())
+            .map(|s| s.path.clone())
+        else { return };
+        self.load_import_file(std::path::Path::new(&path));
+    }
+
+    pub fn start_import(&mut self) {
+        let Some(dlg) = self.import.as_ref() else { return };
+        if dlg.table.trim().is_empty() {
+            self.toast = Some(("请填写目标表名".into(), true));
+            return;
+        }
+        if dlg.source.is_none() {
+            self.toast = Some(("请先选择 CSV 或 Excel 文件".into(), true));
+            return;
+        }
+        if !dlg.mapping.iter().any(|&m| m != usize::MAX) {
+            self.toast = Some(("请至少映射一列".into(), true));
+            return;
+        }
+        if let Some(dlg) = self.import.as_mut() {
+            dlg.stage = ImportStage::Running;
+            dlg.sent_rows = 0;
+            dlg.inserted = 0;
+            dlg.failed = 0;
+            dlg.errors.clear();
+            dlg.cancel_requested = false;
+            dlg.message = "正在导入…".into();
+        }
+        self.send_import_batch();
+    }
+
+    /// Sends the next batch of mapped rows to the JDBC bridge.
+    pub fn send_import_batch(&mut self) {
+        let Some(dlg) = self.import.as_mut() else { return };
+        if dlg.stage != ImportStage::Running {
+            return;
+        }
+        if dlg.cancel_requested || dlg.source.as_ref().is_none_or(|s| s.is_done()) {
+            dlg.stage = ImportStage::Done;
+            dlg.message = if dlg.cancel_requested {
+                "已停止导入（当前批次执行完后不再继续）".into()
+            } else {
+                format!("导入完成：成功 {} 行，失败 {} 行", dlg.inserted, dlg.failed)
+            };
+            self.status = dlg.message.clone();
+            return;
+        }
+        let batch_size = dlg.batch_size.clamp(1, 5000);
+        let raw = match dlg.source.as_mut().unwrap().next_batch(batch_size) {
+            Ok(rows) => rows,
+            Err(e) => {
+                // A broken CSV row stops the run explicitly instead of looking like a
+                // completed import.
+                dlg.stage = ImportStage::Done;
+                dlg.message = format!(
+                    "导入中止（已成功 {} 行，失败 {} 行）：{e}",
+                    dlg.inserted, dlg.failed
+                );
+                let msg = dlg.message.clone();
+                self.status = msg.clone();
+                self.toast = Some((msg, true));
+                return;
+            }
+        };
+        if raw.is_empty() {
+            dlg.stage = ImportStage::Done;
+            dlg.message = format!("导入完成：成功 {} 行，失败 {} 行", dlg.inserted, dlg.failed);
+            self.status = dlg.message.clone();
+            return;
+        }
+        let mapping = dlg.mapping.clone();
+        let empty_as_null = dlg.empty_as_null;
+        let headers = dlg.source.as_ref().map(|s| s.headers.clone()).unwrap_or_default();
+        let columns: Vec<String> = mapping.iter().enumerate().filter_map(|(src, &dst)| {
+            if dst == usize::MAX { return None; }
+            dlg.target_columns.get(dst).map(|c| c.name.clone())
+                .or_else(|| headers.get(src).cloned())
+        }).collect();
+        let rows: Vec<Vec<Option<String>>> = raw.iter().map(|r| {
+            mapping.iter().enumerate().filter_map(|(src, &dst)| {
+                if dst == usize::MAX { return None; }
+                let value = r.get(src).and_then(|v| v.clone());
+                Some(if empty_as_null { value.filter(|s| !s.is_empty()) } else { value })
+            }).collect()
+        }).collect();
+        let params = json!({
+            "session": dlg.conn_id,
+            "catalog": dlg.catalog,
+            "schema": dlg.schema,
+            "table": dlg.table,
+            "columns": columns,
+            "rows": rows,
+            "batchSize": batch_size,
+            "stopOnError": dlg.stop_on_error,
+        });
+        dlg.sent_rows += rows.len();
+        self.status = format!("正在导入 {}（已发送 {} 行）…", dlg.table, dlg.sent_rows);
+        self.send("import_rows", params, PendingAction::ImportBatch);
+    }
+
+    pub fn handle_import_columns(&mut self, data: &Value) {
+        let cols: Vec<ColumnInfo> = parse_list(data);
+        if let Some(dlg) = self.import.as_mut() {
+            dlg.target_columns = cols;
+            auto_map_import(dlg);
+        }
+    }
+}
+
+/// Maps source columns to target columns by name first, then by position.
+fn auto_map_import(dlg: &mut ImportDialog) {
+    let Some(source) = dlg.source.as_ref() else { return };
+    let mut mapping = vec![usize::MAX; source.headers.len()];
+    let mut used = vec![false; dlg.target_columns.len()];
+    for (i, name) in source.headers.iter().enumerate() {
+        let key = name.trim().to_ascii_lowercase();
+        if let Some(dst) = dlg.target_columns.iter().position(|c| c.name.to_ascii_lowercase() == key) {
+            mapping[i] = dst;
+            used[dst] = true;
+        }
+    }
+    let mut next = 0;
+    for (i, slot) in mapping.iter_mut().enumerate() {
+        if *slot != usize::MAX { continue; }
+        while next < used.len() && used[next] { next += 1; }
+        if next < used.len() {
+            *slot = next;
+            used[next] = true;
+        } else if i < dlg.target_columns.len() && !used[i] {
+            *slot = i;
+            used[i] = true;
+        }
+    }
+    dlg.mapping = mapping;
 }
 
 /// Table/view names below a tree node, used to prefill the SQL export dialog.
@@ -2224,6 +2893,7 @@ fn find_table_node<'a>(nodes: &'a [DbNode], conn_id: &str, table: &str) -> Optio
 impl App for Workbench {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.drain_responses();
+        self.drain_ssh();
 
         let appearance = match self.config.settings.appearance.as_str() {
             "light" => Appearance::Light,
@@ -2406,5 +3076,46 @@ pub(crate) mod tests {
             cfg.settings.driver_bindings["openGauss"],
             vec!["/opt/jdbc/opengauss-jdbc.jar"]
         );
+    }
+
+    #[test]
+    fn import_column_mapping_matches_names_then_positions() {
+        use crate::bridge::protocol::ColumnInfo;
+        use crate::import::ImportSource;
+        let _isolated = IsolatedConfig::new();
+        let path = std::env::temp_dir().join(format!("rwb-map-{}.csv", std::process::id()));
+        std::fs::write(&path, "NAME,EXTRA,ID\nAlice,x,1\n").unwrap();
+        let source = ImportSource::load(&path, true, None).unwrap();
+        let target_columns = vec![
+            ColumnInfo { name: "ID".into(), ..ColumnInfo::default() },
+            ColumnInfo { name: "NAME".into(), ..ColumnInfo::default() },
+            ColumnInfo { name: "AGE".into(), ..ColumnInfo::default() },
+        ];
+        let mut dlg = ImportDialog {
+            conn_id: "c".into(),
+            catalog: None,
+            schema: None,
+            table: "T".into(),
+            target_columns,
+            source: Some(source),
+            has_header: true,
+            sheet: String::new(),
+            empty_as_null: true,
+            mapping: vec![usize::MAX; 3],
+            batch_size: 500,
+            stop_on_error: true,
+            stage: ImportStage::Configure,
+            sent_rows: 0,
+            inserted: 0,
+            failed: 0,
+            errors: Vec::new(),
+            cancel_requested: false,
+            message: String::new(),
+        };
+        auto_map_import(&mut dlg);
+        assert_eq!(dlg.mapping[0], 1); // NAME -> NAME
+        assert_eq!(dlg.mapping[1], 2); // EXTRA -> AGE (positional)
+        assert_eq!(dlg.mapping[2], 0); // ID -> ID
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -883,3 +883,31 @@ fn connection_dialog_warns_when_type_has_no_jar() {
     assert!(click_label(&mut ctx, &mut target, &mut wb, "测试连接", Some(Role::Button)));
     assert!(wb.status.contains("尚未配置可用的 JDBC 驱动 JAR"));
 }
+
+#[test]
+fn import_dialog_renders_preview_and_mapping() {
+    let _iso = Isolated::new("import-wizard");
+    let mut wb = Workbench::new();
+    wb.config.connections = vec![
+        ConnectionProfile { id: "c".into(), name: "测试库".into(), ..Default::default() },
+    ];
+    wb.connected.insert("c".into());
+    if let TabKind::SqlEditor(editor) = &mut wb.tabs[0].kind {
+        editor.conn_id = Some("c".into());
+    }
+    wb.begin_import(None);
+    let path = std::env::temp_dir().join(format!("rwb-ui-import-{}.csv", std::process::id()));
+    std::fs::write(&path, "id,name\n1,Alice\n2,Bob\n").unwrap();
+    wb.load_import_file(&path);
+    let dlg = wb.import.as_ref().expect("import dialog");
+    assert_eq!(dlg.source.as_ref().unwrap().headers, vec!["id", "name"]);
+    assert_eq!(dlg.mapping.len(), 2);
+    assert_eq!(dlg.source.as_ref().unwrap().preview.len(), 2);
+
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "取消", Some(Role::Button)));
+    assert!(wb.import.is_none());
+    let _ = std::fs::remove_file(&path);
+}

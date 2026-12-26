@@ -1,4 +1,6 @@
 use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -6,6 +8,7 @@ use cpui::Waker;
 use rustdb_workbench::bridge::BridgeClient;
 use rustdb_workbench::bridge::protocol::Response;
 use rustdb_workbench::config::Settings;
+use rustdb_workbench::ssh::{SshManager, SshOptions};
 use serde_json::{Value, json};
 
 struct Harness {
@@ -286,4 +289,253 @@ fn driver_groups_are_isolated_and_missing_group_is_reported() {
         resp.error.unwrap_or_default().contains("未配置 JDBC 驱动 JAR"),
         "error must guide user to driver manager"
     );
+}
+
+fn setup_e2e(name: &str) -> Option<Harness> {
+    let driver = driver_dir()?;
+    let settings = Settings {
+        driver_paths: vec![driver],
+        ..Settings::default()
+    };
+    let bridge = BridgeClient::new(Waker::new(|| {}));
+    let (configure_id, info_id) = bridge.restart(&settings).expect("start Java bridge");
+    let mut h = Harness { bridge, queue: VecDeque::new() };
+    assert!(h.wait_for(configure_id).ok);
+    assert!(h.wait_for(info_id).ok);
+    let id = h.send("connect", json!({
+        "session": "e2e",
+        "url": format!("jdbc:h2:mem:{name};DB_CLOSE_DELAY=-1"),
+        "driver": "org.h2.Driver",
+        "user": "sa",
+        "password": ""
+    }));
+    assert!(h.wait_for(id).ok, "connect failed");
+    Some(h)
+}
+
+#[test]
+fn manual_transaction_commit_and_rollback() {
+    let Some(mut h) = setup_e2e("tx") else { eprintln!("skip: no JDBC driver"); return };
+
+    let id = h.send("execute", json!({
+        "session": "e2e", "sql": "CREATE TABLE tx_items(id INT PRIMARY KEY, name VARCHAR(50))"
+    }));
+    assert!(h.wait_for(id).ok);
+
+    let id = h.send("set_auto_commit", json!({ "session": "e2e", "autoCommit": false }));
+    assert_eq!(h.wait_for(id).data["autoCommit"], false);
+
+    for sql in [
+        "INSERT INTO tx_items VALUES (1, '未提交')",
+    ] {
+        let id = h.send("execute", json!({ "session": "e2e", "sql": sql }));
+        assert!(h.wait_for(id).ok);
+    }
+    let id = h.send("rollback", json!({ "session": "e2e" }));
+    assert!(h.wait_for(id).ok);
+    let id = h.send("query", json!({ "session": "e2e", "sql": "SELECT COUNT(*) AS c FROM tx_items" }));
+    assert_eq!(h.wait_for(id).data["statements"][0]["rows"][0][0], "0");
+
+    let id = h.send("execute", json!({ "session": "e2e", "sql": "INSERT INTO tx_items VALUES (2, '已提交')" }));
+    assert!(h.wait_for(id).ok);
+    let id = h.send("commit", json!({ "session": "e2e" }));
+    assert!(h.wait_for(id).ok);
+    let id = h.send("query", json!({ "session": "e2e", "sql": "SELECT name FROM tx_items" }));
+    assert_eq!(h.wait_for(id).data["statements"][0]["rows"][0][0], "已提交");
+
+    let id = h.send("set_auto_commit", json!({ "session": "e2e", "autoCommit": true }));
+    assert_eq!(h.wait_for(id).data["autoCommit"], true);
+    let id = h.send("rollback", json!({ "session": "e2e" }));
+    assert!(!h.wait_for(id).ok, "rollback in auto-commit mode must fail");
+}
+
+#[test]
+fn import_rows_reports_row_level_errors() {
+    let Some(mut h) = setup_e2e("import") else { eprintln!("skip: no JDBC driver"); return };
+
+    let id = h.send("execute", json!({
+        "session": "e2e",
+        "sql": "CREATE TABLE imported(id INT PRIMARY KEY, name VARCHAR(50))"
+    }));
+    assert!(h.wait_for(id).ok);
+
+    let id = h.send("import_rows", json!({
+        "session": "e2e",
+        "table": "IMPORTED",
+        "columns": ["ID", "NAME"],
+        "rows": [["1", "Alice"], ["1", "Duplicate"], ["2", "Bob"]],
+        "batchSize": 2,
+        "stopOnError": false
+    }));
+    let resp = h.wait_for(id);
+    assert!(resp.ok, "import_rows failed: {:?}", resp.error);
+    assert_eq!(resp.data["inserted"], 2);
+    assert_eq!(resp.data["failed"], 1);
+    assert_eq!(resp.data["errors"][0]["row"], 2);
+
+    let id = h.send("query", json!({ "session": "e2e", "sql": "SELECT COUNT(*) FROM IMPORTED" }));
+    assert_eq!(h.wait_for(id).data["statements"][0]["rows"][0][0], "2");
+}
+
+#[test]
+fn gzip_backup_csv_export_and_file_restore() {
+    let Some(mut h) = setup_e2e("backup") else { eprintln!("skip: no JDBC driver"); return };
+
+    let id = h.send("execute", json!({
+        "session": "e2e",
+        "sql": "CREATE TABLE backup_items(id INT PRIMARY KEY, name VARCHAR(50)); \
+                INSERT INTO backup_items VALUES (1, '甲,乙'), (2, '丙');"
+    }));
+    assert!(h.wait_for(id).ok);
+
+    let dir = std::env::temp_dir().join(format!("rwb-e2e-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sql_file = dir.join("backup.sql");
+    let csv_file = dir.join("backup.csv");
+
+    let id = h.send("export_sql", json!({
+        "session": "e2e",
+        "tables": ["BACKUP_ITEMS"],
+        "types": ["TABLE"],
+        "includeSchema": true,
+        "includeData": true,
+        "gzip": true,
+        "batchSize": 1,
+        "file": sql_file.to_string_lossy()
+    }));
+    let resp = h.wait_for(id);
+    assert!(resp.ok, "export_sql failed: {:?}", resp.error);
+    let gz_path = PathBuf::from(resp.data["file"].as_str().unwrap());
+    assert!(gz_path.to_string_lossy().ends_with(".sql.gz"));
+    let bytes = std::fs::read(&gz_path).unwrap();
+    assert_eq!(&bytes[..2], &[0x1f, 0x8b], "must be gzip compressed");
+
+    let id = h.send("export_csv", json!({
+        "session": "e2e",
+        "tables": ["BACKUP_ITEMS"],
+        "gzip": false,
+        "file": csv_file.to_string_lossy()
+    }));
+    let resp = h.wait_for(id);
+    assert!(resp.ok, "export_csv failed: {:?}", resp.error);
+    assert_eq!(resp.data["rows"], 2);
+    let csv = std::fs::read_to_string(&csv_file).unwrap();
+    assert!(csv.starts_with('\u{feff}'));
+    assert!(csv.contains("\"甲,乙\""), "CSV must quote commas: {csv}");
+
+    // Drop the table and restore it from the compressed SQL backup.
+    let id = h.send("execute", json!({ "session": "e2e", "sql": "DROP TABLE BACKUP_ITEMS" }));
+    assert!(h.wait_for(id).ok);
+    let id = h.send("execute_file", json!({
+        "session": "e2e",
+        "file": gz_path.to_string_lossy(),
+        "timeout": 30,
+        "stopOnError": true
+    }));
+    let resp = h.wait_for(id);
+    assert!(resp.ok, "execute_file failed: {:?}", resp.error);
+    assert!(resp.data["errors"].as_array().unwrap().is_empty());
+    assert!(resp.data["statements"].as_u64().unwrap() >= 2);
+    let id = h.send("query", json!({ "session": "e2e", "sql": "SELECT COUNT(*) FROM BACKUP_ITEMS" }));
+    assert_eq!(h.wait_for(id).data["statements"][0]["rows"][0][0], "2");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Opt-in live SSH forwarding test. Set `RUSTDBWORKBENCH_TEST_SSH_KEY` (private key),
+/// `RUSTDBWORKBENCH_TEST_SSH_HOST` / `_PORT` / `_USER` to run against a local sshd.
+#[test]
+fn ssh_tunnel_forwards_local_port() {
+    let (Ok(key), Ok(host), Ok(user)) = (
+        std::env::var("RUSTDBWORKBENCH_TEST_SSH_KEY"),
+        std::env::var("RUSTDBWORKBENCH_TEST_SSH_HOST"),
+        std::env::var("RUSTDBWORKBENCH_TEST_SSH_USER"),
+    ) else {
+        eprintln!("skip: no SSH test server configured");
+        return;
+    };
+    let port = std::env::var("RUSTDBWORKBENCH_TEST_SSH_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(22);
+    let echo = TcpListener::bind("127.0.0.1:0").unwrap();
+    let echo_port = echo.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in echo.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut s = stream;
+                let mut buf = [0u8; 64];
+                if s.read(&mut buf).ok().is_some() {
+                    let _ = s.write_all(b"pong");
+                }
+            });
+        }
+    });
+
+    let mgr = SshManager::new().unwrap();
+    let opts = SshOptions {
+        host: host.clone(),
+        port,
+        user,
+        password: String::new(),
+        key_path: key,
+        local_port: 0,
+        remote_host: "127.0.0.1".into(),
+        remote_port: echo_port,
+        known_fingerprint: None,
+    };
+    let (url, fingerprint) = mgr
+        .ensure_tunnel("tunnel-test", &opts, "jdbc:mysql://127.0.0.1:3306/db")
+        .expect("SSH tunnel must connect");
+    assert!(!fingerprint.is_empty());
+    let local_port: u16 = url
+        .split("127.0.0.1:")
+        .nth(1)
+        .unwrap()
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", local_port)).unwrap();
+    stream.write_all(b"ping").unwrap();
+    let mut reply = [0u8; 4];
+    stream.read_exact(&mut reply).unwrap();
+    assert_eq!(&reply, b"pong");
+    mgr.stop_tunnel("tunnel-test");
+}
+
+/// Regression: connecting from the object tree must start the SSH tunnel too,
+/// not just the "test connection" button in the connection dialog.
+#[test]
+fn connect_profile_starts_ssh_tunnel() {
+    let (Ok(key), Ok(host), Ok(user)) = (
+        std::env::var("RUSTDBWORKBENCH_TEST_SSH_KEY"),
+        std::env::var("RUSTDBWORKBENCH_TEST_SSH_HOST"),
+        std::env::var("RUSTDBWORKBENCH_TEST_SSH_USER"),
+    ) else {
+        eprintln!("skip: no SSH test server configured");
+        return;
+    };
+    let port = std::env::var("RUSTDBWORKBENCH_TEST_SSH_PORT")
+        .ok().and_then(|v| v.parse().ok()).unwrap_or(22);
+    let mut wb = rustdb_workbench::app::Workbench::new();
+    let profile = rustdb_workbench::config::ConnectionProfile {
+        id: "ssh-tree-connect".into(),
+        name: "SSH 树连接".into(),
+        db_type: "MySQL 8+".into(),
+        driver: "com.mysql.cj.jdbc.Driver".into(),
+        url: "jdbc:mysql://127.0.0.1:3306/db".into(),
+        ssh_host: host,
+        ssh_port: port,
+        ssh_user: user,
+        ssh_key_path: key,
+        ssh_remote_host: "127.0.0.1".into(),
+        ssh_remote_port: 3306,
+        ..Default::default()
+    };
+    wb.connect_profile(&profile);
+    assert!(wb.toast.as_ref().is_none_or(|(_, danger)| !*danger), "unexpected error: {:?}", wb.toast);
+    assert!(wb.ssh.as_ref().is_some_and(|m| m.is_active("ssh-tree-connect")));
+    wb.stop_ssh_tunnel("ssh-tree-connect");
 }
