@@ -174,6 +174,8 @@ POSTRM
 chmod 0755 "$PKGROOT/DEBIAN/postrm"
 
 INSTALLED_KB="$(du -sk "$PKGROOT/usr" | cut -f1)"
+# control 文件不支持注释行（dpkg-deb 会报「字段名 # 后必须跟冒号」），说明只能写在脚本里：
+# 桥接必须要有 Java 运行时，光靠 Recommends 装完只会得到一个打不开的窗口，所以放进 Depends。
 cat > "$PKGROOT/DEBIAN/control" <<EOF
 Package: rustdb-workbench
 Version: $VERSION
@@ -182,7 +184,6 @@ Priority: optional
 Architecture: $DEB_ARCH
 Maintainer: RustDB Workbench Maintainers <hj102015@users.noreply.github.com>
 Installed-Size: $INSTALLED_KB
-# 桥接需要 Java 运行时才能工作，光凭 Recommends 装完只会得到一个打不开的窗口。
 Depends: libc6 (>= 2.31), libgcc1 | libgcc-s1, default-jre-headless | java8-runtime-headless | java11-runtime-headless | java17-runtime-headless | java21-runtime-headless
 Homepage: https://github.com/hj102015/rustdb-workbench
 Description: Lightweight cross-platform JDBC database workbench

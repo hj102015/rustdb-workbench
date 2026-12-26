@@ -98,8 +98,37 @@ jobs:
         run: cargo install --locked cargo-zigbuild --version 0.24.1
       - name: Build Java bridge jar
         run: bash scripts/build-java.sh
+      - name: Point C dependencies at zig for cross builds
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          # `ring` 等带 C/汇编的 crate 走 cc crate；不显式指定时它会自己去找
+          # aarch64-linux-gnu-gcc，runner 上若装了就会和 zig 的 sysroot 混用，
+          # 最后在 zig 的 lld 链接阶段报一堆 undefined reference。
+          if [ "$TARGET" != "x86_64-unknown-linux-gnu.2.31" ]; then
+            var="$(echo "${TARGET%.2.31}" | tr '-' '_')"
+            echo "CC_${var}=zig cc -target ${TARGET}" >> "$GITHUB_ENV"
+            echo "AR_${var}=zig ar" >> "$GITHUB_ENV"
+            echo "CXX_${var}=zig c++ -target ${TARGET}" >> "$GITHUB_ENV"
+          fi
       - name: Cross compile release binary
-        run: cargo zigbuild --release --target ${{ matrix.target }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -o pipefail
+          if cargo zigbuild --release --target "$TARGET" 2>&1 | tee zigbuild.log; then
+            exit 0
+          fi
+          # 失败时把根因压成一条 annotation：Actions 界面和 API 都能直接看到，
+          # 不必下载几十 MB 的完整日志。
+          detail="$(grep -aE 'ld.lld: error|undefined reference|cannot find -l|unable to find library|error: linking|error\[' zigbuild.log | head -n 6 | tr '\n' ' ' | cut -c1-900)"
+          echo "::error title=zigbuild $TARGET::${detail:-cargo zigbuild 失败，详见 zigbuild.log}"
+          echo "--- toolchain ---"
+          (command -v zig >/dev/null && zig version) || echo "zig not found"
+          (command -v aarch64-linux-gnu-gcc >/dev/null && aarch64-linux-gnu-gcc --version | head -1) || echo "no aarch64-linux-gnu-gcc"
+          df -h / | tail -1
+          exit 1
       - name: Verify glibc symbol floor
         env:
           TARGET: ${{ matrix.target }}
@@ -120,15 +149,24 @@ jobs:
           # zigbuild keeps the `.2.31` suffix out of the target directory name.
           TARGET: ${{ matrix.target }}
         run: |
-          set -euo pipefail
-          DIST="dist/RustDBWorkbench-${{ matrix.platform }}"
-          mkdir -p "$DIST"
-          cp "target/${TARGET%.2.31}/release/rustdb-workbench" "$DIST/"
-          cp resources/jdbc-bridge.jar "$DIST/"
-          cp java/src/main/java/dev/jdbcworkbench/bridge/JdbcBridge.java "$DIST/JdbcBridge.java"
-          cp README.md "$DIST/"
-          bash scripts/package-deb.sh "$DIST"
-          tar -czf "dist-${{ matrix.platform }}.tar.gz" -C dist "RustDBWorkbench-${{ matrix.platform }}"
+          set -o pipefail
+          package() {
+            set -euo pipefail
+            DIST="dist/RustDBWorkbench-${{ matrix.platform }}"
+            mkdir -p "$DIST"
+            cp "target/${TARGET%.2.31}/release/rustdb-workbench" "$DIST/"
+            cp resources/jdbc-bridge.jar "$DIST/"
+            cp java/src/main/java/dev/jdbcworkbench/bridge/JdbcBridge.java "$DIST/JdbcBridge.java"
+            cp README.md "$DIST/"
+            bash scripts/package-deb.sh "$DIST"
+            tar -czf "dist-${{ matrix.platform }}.tar.gz" -C dist "RustDBWorkbench-${{ matrix.platform }}"
+          }
+          if package 2>&1 | tee package.log; then
+            exit 0
+          fi
+          detail="$(tail -n 6 package.log | tr '\n' ' ' | cut -c1-900)"
+          echo "::error title=package ${{ matrix.platform }}::${detail:-打包失败，详见 package.log}"
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.platform }}
