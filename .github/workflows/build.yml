@@ -121,9 +121,12 @@ jobs:
             exit 0
           fi
           # 失败时把根因压成一条 annotation：Actions 界面和 API 都能直接看到，
-          # 不必下载几十 MB 的完整日志。
-          detail="$(grep -aE 'ld.lld: error|undefined reference|cannot find -l|unable to find library|error: linking|error\[' zigbuild.log | head -n 6 | tr '\n' ' ' | cut -c1-900)"
-          echo "::error title=zigbuild $TARGET::${detail:-cargo zigbuild 失败，详见 zigbuild.log}"
+          # 不必下载几十 MB 的完整日志。注意必须关掉 -e，否则 grep 没命中会让脚本
+          # 在这里直接退出，注解永远发不出来。
+          set +e
+          detail="$(grep -aE 'error|Error|cannot|undefined|unable|not found' zigbuild.log | head -n 5 | tr '\n' ' ' | cut -c1-700)"
+          tailtxt="$(tail -n 4 zigbuild.log | tr '\n' ' ' | cut -c1-700)"
+          echo "::error title=zigbuild $TARGET::${detail:-无匹配的错误行} || 末尾: ${tailtxt}"
           echo "--- toolchain ---"
           (command -v zig >/dev/null && zig version) || echo "zig not found"
           (command -v aarch64-linux-gnu-gcc >/dev/null && aarch64-linux-gnu-gcc --version | head -1) || echo "no aarch64-linux-gnu-gcc"
@@ -164,6 +167,7 @@ jobs:
           if package 2>&1 | tee package.log; then
             exit 0
           fi
+          set +e
           detail="$(tail -n 6 package.log | tr '\n' ' ' | cut -c1-900)"
           echo "::error title=package ${{ matrix.platform }}::${detail:-打包失败，详见 package.log}"
           exit 1
