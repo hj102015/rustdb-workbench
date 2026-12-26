@@ -1,0 +1,251 @@
+//! 工具栏：执行、停止、事务、导入导出等常用动作。
+
+use super::*;
+
+use cpui::{FileDialog, IconName, Ui};
+
+use crate::app::{ExportFormat, Workbench};
+use crate::model::{Tab, TabKind};
+
+pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    if wb.pending_sql_open {
+        wb.pending_sql_open = false;
+        ui.show_file_dialog("open_sql", FileDialog::open_file().filter("SQL 脚本", &["sql"]));
+    }
+    if wb.pending_sql_save {
+        wb.pending_sql_save = false;
+        ui.show_file_dialog("save_sql", FileDialog::save_file().file_name("query.sql"));
+    }
+    if wb.source_save_pending {
+        wb.source_save_pending = false;
+        let name = wb.tabs.get(wb.active_tab).and_then(|t| match &t.kind {
+            TabKind::Source(s) => Some(s.name.clone()),
+            _ => None,
+        }).unwrap_or_else(|| "source".into());
+        ui.show_file_dialog(
+            "save_source",
+            FileDialog::save_file().file_name(&format!("{name}.sql")).filter("SQL 脚本", &["sql"]),
+        );
+    }
+    if let Some(paths) = ui.file_dialog_result("save_source") {
+        if let Some(path) = paths.first() {
+            let sql = wb.tabs.get(wb.active_tab).and_then(|t| match &t.kind {
+                TabKind::Source(s) => Some(s.sql.clone()),
+                _ => None,
+            });
+            if let Some(sql) = sql {
+                if let Err(e) = std::fs::write(path, sql) {
+                    wb.toast = Some((format!("保存失败: {e}"), true));
+                } else {
+                    wb.status = format!("已保存 {}", path.display());
+                }
+            }
+        }
+    }
+    if let Some(paths) = ui.file_dialog_result("open_sql") {
+        if let Some(path) = paths.first() {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                wb.open_sql_tab(wb.active_conn_id(), text);
+                wb.status = format!("已打开 {}", path.display());
+            }
+        }
+    }
+    if let Some(paths) = ui.file_dialog_result("save_sql") {
+        if let Some(path) = paths.first() {
+            let sql = wb.tabs.get(wb.active_tab).and_then(|t| match &t.kind {
+                TabKind::SqlEditor(e) => Some(e.sql.clone()),
+                _ => None,
+            });
+            if let Some(sql) = sql {
+                if let Err(e) = std::fs::write(path, sql) {
+                    wb.toast = Some((format!("保存失败: {e}"), true));
+                } else {
+                    wb.status = format!("已保存 {}", path.display());
+                }
+            }
+        }
+    }
+
+    if wb.conn_io.pending_save {
+        wb.conn_io.pending_save = false;
+        ui.show_file_dialog(
+            "export_connections",
+            FileDialog::save_file().file_name("connections.json"),
+        );
+    }
+    if wb.conn_io.pending_open {
+        wb.conn_io.pending_open = false;
+        ui.show_file_dialog(
+            "import_connections",
+            FileDialog::open_file().filter("连接配置", &["json"]),
+        );
+    }
+    if let Some(paths) = ui.file_dialog_result("export_connections") {
+        if let Some(path) = paths.first() {
+            wb.export_connection_file(path);
+        }
+    }
+    if let Some(paths) = ui.file_dialog_result("import_connections") {
+        if let Some(path) = paths.first() {
+            wb.load_connection_import(path);
+        }
+    }
+    if wb.transfer.import_open_pending {
+        wb.transfer.import_open_pending = false;
+        ui.show_file_dialog(
+            "import_data",
+            FileDialog::open_file().filter("CSV / Excel", &["csv", "tsv", "txt", "xlsx", "xls", "xlsb", "ods"]),
+        );
+    }
+    if let Some(paths) = ui.file_dialog_result("import_data") {
+        if let Some(path) = paths.first() {
+            wb.load_import_file(path);
+        }
+    }
+    if wb.transfer.export_pending {
+        wb.transfer.export_pending = false;
+        let name = wb
+            .transfer.export
+            .as_ref()
+            .map(|d| {
+                let base = d
+                    .schema
+                    .clone()
+                    .or_else(|| d.catalog.clone())
+                    .or_else(|| d.tables.first().map(|(name, _)| name.clone()))
+                    .unwrap_or_else(|| "export".into());
+                let ext = match (d.format, d.gzip) {
+                    (ExportFormat::Csv, true) => "csv.gz",
+                    (ExportFormat::Csv, false) => "csv",
+                    (ExportFormat::Sql, true) => "sql.gz",
+                    (ExportFormat::Sql, false) => "sql",
+                };
+                format!("{base}.{ext}")
+            })
+            .unwrap_or_else(|| "export.sql".into());
+        let filter = match wb.transfer.export.as_ref().map(|d| d.format) {
+            Some(ExportFormat::Csv) => FileDialog::save_file().file_name(&name).filter("CSV 数据", &["csv", "gz"]),
+            _ => FileDialog::save_file().file_name(&name).filter("SQL 脚本", &["sql", "gz"]),
+        };
+        ui.show_file_dialog("export_sql", filter);
+    }
+    if wb.execute_file_pending {
+        wb.execute_file_pending = false;
+        ui.show_file_dialog(
+            "execute_file",
+            FileDialog::open_file().filter("SQL 脚本 / 备份", &["sql", "gz"]),
+        );
+    }
+    if let Some(paths) = ui.file_dialog_result("execute_file") {
+        if let Some(path) = paths.first() {
+            wb.send_execute_file(path.clone());
+        }
+    }
+    if let Some(paths) = ui.file_dialog_result("export_sql") {
+        if let Some(path) = paths.first() {
+            wb.send_export_sql(path.to_string_lossy().to_string());
+        }
+    }
+
+    ui.row().w_fill().gap(8).px(10).py(6).children(|ui| {
+        if ui.button("新建连接").icon(IconName::Plus).clicked() {
+            wb.begin_new_connection(Vec::new());
+            ui.open_dialog("connection");
+        }
+
+        let connections: Vec<(String, String)> = wb
+            .config
+            .connections
+            .iter()
+            .map(|c| {
+                let label = if c.group.is_empty() {
+                    c.name.clone()
+                } else {
+                    format!("{} / {}", crate::config::join_group_path(&c.group), c.name)
+                };
+                (c.id.clone(), label)
+            })
+            .collect();
+        let mut conn_choice = wb.active_conn_id().unwrap_or_default();
+        if !connections.is_empty() {
+            ui.select(&mut conn_choice, &connections).w(190);
+            if conn_choice != wb.active_conn_id().unwrap_or_default() {
+                if let Some(tab) = wb.tabs.get_mut(wb.active_tab) {
+                    if let TabKind::SqlEditor(editor) = &mut tab.kind {
+                        editor.conn_id = Some(conn_choice);
+                    }
+                }
+            }
+        } else {
+            ui.text("尚未配置连接").muted();
+        }
+
+        if ui.button("新建查询").icon(IconName::FileCode).clicked() {
+            wb.open_sql_tab(wb.active_conn_id(), String::new());
+        }
+        if ui.button("执行").icon(IconName::Play).primary()
+            .disabled(!is_active_sql_tab(wb)).clicked()
+        {
+            run_active_sql(wb);
+        }
+        let active_conn = wb.active_conn_id().filter(|id| wb.connected.contains(id));
+        let auto_commit = active_conn.as_deref().map(|id| wb.is_auto_commit(id)).unwrap_or(true);
+        if ui.button(if auto_commit { "自动提交" } else { "手动事务" })
+            .small()
+            .disabled(active_conn.is_none())
+            .clicked()
+        {
+            if let Some(id) = &active_conn {
+                wb.set_auto_commit(id, auto_commit);
+            }
+        }
+        if ui.button("提交").small()
+            .disabled(active_conn.is_none() || auto_commit).clicked()
+        {
+            if let Some(id) = &active_conn {
+                wb.commit_tx(id);
+            }
+        }
+        if ui.button("回滚").small()
+            .disabled(active_conn.is_none() || auto_commit).clicked()
+        {
+            if let Some(id) = &active_conn {
+                wb.rollback_tx(id);
+            }
+        }
+        if ui.button("连接管理").icon(IconName::Plug).clicked() {
+            wb.open_connections_tab();
+        }
+        ui.spacer();
+        if ui.button("设置").icon(IconName::Settings).clicked() {
+            wb.open_settings_tab();
+        }
+    });
+}
+
+pub fn run_active_sql(wb: &mut Workbench) {
+    let tab_id = wb.tabs.get(wb.active_tab).map(|t| t.id);
+    let Some(tab_id) = tab_id else { return };
+    let sql = match wb.tabs.get(tab_id) {
+        Some(t) => match &t.kind {
+            TabKind::SqlEditor(e) => e.sql.clone(),
+            _ => return,
+        },
+        None => return,
+    };
+    let statements = crate::util::split_statements(&sql);
+    let chosen = if statements.len() > 1 {
+        statements.join(";\n")
+    } else {
+        sql
+    };
+    wb.send_sql(tab_id, chosen, false, false);
+}
+
+/// CPUI's `tabs` selects by tab id, while `wb.active_tab` is an index into `wb.tabs`.
+/// Map the selected (or closed) id back to a valid index after updating `tabs`.
+pub fn resolve_active_index(tabs: &[Tab], previous: usize, selected_id: usize) -> usize {
+    tabs.iter()
+        .position(|t| t.id == selected_id)
+        .unwrap_or_else(|| previous.min(tabs.len().saturating_sub(1)))
+}

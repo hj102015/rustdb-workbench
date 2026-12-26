@@ -1,0 +1,334 @@
+//! 连接的建立、断开、SSH 隧道、事务模式与连接配置增删。
+
+use super::*;
+
+use serde_json::{Value, json};
+
+use crate::config::{self, ConnectionProfile};
+use crate::model::{PendingAction, TabKind};
+
+impl Workbench {
+    /// Table and view names loaded in the object tree, for SQL completion.
+    /// Databases (or schemas) selectable in the SQL editor for `conn_id`.
+    pub fn database_options(&self, conn_id: &str) -> Vec<(String, Option<String>, Option<String>)> {
+        let catalogs = self.conn_catalogs.get(conn_id).cloned().unwrap_or_default();
+        let schemas = self.conn_schemas.get(conn_id).cloned().unwrap_or_default();
+        const SYSTEM: &[&str] = &[
+            "INFORMATION_SCHEMA", "PG_CATALOG", "PG_TOAST", "SYS", "SYSTEM", "SYSCAT",
+            "SYSIBM", "PERFORMANCE_SCHEMA", "MYSQL", "SQLJ", "SQLITE_MASTER",
+        ];
+        let mut out = Vec::new();
+        if catalogs.len() > 1 {
+            for c in catalogs {
+                out.push((c.clone(), Some(c), None));
+            }
+        } else if !schemas.is_empty() {
+            let cat = catalogs.first().cloned();
+            for s in schemas {
+                if s.is_empty() || SYSTEM.contains(&s.to_ascii_uppercase().as_str()) {
+                    continue;
+                }
+                out.push((s.clone(), cat.clone(), Some(s)));
+            }
+        } else {
+            for c in catalogs {
+                out.push((c.clone(), Some(c), None));
+            }
+        }
+        out
+    }
+
+    pub fn selected_database(&self, conn_id: &str) -> Option<(Option<String>, Option<String>)> {
+        let label = self.conn_database.get(conn_id)?;
+        self.database_options(conn_id).into_iter()
+            .find(|(name, _, _)| name == label)
+            .map(|(_, catalog, schema)| (catalog, schema))
+    }
+
+    pub fn select_database(&mut self, conn_id: &str, label: &str) {
+        if label.is_empty() { return; }
+        let Some((_, catalog, schema)) = self.database_options(conn_id).into_iter()
+            .find(|(name, _, _)| name == label) else { return };
+        let previous = self.conn_database.get(conn_id).cloned();
+        self.conn_database.insert(conn_id.to_string(), label.to_string());
+        self.send(
+            "use_database",
+            json!({ "session": conn_id, "catalog": catalog, "schema": schema }),
+            PendingAction::UseDatabase(conn_id.to_string(), label.to_string(), previous),
+        );
+        self.status = format!("正在切换数据库 {label}…");
+    }
+
+    pub fn connect_profile(&mut self, profile: &ConnectionProfile) {
+        let session = profile.id.clone();
+        self.start_connection(profile, &session, false);
+    }
+
+    /// Entry point for both "连接" and "测试连接": waits for the SSH tunnel when needed.
+    pub fn start_connection(&mut self, profile: &ConnectionProfile, session: &str, test: bool) {
+        let url = if profile.ssh_host.trim().is_empty() {
+            profile.url.clone()
+        } else if let Some(url) = self.ssh.current_url(&profile.id, &profile.url) {
+            url
+        } else {
+            match self.ssh.begin(
+                profile,
+                &self.config.settings.ssh_known_hosts,
+                session.to_string(),
+                test,
+            ) {
+                Ok(host_key) => {
+                    self.status = format!("正在建立 SSH 隧道 {host_key}…（界面可继续操作）");
+                }
+                Err(e) => {
+                    self.status = e.clone();
+                    self.toast = Some((e, true));
+                }
+            }
+            return;
+        };
+        self.send_connect_request(profile, session, test, url);
+    }
+
+    pub(super) fn send_connect_request(
+        &mut self,
+        profile: &ConnectionProfile,
+        session: &str,
+        test: bool,
+        url: String,
+    ) {
+        let mut props = serde_json::Map::new();
+        for (k, v) in &profile.properties {
+            if !k.trim().is_empty() {
+                props.insert(k.clone(), Value::String(v.clone()));
+            }
+        }
+        let db_type = if profile.db_type.trim().is_empty() {
+            config::LEGACY_DRIVER_GROUP.to_string()
+        } else {
+            profile.db_type.clone()
+        };
+        let driver = self.effective_driver(&profile.db_type, &profile.driver);
+        let params = json!({
+            "session": session,
+            "dbType": db_type,
+            "url": url,
+            "driver": driver,
+            "user": profile.user,
+            "password": profile.password,
+            "properties": Value::Object(props),
+            "readOnly": profile.read_only,
+            "loginTimeout": self.config.settings.query_timeout,
+            "timeout": self.config.settings.query_timeout,
+        });
+        let action = if test {
+            PendingAction::TestConnect
+        } else {
+            PendingAction::Connect(profile.id.clone())
+        };
+        self.send("connect", params, action);
+    }
+
+    pub fn disconnect_profile(&mut self, conn_id: &str) {
+        self.send("disconnect", json!({ "session": conn_id }), PendingAction::Disconnect(conn_id.to_string()));
+    }
+
+    /// Applies finished tunnel attempts; called once per frame before rendering.
+    pub fn drain_ssh(&mut self) {
+        for event in self.ssh.drain() {
+            match event {
+                crate::ssh_controller::Event::Ready {
+                    conn_id,
+                    session,
+                    test,
+                } => {
+                    self.status = "SSH 隧道已就绪，正在连接数据库…".into();
+                    if let Some(profile) = self.profile_by_id(&conn_id) {
+                        self.start_connection(&profile, &session, test);
+                    }
+                }
+                crate::ssh_controller::Event::NeedsTrust(prompt) => {
+                    self.status = format!("SSH 主机 {} 的密钥需要确认", prompt.host_key);
+                }
+                crate::ssh_controller::Event::Failed { message } => {
+                    self.status = message.clone();
+                    self.toast = Some((message, true));
+                }
+            }
+        }
+    }
+
+    pub(super) fn profile_by_id(&self, conn_id: &str) -> Option<ConnectionProfile> {
+        self.config
+            .connections
+            .iter()
+            .find(|c| c.id == conn_id)
+            .cloned()
+    }
+
+    pub fn connect_profile_by_id(&mut self, conn_id: &str) {
+        if let Some(profile) = self.profile_by_id(conn_id) {
+            self.connect_profile(&profile);
+        }
+    }
+
+    pub fn ssh_trust_prompt(&self) -> Option<&SshTrustPrompt> {
+        self.ssh.trust_prompt()
+    }
+
+    /// Accepts the pending host key, stores the fingerprint and retries the connection.
+    pub fn trust_ssh_host(&mut self) {
+        let Some(prompt) = self.ssh.take_trust() else { return };
+        self.config
+            .settings
+            .ssh_known_hosts
+            .insert(prompt.host_key.clone(), prompt.fingerprint.clone());
+        self.persist();
+        self.toast = Some((
+            format!("已信任 SSH 主机 {} 的密钥指纹", prompt.host_key),
+            false,
+        ));
+        if let Some(profile) = self.profile_by_id(&prompt.conn_id) {
+            self.start_connection(&profile, &prompt.session, prompt.test);
+        }
+    }
+
+    pub fn cancel_ssh_trust(&mut self) {
+        if let Some(prompt) = self.ssh.cancel_trust() {
+            self.status = format!("已取消连接：未信任 SSH 主机 {}", prompt.host_key);
+        }
+    }
+
+    pub fn stop_ssh_tunnel(&mut self, key: &str) {
+        self.ssh.stop(key);
+    }
+
+    pub fn set_auto_commit(&mut self, conn_id: &str, auto: bool) {
+        self.send(
+            "set_auto_commit",
+            json!({ "session": conn_id, "autoCommit": auto }),
+            PendingAction::SetAutoCommit(conn_id.to_string()),
+        );
+    }
+
+    pub fn commit_tx(&mut self, conn_id: &str) {
+        self.send(
+            "commit",
+            json!({ "session": conn_id }),
+            PendingAction::Commit(conn_id.to_string()),
+        );
+    }
+
+    pub fn rollback_tx(&mut self, conn_id: &str) {
+        self.send(
+            "rollback",
+            json!({ "session": conn_id }),
+            PendingAction::Rollback(conn_id.to_string()),
+        );
+    }
+
+    pub fn is_auto_commit(&self, conn_id: &str) -> bool {
+        self.conn_tx.get(conn_id).copied().unwrap_or(true)
+    }
+
+    pub fn active_conn_id(&self) -> Option<String> {
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            if let TabKind::SqlEditor(e) = &tab.kind {
+                return e.conn_id.clone();
+            }
+        }
+        self.config.connections.first().map(|c| c.id.clone())
+    }
+
+    pub fn save_connection(&mut self, mut profile: ConnectionProfile) {
+        profile.group = crate::config::split_group_path(&profile.group.join("/"));
+        if !self.config.settings.save_passwords {
+            profile.password.clear();
+            profile.ssh_password.clear();
+        }
+        if let Some(existing) = self.config.connections.iter_mut().find(|c| c.id == profile.id) {
+            *existing = profile;
+        } else {
+            self.config.connections.push(profile);
+        }
+        self.rebuild_tree();
+        self.persist();
+    }
+
+    pub fn delete_connection(&mut self, id: &str) {
+        self.disconnect_profile(id);
+        self.config.connections.retain(|c| c.id != id);
+        self.expanded.remove(&format!("conn:{id}"));
+        self.rebuild_tree();
+        self.persist();
+        self.status = "已删除连接".into();
+    }
+
+    pub fn new_connection_profile(&self, group: Vec<String>) -> ConnectionProfile {
+        ConnectionProfile {
+            id: format!("conn-{}", crate::ui::chrono_stamp()),
+            name: String::new(),
+            group,
+            db_type: String::new(),
+            driver: String::new(),
+            url: String::new(),
+            user: String::new(),
+            password: String::new(),
+            read_only: false,
+            production: false,
+            properties: Vec::new(),
+            ..ConnectionProfile::default()
+        }
+    }
+
+    pub fn begin_new_connection(&mut self, group: Vec<String>) {
+        let profile = self.new_connection_profile(group);
+        self.begin_connection_dialog(profile, true);
+    }
+
+    pub fn begin_connection_dialog(&mut self, mut profile: ConnectionProfile, is_new: bool) {
+        let mut preset_idx = crate::ui::connections::PRESETS
+            .iter()
+            .position(|(_, driver, _)| !driver.is_empty() && *driver == profile.driver)
+            .unwrap_or(crate::ui::connections::PRESETS.len() - 1);
+        let (host, port, database): (String, String, String);
+        if is_new && profile.driver.is_empty() && profile.url.is_empty() {
+            // Mainstream default: start with MySQL 8+ and host/port fields ready to fill.
+            preset_idx = 0;
+            let (label, driver, template) = crate::ui::connections::PRESETS[preset_idx];
+            profile.db_type = label.to_string();
+            profile.driver = driver.to_string();
+            host = "127.0.0.1".into();
+            port = crate::ui::connections::default_port(preset_idx).into();
+            database = String::new();
+            profile.url = template
+                .replace("{host}", &host)
+                .replace("{port}", &port)
+                .replace("{database}", "");
+        } else {
+            let template = crate::ui::connections::PRESETS[preset_idx].2;
+            (host, port, database) = crate::ui::connections::parse_url_fields(template, &profile.url);
+        }
+        self.connection_form = ConnectionForm {
+            preset_idx,
+            tab: 0,
+            host,
+            port,
+            database,
+            group_text: crate::config::join_group_path(&profile.group),
+            props_text: profile
+                .properties
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
+        if profile.db_type.trim().is_empty() {
+            profile.db_type = crate::ui::connections::preset_label_for_driver(&profile.driver)
+                .unwrap_or("")
+                .to_string();
+        }
+        self.connection_dialog = Some(profile);
+        self.connection_is_new = is_new;
+    }
+}

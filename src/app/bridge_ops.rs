@@ -1,0 +1,93 @@
+//! 桥接进程的生命周期、请求发送与响应收取。
+
+use super::*;
+
+use serde_json::Value;
+
+use crate::model::{DbNode, NodeKind, PendingAction};
+
+impl Workbench {
+    pub fn send(&mut self, cmd: &str, params: Value, action: PendingAction) {
+        let Some(bridge) = self.bridge.as_ref() else {
+            self.status = "Java JDBC 桥接未启动".into();
+            return;
+        };
+        match bridge.send(cmd, params) {
+            Ok(id) => {
+                self.pending.insert(id, action);
+            }
+            Err(e) => {
+                self.status = e.clone();
+                self.toast = Some((e, true));
+            }
+        }
+    }
+
+    pub(super) fn start_bridge(&mut self, waker: cpui::Waker) {
+        let client = BridgeClient::new(waker);
+        match client.restart(&self.config.settings) {
+            Ok((configure_id, info_id)) => {
+                self.pending.insert(configure_id, PendingAction::Configure);
+                self.pending.insert(info_id, PendingAction::BridgeInfo);
+                self.status = "Java JDBC 桥接已启动，正在扫描驱动…".into();
+            }
+            Err(e) => {
+                self.status = e.clone();
+                self.toast = Some((e, true));
+            }
+        }
+        self.bridge = Some(client);
+    }
+
+    /// Restart the Java bridge immediately. CPUI only runs `App::update` on wake events, so
+    /// deferring this to `update` made "保存并重启 JDBC 桥接" appear to do nothing until the
+    /// whole tool was restarted; callers now invoke it directly from the click handler.
+    pub fn restart_bridge(&mut self) {
+        self.connected.clear();
+        self.conn_quote.clear();
+        self.conn_product.clear();
+        self.conn_tx.clear();
+        self.column_cache.clear();
+        self.ssh.stop_all();
+        for root in &mut self.nodes {
+            reset_loaded_children(root);
+        }
+        fn reset_loaded_children(node: &mut DbNode) {
+            if node.kind == NodeKind::Connection {
+                node.children_loaded = false;
+                node.children.clear();
+            }
+            for child in &mut node.children {
+                reset_loaded_children(child);
+            }
+        }
+        self.sync_settings_drafts();
+        self.pending.clear();
+        if let Some(bridge) = self.bridge.as_ref() {
+            match bridge.restart(&self.config.settings) {
+                Ok((configure_id, info_id)) => {
+                    self.pending.insert(configure_id, PendingAction::Configure);
+                    self.pending.insert(info_id, PendingAction::BridgeInfo);
+                    self.status = "已重启 Java JDBC 桥接，正在重新扫描驱动…".into();
+                    self.toast = Some(("JDBC 桥接已重启，驱动已重新加载".into(), false));
+                }
+                Err(e) => {
+                    self.status = e.clone();
+                    self.toast = Some((e, true));
+                }
+            }
+        }
+    }
+
+    pub(super) fn drain_responses(&mut self) {
+        let Some(responses) = self.bridge.as_ref().map(|b| b.drain()) else {
+            return;
+        };
+        for resp in responses {
+            let action = self.pending.remove(&resp.id);
+            if let Some(action) = action {
+                self.handle_response(resp, action);
+            }
+        }
+    }
+}

@@ -1,0 +1,156 @@
+//! 窗口外壳：标题栏、主区域与状态栏，以及表格网格的公共渲染工具。
+
+use super::*;
+
+use cpui::{IconName, Ui};
+
+use crate::app::{Workbench};
+use crate::model::{PendingAction, TabKind};
+
+/// Standard row height for database tables and metadata grids.
+pub const GRID_ROW_HEIGHT: f32 = 28.0;
+
+/// Declares a table cell with grid borders (vertical column divider and horizontal row divider).
+/// CPUI's `Table` draws an outer frame and a header separator, but not cell grid lines.
+pub fn grid_cell<R>(
+    row: &mut cpui::TableRow<'_, '_>,
+    last: bool,
+    content: impl FnOnce(&mut Ui<'_>) -> R,
+) -> R {
+    row.cell(|ui| {
+        ui.row().w_fill().h(GRID_ROW_HEIGHT).children(|ui| {
+            let result = ui.column().w_fill().h_fill().children(|ui| {
+                let result = ui.row().w_fill().h_fill().items_center().px(6).children(content);
+                ui.separator();
+                result
+            });
+            if !last {
+                ui.vertical_separator();
+            }
+            result
+        })
+    })
+}
+
+/// Single-layer window bar: menus on the left, window controls on the right,
+/// and empty space drags (double-click toggles maximize) the frameless window.
+pub fn title_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    let bg = ui.theme().background;
+    ui.row().w_fill().drag_window().bg(bg).px(4).py(2).children(|ui| {
+        ui.row().children(|ui| menu_bar(wb, ui));
+        ui.spacer();
+        ui.text("RustDB Workbench").text_sm().muted();
+        ui.spacer();
+        ui.row().gap(0).children(|ui| {
+            if ui.button("").icon(IconName::Minus).icon_only().ghost()
+                .w(36).tab_stop(false).tooltip("最小化").clicked()
+            {
+                ui.minimize_window();
+            }
+            let maximized = ui.window_maximized();
+            if ui.button("")
+                .icon(if maximized { IconName::WindowRestore } else { IconName::WindowMaximize })
+                .icon_only().ghost().w(36).tab_stop(false).maximize_button()
+                .tooltip(if maximized { "还原" } else { "最大化" }).clicked()
+            {
+                ui.set_window_maximized(!maximized);
+            }
+            if ui.button("").icon(IconName::Close).icon_only().ghost()
+                .w(36).tab_stop(false).tooltip("关闭").clicked()
+            {
+                ui.request_close();
+            }
+        });
+    });
+}
+
+pub fn is_active_sql_tab(wb: &Workbench) -> bool {
+    wb.tabs
+        .get(wb.active_tab)
+        .is_some_and(|t| matches!(t.kind, TabKind::SqlEditor(_)))
+}
+
+pub fn chrono_stamp() -> String {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs().to_string())
+        .unwrap_or_else(|_| "1".into())
+}
+
+pub fn main_area(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    let tab_list: Vec<(usize, String)> = wb.tabs.iter().map(|t| (t.id, t.title.clone())).collect();
+    let mut selected_id = wb.tabs.get(wb.active_tab).map(|t| t.id).unwrap_or(0);
+    let mut closed = None;
+    ui.tabs(&mut selected_id, &tab_list).closable(&mut closed);
+    if let Some(closed_id) = closed {
+        if let Some(pos) = wb.tabs.iter().position(|t| t.id == closed_id) {
+            wb.tabs.remove(pos);
+        }
+    }
+    wb.active_tab = resolve_active_index(&wb.tabs, wb.active_tab, selected_id);
+
+    let active_id = wb.tabs.get(wb.active_tab).map(|t| t.id);
+    if let Some(active_id) = active_id {
+        match &wb.tabs[wb.active_tab].kind {
+            TabKind::SqlEditor(_) => sql_editor::render(wb, active_id, ui),
+            TabKind::DataGrid(_) => data_grid::render(wb, active_id, ui),
+            TabKind::Structure(_) => structure::render(wb, active_id, ui),
+            TabKind::ObjectBrowser(_) => object_browser::render(wb, active_id, ui),
+            TabKind::ErDiagram(_) => er_diagram::render(wb, active_id, ui),
+            TabKind::Source(_) => source_view::render(wb, active_id, ui),
+            TabKind::Settings => settings::render(wb, ui),
+            TabKind::Connections => connections::render(wb, ui),
+            TabKind::History => history(wb, ui),
+            TabKind::About => about(wb, ui),
+        }
+    }
+}
+
+pub fn status_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    ui.row().w_fill().gap(12).px(10).py(4).children(|ui| {
+        let alive = wb.bridge.as_ref().map(|b| b.is_alive()).unwrap_or(false);
+        let dot = if alive {
+            "● JDBC 桥接运行中"
+        } else {
+            "○ JDBC 桥接未启动"
+        };
+        ui.text(dot).text_sm();
+        if !alive {
+            if let Some(err) = wb.bridge.as_ref().and_then(|b| b.last_error()) {
+                ui.text(err).text_sm().muted();
+            }
+        }
+        if let Some(db) = wb.active_conn_id().as_deref()
+            .and_then(|cid| wb.conn_database.get(cid))
+            .filter(|db| !db.is_empty())
+        {
+            ui.text(format!("数据库: {db}")).text_sm().muted();
+        }
+        ui.text(&wb.status).text_sm().muted();
+        // Long-running export / script execution has no other cancel affordance.
+        let busy = wb.pending.values().find_map(|action| match action {
+            PendingAction::ExportSql(conn_id) | PendingAction::ExecuteFile(conn_id) => {
+                Some(conn_id.clone())
+            }
+            _ => None,
+        });
+        if let Some(conn_id) = busy {
+            if ui.button("停止").icon(IconName::Stop).small().clicked() {
+                wb.cancel_query(&conn_id);
+            }
+        }
+        if let Some(conn_id) = wb.active_conn_id().filter(|id| wb.connected.contains(id)) {
+            let tx = if wb.is_auto_commit(&conn_id) { "自动提交" } else { "手动事务（未提交）" };
+            ui.text(tx).text_sm().muted();
+        }
+        ui.spacer();
+        ui.text(format!(
+            "Java {} · {} 驱动 · {} 连接",
+            wb.info.java_version,
+            wb.drivers.len(),
+            wb.connected.len()
+        ))
+        .text_sm()
+        .muted();
+    });
+}

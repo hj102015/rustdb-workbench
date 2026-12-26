@@ -1,0 +1,225 @@
+//! 数据页编辑、保存与大字段查看的界面流程测试。
+
+mod common;
+
+use common::*;
+
+#[test]
+fn data_grid_ctrl_s_generates_update_and_confirmation() {
+    let _iso = Isolated::new("data");
+    let mut wb = Workbench::new();
+    wb.conn_product.insert("test".into(), "MySQL".into());
+    wb.conn_quote.insert("test".into(), "`".into());
+    wb.connected.insert("test".into());
+    let mut drafts = std::collections::BTreeMap::new();
+    drafts.insert((0, 1), Some("Bob".into()));
+    wb.tabs = vec![Tab::new(0, "数据 · users", TabKind::DataGrid(DataTab {
+        conn_id: "test".into(),
+        catalog: Some("qiluoopen".into()),
+        table: "users".into(),
+        result: Some(QueryResult {
+            statements: vec![ResultSetBlock {
+                columns: vec![
+                    ColumnMeta { name: "id".into(), ..Default::default() },
+                    ColumnMeta { name: "name".into(), ..Default::default() },
+                ],
+                rows: vec![vec![Some("1".into()), Some("Alice".into())]],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        pk_columns: vec!["id".into()],
+        editing: true,
+        drafts,
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "保存 (Ctrl+S)", Some(Role::Button)));
+    let confirm = wb.confirm_sql.as_ref().expect("confirmation dialog SQL");
+    assert!(confirm.sql.contains("SET `name` = 'Bob'"), "{}", confirm.sql);
+    assert!(confirm.sql.contains("WHERE `id` = '1'"), "{}", confirm.sql);
+}
+
+#[test]
+fn data_grid_insert_and_delete_statements() {
+    let _iso = Isolated::new("data-insert");
+    let mut wb = Workbench::new();
+    wb.conn_quote.insert("test".into(), "`".into());
+    wb.connected.insert("test".into());
+    wb.tabs = vec![Tab::new(0, "数据 · users", TabKind::DataGrid(DataTab {
+        conn_id: "test".into(),
+        catalog: Some("qiluoopen".into()),
+        table: "users".into(),
+        result: Some(QueryResult {
+            statements: vec![ResultSetBlock {
+                columns: vec![
+                    ColumnMeta { name: "id".into(), ..Default::default() },
+                    ColumnMeta { name: "name".into(), ..Default::default() },
+                ],
+                rows: vec![vec![Some("1".into()), Some("Alice".into())]],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        pk_columns: vec!["id".into()],
+        editing: true,
+        new_rows: vec![vec![None, None]],
+        insert_drafts: [((0usize, 1usize), Some("Bob".to_string()))].into_iter().collect(),
+        deleted_rows: [0usize].into_iter().collect(),
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "保存 (Ctrl+S)", Some(Role::Button)));
+    let confirm = wb.confirm_sql.as_ref().expect("confirmation dialog SQL");
+    assert!(
+        confirm.sql.contains("INSERT INTO `qiluoopen`.`users` (`name`) VALUES ('Bob')"),
+        "{}",
+        confirm.sql
+    );
+    assert!(
+        confirm.sql.contains("DELETE FROM `qiluoopen`.`users` WHERE `id` = '1'"),
+        "{}",
+        confirm.sql
+    );
+}
+
+#[test]
+fn data_grid_tab_and_enter_move_the_cell_editor() {
+    let _iso = Isolated::new("data-keys");
+    let mut wb = Workbench::new();
+    wb.conn_quote.insert("test".into(), "`".into());
+    wb.tabs = vec![Tab::new(0, "数据 · users", TabKind::DataGrid(DataTab {
+        conn_id: "test".into(),
+        table: "users".into(),
+        result: Some(QueryResult {
+            statements: vec![ResultSetBlock {
+                columns: vec![
+                    ColumnMeta { name: "id".into(), ..Default::default() },
+                    ColumnMeta { name: "name".into(), ..Default::default() },
+                ],
+                rows: vec![
+                    vec![Some("1".into()), Some("Alice".into())],
+                    vec![Some("2".into()), Some("Carol".into())],
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        pk_columns: vec!["id".into()],
+        editing: true,
+        edit_cell: Some((0, 0)),
+        cell_input: "1".into(),
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+    let editor = |wb: &Workbench| match &wb.tabs[0].kind {
+        TabKind::DataGrid(g) => (g.edit_cell, g.cell_input.clone()),
+        _ => panic!("not a data grid"),
+    };
+    assert_eq!(editor(&wb), (Some((0, 0)), "1".into()));
+
+    // Tab commits and moves one column right.
+    ctx.input.keys.push(cpui::Key::Tab);
+    render(&mut ctx, &mut target, &mut wb);
+    assert_eq!(editor(&wb), (Some((0, 1)), "Alice".into()));
+
+    // Enter commits and moves one row down in the same column.
+    ctx.input.keys.push(cpui::Key::Enter);
+    render(&mut ctx, &mut target, &mut wb);
+    assert_eq!(editor(&wb), (Some((1, 1)), "Carol".into()));
+
+    // Shift+Enter moves back up.
+    ctx.input.shift = true;
+    ctx.input.keys.push(cpui::Key::Enter);
+    render(&mut ctx, &mut target, &mut wb);
+    ctx.input.shift = false;
+    assert_eq!(editor(&wb), (Some((0, 1)), "Alice".into()));
+
+    // Escape stops editing without touching the value.
+    ctx.input.keys.push(cpui::Key::Escape);
+    render(&mut ctx, &mut target, &mut wb);
+    assert_eq!(editor(&wb).0, None);
+    match &wb.tabs[0].kind {
+        TabKind::DataGrid(g) => assert!(g.drafts.is_empty()),
+        _ => panic!("not a data grid"),
+    }
+}
+
+#[test]
+fn refresh_with_unsaved_edits_asks_before_discarding() {
+    let _iso = Isolated::new("data-guard");
+    let mut wb = Workbench::new();
+    wb.conn_quote.insert("test".into(), "`".into());
+    let mut drafts = std::collections::BTreeMap::new();
+    drafts.insert((0, 1), Some("Bob".into()));
+    wb.tabs = vec![Tab::new(0, "数据 · users", TabKind::DataGrid(DataTab {
+        conn_id: "test".into(),
+        catalog: Some("qiluoopen".into()),
+        table: "users".into(),
+        result: Some(QueryResult {
+            statements: vec![ResultSetBlock {
+                columns: vec![
+                    ColumnMeta { name: "id".into(), ..Default::default() },
+                    ColumnMeta { name: "name".into(), ..Default::default() },
+                ],
+                rows: vec![vec![Some("1".into()), Some("Alice".into())]],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        pk_columns: vec!["id".into()],
+        editing: true,
+        drafts,
+        ..Default::default()
+    }))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "刷新", Some(Role::Button)));
+    assert!(wb.pending_data_reload.is_some(), "reload must wait for confirmation");
+    assert_eq!(
+        node_ids(&ctx, "放弃未保存的数据修改？", Some(Role::Dialog)).len(),
+        1,
+        "discard dialog must be visible"
+    );
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "放弃并继续", Some(Role::Button)));
+    assert!(wb.pending_data_reload.is_none());
+    match &wb.tabs[0].kind {
+        TabKind::DataGrid(g) => assert!(g.drafts.is_empty(), "edits must be dropped after confirming"),
+        _ => panic!("not a data grid"),
+    }
+}
+
+#[test]
+fn cell_view_dialog_shows_binary_toggle_and_closes() {
+    let _iso = Isolated::new("cell-view");
+    let mut wb = Workbench::new();
+    wb.cell_view = Some(rustdb_workbench::model::CellView {
+        conn_id: "c".into(),
+        table: "DOCS".into(),
+        column: "BIN".into(),
+        value: "48656c6c6f".into(),
+        binary: true,
+        length: 5,
+        hex_mode: true,
+        status: "二进制字段 · 5 字节".into(),
+        ..Default::default()
+    });
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "UTF-8 文本预览", Some(Role::Button)));
+    assert_eq!(wb.cell_view.as_ref().unwrap().hex_mode, false);
+    render(&mut ctx, &mut target, &mut wb);
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "关闭", Some(Role::Button)));
+    assert!(wb.cell_view.is_none());
+}
