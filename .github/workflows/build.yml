@@ -74,12 +74,30 @@ jobs:
         with:
           targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
       - uses: mlugg/setup-zig@v2
+        with:
+          # Pinned: this is the pair verified to build `ring` for aarch64.
+          version: 0.13.0
       - name: Install cargo-zigbuild
-        run: cargo install --locked cargo-zigbuild
+        run: cargo install --locked cargo-zigbuild --version 0.24.1
       - name: Build Java bridge jar
         run: bash scripts/build-java.sh
       - name: Cross compile release binary
         run: cargo zigbuild --release --target ${{ matrix.target }}
+      - name: Verify glibc symbol floor
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          BIN="target/${TARGET%.2.31}/release/rustdb-workbench"
+          # A dependency bump that pulls in a newer glibc symbol would silently break
+          # the "glibc 2.31" promise; fail the build instead of shipping it.
+          MAX=$(readelf -V "$BIN" | grep -oE 'GLIBC_2\.[0-9]+' | sort -Vu | tail -1)
+          echo "highest required symbol version: $MAX"
+          if readelf -V "$BIN" | grep -oE 'GLIBC_2\.[0-9]+' \
+              | awk -F. '$2 > 31 { found = 1 } END { exit !found }'; then
+            echo "::error::$BIN requires glibc newer than 2.31"
+            exit 1
+          fi
       - name: Package and archive
         env:
           # zigbuild keeps the `.2.31` suffix out of the target directory name.
