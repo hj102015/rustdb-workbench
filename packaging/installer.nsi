@@ -17,6 +17,10 @@
 !define PRODUCT_PUBLISHER "RustDB Workbench contributors"
 !define PRODUCT_WEBSITE "https://github.com/hj102015/rustdb-workbench"
 
+; APP_DIR may arrive with either separator; NSIS resolves File against the native
+; Windows separator, so normalize a forward-slash path to backslashes.
+!searchreplace APP_DIR_NATIVE "${APP_DIR}" "/" "\"
+
 Unicode true
 SetCompressor /SOLID lzma
 Name "${PRODUCT_NAME}"
@@ -38,11 +42,11 @@ Section "RustDB Workbench" SEC_MAIN
     SetShellVarContext all
     SetRegView 64
     SetOutPath "$INSTDIR"
-    File "/oname=rustdb-workbench.exe" "${APP_DIR}/rustdb-workbench.exe"
-    File "${APP_DIR}/jdbc-bridge.jar"
-    File "/nonfatal" "${APP_DIR}/JdbcBridge.java"
-    File "/nonfatal" "${APP_DIR}/README.md"
-    File "/nonfatal" "${APP_DIR}/LICENSE"
+    File "/oname=rustdb-workbench.exe" "${APP_DIR_NATIVE}\rustdb-workbench.exe"
+    File "${APP_DIR_NATIVE}\jdbc-bridge.jar"
+    File "/nonfatal" "${APP_DIR_NATIVE}\JdbcBridge.java"
+    File "/nonfatal" "${APP_DIR_NATIVE}\README.md"
+    File "/nonfatal" "${APP_DIR_NATIVE}\LICENSE"
 
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     WriteRegStr HKLM "Software\${PRODUCT_ID}" "InstallDir" "$INSTDIR"
