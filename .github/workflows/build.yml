@@ -80,8 +80,16 @@ jobs:
             choco install nsis -y --no-progress
           }
       - name: Build Java bridge and Windows x64 installer
-        shell: cmd
-        run: call scripts\build.bat
+        shell: pwsh
+        run: |
+          # 日志下载需要登录，所以失败时把末尾几行压成 annotation，便于远端定位。
+          $log = Join-Path $env:RUNNER_TEMP "windows-build.log"
+          cmd /c "scripts\build.bat" 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) {
+            $tail = (Get-Content $log -Tail 12) -join " | "
+            Write-Host "::error title=windows build::$tail"
+            exit 1
+          }
       - name: Smoke test Windows install and uninstall
         shell: pwsh
         run: |
