@@ -98,20 +98,6 @@ jobs:
         run: cargo install --locked cargo-zigbuild --version 0.24.1
       - name: Build Java bridge jar
         run: bash scripts/build-java.sh
-      - name: Point C dependencies at zig for cross builds
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          # `ring` 等带 C/汇编的 crate 走 cc crate；不显式指定时它会自己去找
-          # aarch64-linux-gnu-gcc，runner 上若装了就会和 zig 的 sysroot 混用，
-          # 最后在 zig 的 lld 链接阶段报一堆 undefined reference。
-          if [ "$TARGET" != "x86_64-unknown-linux-gnu.2.31" ]; then
-            var="$(echo "${TARGET%.2.31}" | tr '-' '_')"
-            echo "CC_${var}=zig cc -target ${TARGET}" >> "$GITHUB_ENV"
-            echo "AR_${var}=zig ar" >> "$GITHUB_ENV"
-            echo "CXX_${var}=zig c++ -target ${TARGET}" >> "$GITHUB_ENV"
-          fi
       - name: Cross compile release binary
         env:
           TARGET: ${{ matrix.target }}
@@ -124,9 +110,11 @@ jobs:
           # 不必下载几十 MB 的完整日志。注意必须关掉 -e，否则 grep 没命中会让脚本
           # 在这里直接退出，注解永远发不出来。
           set +e
-          detail="$(grep -aE 'error|Error|cannot|undefined|unable|not found' zigbuild.log | head -n 5 | tr '\n' ' ' | cut -c1-700)"
-          tailtxt="$(tail -n 4 zigbuild.log | tr '\n' ' ' | cut -c1-700)"
-          echo "::error title=zigbuild $TARGET::${detail:-无匹配的错误行} || 末尾: ${tailtxt}"
+          zver="$(zig version 2>&1 | head -1)"
+          cgcc="$(command -v aarch64-linux-gnu-gcc || echo none)"
+          detail="$(grep -aE 'error|Error|cannot|undefined|unable|not found' zigbuild.log | head -n 5 | tr '\n' ' ' | cut -c1-600)"
+          tailtxt="$(tail -n 4 zigbuild.log | tr '\n' ' ' | cut -c1-600)"
+          echo "::error title=zigbuild $TARGET::zig=${zver} cross-gcc=${cgcc} ${detail:-无匹配的错误行} || 末尾: ${tailtxt}"
           echo "--- toolchain ---"
           (command -v zig >/dev/null && zig version) || echo "zig not found"
           (command -v aarch64-linux-gnu-gcc >/dev/null && aarch64-linux-gnu-gcc --version | head -1) || echo "no aarch64-linux-gnu-gcc"
