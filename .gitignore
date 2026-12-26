@@ -4,3 +4,6 @@
 /dist/
 config.json
 *.log
+
+# 测试用 JDBC 驱动：体积较大且随驱动版本变化，由 scripts/test 说明与 CI 自行下载
+/resources/test-drivers/
