@@ -24,7 +24,7 @@ copy /y "%ROOT%\README.md" "%DIST%\" >nul
 if exist "%ROOT%\LICENSE" copy /y "%ROOT%\LICENSE" "%DIST%\" >nul
 echo Packaged: %DIST%
 
-rem 发布物必须是可安装、可卸载的 exe，不再额外制作 zip。
+rem The published artifact is an installable / uninstallable exe, not a zip.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\package-windows.ps1" -DistDir "%DIST%"
 if errorlevel 1 exit /b 1
 endlocal

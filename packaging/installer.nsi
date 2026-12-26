@@ -1,5 +1,7 @@
-; RustDB Workbench Windows 安装程序（NSIS）
-; 由 scripts/package-windows.ps1 传入 APP_DIR、VERSION、OUT_FILE。
+; RustDB Workbench Windows installer (NSIS).
+; APP_DIR / VERSION / OUT_FILE are passed in by scripts/package-windows.ps1.
+; Keep this file ASCII-only: makensis reads a BOM-less source as ANSI, so UTF-8
+; literals would end up garbled in installed shortcuts.
 !ifndef APP_DIR
 !error "APP_DIR is required"
 !endif
@@ -59,7 +61,7 @@ Section "RustDB Workbench" SEC_MAIN
 
     CreateDirectory "$SMPROGRAMS\${PRODUCT_NAME}"
     CreateShortcut "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk" "$INSTDIR\rustdb-workbench.exe"
-    CreateShortcut "$SMPROGRAMS\${PRODUCT_NAME}\卸载 ${PRODUCT_NAME}.lnk" "$INSTDIR\Uninstall.exe"
+    CreateShortcut "$SMPROGRAMS\${PRODUCT_NAME}\Uninstall ${PRODUCT_NAME}.lnk" "$INSTDIR\Uninstall.exe"
 SectionEnd
 
 Section "Uninstall"
@@ -72,7 +74,7 @@ Section "Uninstall"
     Delete "$INSTDIR\LICENSE"
     Delete "$INSTDIR\Uninstall.exe"
     Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
-    Delete "$SMPROGRAMS\${PRODUCT_NAME}\卸载 ${PRODUCT_NAME}.lnk"
+    Delete "$SMPROGRAMS\${PRODUCT_NAME}\Uninstall ${PRODUCT_NAME}.lnk"
     RMDir "$SMPROGRAMS\${PRODUCT_NAME}"
     RMDir "$INSTDIR"
     DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_ID}"
