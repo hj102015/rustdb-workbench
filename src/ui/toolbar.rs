@@ -148,7 +148,10 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
     }
 
     ui.row().w_fill().gap(8).px(10).py(6).children(|ui| {
-        if ui.button("新建连接").icon(IconName::Plus).clicked() {
+        if ui.button("新建连接").icon(IconName::Plus)
+            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::NewConnection, "新建连接"))
+            .clicked()
+        {
             wb.begin_new_connection(Vec::new());
             ui.open_dialog("connection");
         }
@@ -172,18 +175,23 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             if conn_choice != wb.active_conn_id().unwrap_or_default() {
                 if let Some(tab) = wb.tabs.get_mut(wb.active_tab) {
                     if let TabKind::SqlEditor(editor) = &mut tab.kind {
-                        editor.conn_id = Some(conn_choice);
+                        editor.conn_id = Some(conn_choice.clone());
                     }
                 }
+                wb.connect_if_needed(&conn_choice);
             }
         } else {
             ui.text("尚未配置连接").muted();
         }
 
-        if ui.button("新建查询").icon(IconName::FileCode).clicked() {
+        if ui.button("新建查询").icon(IconName::FileCode)
+            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::NewQuery, "新建查询"))
+            .clicked()
+        {
             wb.open_sql_tab(wb.active_conn_id(), String::new());
         }
         if ui.button("执行").icon(IconName::Play).primary()
+            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::RunSql, "执行 SQL"))
             .disabled(!is_active_sql_tab(wb)).clicked()
         {
             run_active_sql(wb);
@@ -200,6 +208,7 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             }
         }
         if ui.button("提交").small()
+            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::CommitTx, "提交事务"))
             .disabled(active_conn.is_none() || auto_commit).clicked()
         {
             if let Some(id) = &active_conn {
@@ -207,6 +216,7 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             }
         }
         if ui.button("回滚").small()
+            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::RollbackTx, "回滚事务"))
             .disabled(active_conn.is_none() || auto_commit).clicked()
         {
             if let Some(id) = &active_conn {
@@ -217,13 +227,20 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             wb.open_connections_tab();
         }
         ui.spacer();
-        if ui.button("设置").icon(IconName::Settings).clicked() {
+        if ui.button("设置").icon(IconName::Settings)
+            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::Settings, "设置 / JDBC 驱动"))
+            .clicked()
+        {
             wb.open_settings_tab();
         }
     });
 }
 
 pub fn run_active_sql(wb: &mut Workbench) {
+    run_active_sql_ex(wb, false);
+}
+
+pub fn run_active_sql_ex(wb: &mut Workbench, explain: bool) {
     let tab_id = wb.tabs.get(wb.active_tab).map(|t| t.id);
     let Some(tab_id) = tab_id else { return };
     let sql = match wb.tabs.get(tab_id) {
@@ -239,7 +256,7 @@ pub fn run_active_sql(wb: &mut Workbench) {
     } else {
         sql
     };
-    wb.send_sql(tab_id, chosen, false, false);
+    wb.send_sql(tab_id, chosen, false, explain);
 }
 
 /// CPUI's `tabs` selects by tab id, while `wb.active_tab` is an index into `wb.tabs`.

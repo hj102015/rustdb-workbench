@@ -29,6 +29,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Prepare H2 driver for JDBC end-to-end tests
+        run: |
+          set -euo pipefail
+          # Without a driver the end-to-end tests would silently skip, so fetch one here
+          # and make the skip a hard failure via RUSTDBWORKBENCH_REQUIRE_TEST_DRIVER.
+          mkdir -p resources/test-drivers
+          curl -fsSL --retry 3 -o resources/test-drivers/h2.jar \
+            https://repo1.maven.org/maven2/com/h2database/h2/2.2.224/h2-2.2.224.jar
+          ls -l resources/test-drivers/h2.jar
+          echo "RUSTDBWORKBENCH_TEST_DRIVER=$PWD/resources/test-drivers" >> "$GITHUB_ENV"
+          echo "RUSTDBWORKBENCH_REQUIRE_TEST_DRIVER=1" >> "$GITHUB_ENV"
       - name: cargo test
         run: cargo test
       - name: Java bridge self-test

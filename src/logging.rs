@@ -33,6 +33,11 @@ pub fn crash_log_path() -> PathBuf {
     log_dir().join("crash.log")
 }
 
+/// 供 `--help` 与「帮助 → 打开日志目录」展示的日志位置。
+pub fn log_hint() -> String {
+    log_dir().display().to_string()
+}
+
 /// Installs the panic hook and opens the run log. Safe to call more than once.
 pub fn init() {
     let dir = log_dir();

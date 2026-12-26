@@ -2,14 +2,16 @@
 //!
 //! CSV is read incrementally so large files can be sent to the JDBC bridge in
 //! batches without holding the whole file in memory. Excel/ODS sheets are loaded
-//! by `calamine` (necessarily in memory) and fed through the same batch interface.
+//! by `calamine` (necessarily in memory) but are still converted row by row, so
+//! only one batch of strings is alive at a time instead of a second full copy of
+//! the sheet.
 
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
-use calamine::{Data, Reader, open_workbook_auto};
+use calamine::{Data, Range, Reader, open_workbook_auto};
 use csv::{ByteRecord, ReaderBuilder};
 use encoding_rs::{Encoding, GB18030, UTF_8};
 
@@ -21,7 +23,12 @@ enum Source {
         encoding: &'static Encoding,
         strip_bom: bool,
     },
-    Memory(VecDeque<Row>),
+    /// A worksheet plus the next row to convert; cells are converted lazily so the
+    /// sheet is not duplicated as owned strings.
+    Sheet {
+        range: Range<Data>,
+        row: usize,
+    },
 }
 
 pub struct ImportSource {
@@ -115,24 +122,7 @@ impl ImportSource {
         let range = workbook
             .worksheet_range(&selected)
             .map_err(|e| format!("读取工作表 {selected} 失败: {e}"))?;
-        let mut rows: VecDeque<Row> = range
-            .rows()
-            .map(|row| row.iter().map(excel_cell).collect())
-            .filter(|row: &Row| row.iter().any(|v| v.as_deref().is_some_and(|s| !s.trim().is_empty())))
-            .collect();
-        let headers = if has_header {
-            rows.pop_front().unwrap_or_default().into_iter().flatten().collect()
-        } else {
-            Vec::new()
-        };
-        let preview: Vec<Row> = rows.iter().take(8).cloned().collect();
-        let width = preview.iter().map(|r| r.len()).max().unwrap_or(0);
-        let headers = if headers.is_empty() {
-            (1..=width.max(if has_header { 1 } else { 0 })).map(|i| format!("列{i}")).collect()
-        } else {
-            headers
-        };
-        Ok(Self {
+        let mut src = Self {
             path: path.to_string_lossy().into_owned(),
             file_name,
             sheets,
@@ -140,13 +130,15 @@ impl ImportSource {
             delimiter: b',',
             has_header,
             encoding_label: "Excel".into(),
-            headers,
-            preview,
-            buffer: rows,
-            source: Source::Memory(VecDeque::new()),
-            exhausted: true,
+            headers: Vec::new(),
+            preview: Vec::new(),
+            buffer: VecDeque::new(),
+            source: Source::Sheet { range, row: 0 },
+            exhausted: false,
             rows_read: 0,
-        })
+        };
+        src.init_headers()?;
+        Ok(src)
     }
 
     fn init_headers(&mut self) -> Result<(), String> {
@@ -181,7 +173,7 @@ impl ImportSource {
 
     fn read_raw_row(&mut self) -> Result<Option<Row>, String> {
         loop {
-            let row = match &mut self.source {
+            let row: Option<Row> = match &mut self.source {
                 Source::Csv {
                     reader,
                     encoding,
@@ -217,7 +209,20 @@ impl ImportSource {
                         }
                     }
                 }
-                Source::Memory(rows) => rows.pop_front(),
+                Source::Sheet { range, row } => {
+                    let (height, width) = range.get_size();
+                    if *row >= height {
+                        None
+                    } else {
+                        let r = *row;
+                        *row += 1;
+                        Some(
+                            (0..width)
+                                .map(|c| range.get((r, c)).and_then(excel_cell))
+                                .collect(),
+                        )
+                    }
+                }
             };
             match row {
                 Some(r) => {

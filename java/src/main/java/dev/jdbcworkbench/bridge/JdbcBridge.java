@@ -123,6 +123,24 @@ public final class JdbcBridge {
         check(failures, "no limit",
                 "SELECT * FROM t",
                 Session.pagedQueryFor("mysql", 8, "SELECT * FROM t", "", 0, 0));
+        check(failures, "dameng uses offset fetch",
+                "SELECT * FROM t ORDER BY id OFFSET 5 ROWS FETCH NEXT 10 ROWS ONLY",
+                Session.pagedQueryFor("DM DBMS", 8, "SELECT * FROM t", "id", 10, 5));
+        check(failures, "gbase 8s uses first skip",
+                "SELECT FIRST 10 SKIP 5 * FROM (SELECT * FROM t ORDER BY id) paged_q",
+                Session.pagedQueryFor("GBase 8s", 11, "SELECT * FROM t", "id", 10, 5));
+        check(failures, "kingbase uses limit",
+                "SELECT * FROM t ORDER BY id LIMIT 10 OFFSET 5",
+                Session.pagedQueryFor("KingbaseES", 8, "SELECT * FROM t", "id", 10, 5));
+
+        // --- dialect classification -------------------------------------------------
+        check(failures, "dameng dialect", "dameng", Session.dialectFor("DM DBMS"));
+        check(failures, "kingbase dialect", "postgres", Session.dialectFor("KingbaseES"));
+        check(failures, "opengauss dialect", "postgres", Session.dialectFor("openGauss"));
+        check(failures, "oscar dialect", "postgres", Session.dialectFor("Oscar"));
+        check(failures, "oceanbase dialect", "mysql", Session.dialectFor("OceanBase"));
+        check(failures, "gbase 8s dialect", "informix", Session.dialectFor("GBase 8s"));
+        check(failures, "gbase 8a dialect", "mysql", Session.dialectFor("GBase 8a"));
 
         // --- read-only guard --------------------------------------------------------
         check(failures, "select allowed", "true",
@@ -139,6 +157,14 @@ public final class JdbcBridge {
                 String.valueOf(Session.isSelectOnly("SELECT * INTO t2 FROM t")));
         check(failures, "show allowed", "true",
                 String.valueOf(Session.isSelectOnly("SHOW TABLES")));
+        check(failures, "explain analyze options blocked", "false",
+                String.valueOf(Session.isSelectOnly("EXPLAIN (ANALYZE, BUFFERS) DELETE FROM t")));
+        check(failures, "select for update blocked", "false",
+                String.valueOf(Session.isSelectOnly("SELECT * FROM t FOR UPDATE")));
+        check(failures, "hash comment ignored", "true",
+                String.valueOf(Session.isSelectOnly("# DROP TABLE t\nSELECT 1")));
+        check(failures, "bracket identifier ignored", "true",
+                String.valueOf(Session.isSelectOnly("SELECT [DROP] FROM [UPDATE]")));
 
         // --- statement splitting ----------------------------------------------------
         check(failures, "split two", "2",
@@ -372,6 +398,14 @@ public final class JdbcBridge {
             sessions.put(sessionId, session);
             return session.summary();
         }
+        if ("sql_classify".equals(cmd)) {
+            return classifySql(Json.asString(p.get("sql"), ""));
+        }
+        if ("dialect_info".equals(cmd)) {
+            Map<String, Object> out = Json.map();
+            out.put("dialect", Session.dialectFor(Json.asString(p.get("product"), "")));
+            return out;
+        }
         Session s = requireSession(p);
         if ("disconnect".equals(cmd)) {
             String sessionId = Json.asString(p.get("session"), "default");
@@ -492,6 +526,21 @@ public final class JdbcBridge {
                     Json.asLong(p.get("timeout"), 30));
         }
         throw new IllegalArgumentException("Unknown command: " + cmd);
+    }
+
+    /** Authoritative read-only classification exposed for cross-language conformance tests. */
+    private Map<String, Object> classifySql(String sql) {
+        List<Object> flags = new ArrayList<Object>();
+        boolean readonly = true;
+        for (String stmt : Session.splitStatements(sql)) {
+            boolean ok = Session.isSelectOnly(stmt);
+            flags.add(ok);
+            readonly &= ok;
+        }
+        Map<String, Object> out = Json.map();
+        out.put("readonly", readonly);
+        out.put("statements", flags);
+        return out;
     }
 
     private Session requireSession(Map<String, Object> p) {
@@ -1064,9 +1113,48 @@ public final class JdbcBridge {
         String url;
         /** Lower-cased `DatabaseMetaData.getDatabaseProductName()`; drives dialect choices. */
         String product = "";
+        String dialect = D_GENERIC;
         int majorVersion = 0;
         /** Statement currently executing, so `cancel` can interrupt it from another thread. */
         volatile Statement running;
+
+        static final String D_MYSQL = "mysql";
+        static final String D_PG = "postgres";
+        static final String D_ORACLE = "oracle";
+        static final String D_DAMENG = "dameng";
+        static final String D_SQLSERVER = "sqlserver";
+        static final String D_DB2 = "db2";
+        static final String D_INFORMIX = "informix";
+        static final String D_SQLITE = "sqlite";
+        static final String D_H2 = "h2";
+        static final String D_CLICKHOUSE = "clickhouse";
+        static final String D_GENERIC = "generic";
+
+        /** 单条多值 INSERT 的字节上限：宽表按行数切批会拼出超大语句。 */
+        static final int MAX_INSERT_BYTES = 1 << 20;
+
+        /** Mirrors Rust `dialect::dialect_for_product` so both sides classify drivers alike. */
+        static String dialectFor(String name) {
+            String p = name == null ? "" : name.toLowerCase(Locale.ROOT);
+            if (p.contains("gbase 8s") || p.contains("informix")) return D_INFORMIX;
+            if (p.contains("dameng") || p.contains("dm dbms") || p.contains("dmdbms")) return D_DAMENG;
+            if (p.contains("xugu")) return D_ORACLE;
+            if (p.contains("gbase 8c")) return D_PG;
+            if (p.contains("postgres") || p.contains("opengauss") || p.contains("gaussdb")
+                    || p.contains("kingbase") || p.contains("oscar") || p.contains("greenplum")
+                    || (p.contains("polardb") && p.contains("pg"))) return D_PG;
+            if (p.contains("oceanbase") || p.contains("tidb") || p.contains("doris")
+                    || p.contains("starrocks") || p.contains("tdsql") || p.contains("gbase")
+                    || p.contains("mysql") || p.contains("mariadb")) return D_MYSQL;
+            if (p.contains("oracle")) return D_ORACLE;
+            if (p.contains("microsoft") || p.contains("sql server") || p.contains("sqlserver")
+                    || p.contains("sybase")) return D_SQLSERVER;
+            if (p.contains("db2")) return D_DB2;
+            if (p.contains("sqlite")) return D_SQLITE;
+            if (p.contains("h2")) return D_H2;
+            if (p.contains("clickhouse")) return D_CLICKHOUSE;
+            return D_GENERIC;
+        }
 
         Session(DriverRegistry registry, ExecutorService timeoutExecutor) {
             this.id = "session";
@@ -1113,6 +1201,7 @@ public final class JdbcBridge {
                 DatabaseMetaData md = conn.getMetaData();
                 String name = md.getDatabaseProductName();
                 product = name == null ? "" : name.toLowerCase(Locale.ROOT);
+                dialect = dialectFor(product);
                 majorVersion = md.getDatabaseMajorVersion();
             } catch (Throwable ignored) {
                 // Dialect detection is best effort.
@@ -1189,6 +1278,7 @@ public final class JdbcBridge {
             m.put("driverVersion", md.getDriverVersion());
             m.put("dbProduct", md.getDatabaseProductName());
             m.put("dbVersion", md.getDatabaseProductVersion());
+            m.put("dialect", dialect);
             m.put("identifierQuote", safe(md::getIdentifierQuoteString));
             m.put("supportsTransactions", safe(md::supportsTransactions));
             return m;
@@ -1244,9 +1334,9 @@ public final class JdbcBridge {
                 }
                 if (!switched) {
                     String sql;
-                    if (product.contains("postgres")) {
+                    if (D_PG.equals(dialect)) {
                         sql = "SET search_path TO " + quoteSimple(schema, quote);
-                    } else if (product.contains("oracle")) {
+                    } else if (D_ORACLE.equals(dialect) || D_DAMENG.equals(dialect)) {
                         sql = "ALTER SESSION SET CURRENT_SCHEMA = " + schema;
                     } else {
                         sql = "USE " + quoteSimple(schema, quote);
@@ -1400,16 +1490,14 @@ public final class JdbcBridge {
 
         /** Returns a dialect-specific metadata query: name, rows, bytes, comment. */
         private String statsQuery(String catalog, String schema) {
-            if (product.contains("mysql") || product.contains("mariadb")) {
+            if (D_MYSQL.equals(dialect)) {
                 String db = catalog != null && !catalog.isEmpty() ? catalog : schema;
                 if (db == null || db.isEmpty()) return null;
                 return "SELECT TABLE_NAME, TABLE_ROWS, "
                         + "COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0), TABLE_COMMENT "
                         + "FROM information_schema.TABLES WHERE TABLE_SCHEMA = " + quoteLiteral(db);
             }
-            if (product.contains("postgres") || product.contains("opengauss")
-                    || product.contains("gaussdb") || product.contains("kingbase")
-                    || product.contains("greenplum")) {
+            if (D_PG.equals(dialect)) {
                 // A Catalog node has no schema; fall back to the connection's current schema
                 // (usually public) instead of skipping the estimates entirely.
                 String sch = schema != null && !schema.isEmpty()
@@ -1422,7 +1510,7 @@ public final class JdbcBridge {
                         + "WHERE n.nspname = " + sch
                         + " AND c.relkind IN ('r', 'p', 'v', 'm', 'f')";
             }
-            if (product.contains("oracle") || product.contains("dameng")) {
+            if (D_ORACLE.equals(dialect) || D_DAMENG.equals(dialect)) {
                 String owner = schema != null && !schema.isEmpty() ? schema : catalog;
                 if (owner == null || owner.isEmpty()) return null;
                 return "SELECT t.TABLE_NAME, t.NUM_ROWS, t.BLOCKS * 8192, c.COMMENTS "
@@ -1430,8 +1518,11 @@ public final class JdbcBridge {
                         + "ON c.OWNER = t.OWNER AND c.TABLE_NAME = t.TABLE_NAME "
                         + "WHERE t.OWNER = " + quoteLiteral(owner);
             }
-            if (product.contains("microsoft") || product.contains("sql server")
-                    || product.contains("sqlserver")) {
+            if (D_INFORMIX.equals(dialect)) {
+                return "SELECT tabname, nrows, pagesize * pages, NULL FROM systables"
+                        + " WHERE tabid > 1 AND tabtype = 'T'";
+            }
+            if (D_SQLSERVER.equals(dialect)) {
                 String sch = schema != null && !schema.isEmpty() ? schema : "dbo";
                 return "SELECT t.name, "
                         + "SUM(CASE WHEN ps.index_id IN (0, 1) THEN ps.row_count ELSE 0 END), "
@@ -1447,7 +1538,7 @@ public final class JdbcBridge {
                                 ? " AND DB_NAME() = " + quoteLiteral(catalog) : "")
                         + " GROUP BY t.name, ep.value";
             }
-            if (product.contains("h2")) {
+            if (D_H2.equals(dialect)) {
                 String sch = schema != null && !schema.isEmpty() ? schema : "PUBLIC";
                 return "SELECT TABLE_NAME, ROW_COUNT_ESTIMATE, NULL, REMARKS "
                         + "FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = " + quoteLiteral(sch);
@@ -1525,14 +1616,14 @@ public final class JdbcBridge {
                 Statement st = conn.createStatement();
                 try {
                     String sql;
-                    if (product.contains("oracle")) {
+                    if (D_ORACLE.equals(dialect) || D_DAMENG.equals(dialect)) {
                         String owner = schema != null ? schema : catalog;
                         sql = "SELECT TRIGGER_NAME, TABLE_NAME FROM ALL_TRIGGERS"
                                 + (owner != null && !owner.isEmpty()
                                     ? " WHERE OWNER = '" + escapeLiteral(owner) + "'" : "");
-                    } else if (product.contains("microsoft") || product.contains("sql server")) {
+                    } else if (D_SQLSERVER.equals(dialect)) {
                         sql = "SELECT name, OBJECT_NAME(parent_id) FROM sys.triggers";
-                    } else if (product.contains("postgres")) {
+                    } else if (D_PG.equals(dialect)) {
                         sql = "SELECT t.tgname, c.relname FROM pg_trigger t"
                                 + " JOIN pg_class c ON c.oid = t.tgrelid"
                                 + " JOIN pg_namespace n ON n.oid = c.relnamespace"
@@ -1564,9 +1655,15 @@ public final class JdbcBridge {
             }
         }
 
+        /** Union of Rust `dialect::COMMON_SYSTEM_SCHEMAS` and every dialect's system schemas. */
         private static final Set<String> SYSTEM_SCHEMAS = new HashSet<String>(Arrays.asList(
                 "INFORMATION_SCHEMA", "SYS", "SYSTEM", "SYSCAT", "SYSIBM", "PG_CATALOG",
-                "PG_TOAST", "PERFORMANCE_SCHEMA", "MYSQL", "SQLJ", "SQLITE_MASTER"));
+                "PG_TOAST", "PG_TOAST_TEMP_REL", "PG_TEMP", "SYS_CATALOG", "GUEST",
+                "PERFORMANCE_SCHEMA", "MYSQL", "SQLJ", "SQLITE_MASTER", "OCEANBASE",
+                "SYSAUX", "OUTLN", "DBSNMP", "XDB", "AUDSYS", "APPQOSSYS",
+                "GSMADMIN_INTERNAL", "CTXSYS", "MDSYS", "ORDSYS", "WMSYS",
+                "SYSDBA", "SYSAUDITOR", "SYSSSO", "SYSMANAGER",
+                "SYSMASTER", "SYSUSER", "INFORMIX"));
 
         private static boolean isSystemSchema(String schema) {
             return schema != null && !schema.isEmpty()
@@ -1828,12 +1925,12 @@ public final class JdbcBridge {
             String q = quoteIdent(catalog, schema, name);
             boolean found = false;
             try {
-                if (product.contains("microsoft") || product.contains("sql server")) {
+                if (D_SQLSERVER.equals(dialect)) {
                     sqlText.append(queryOneString(
                             "SELECT OBJECT_DEFINITION(OBJECT_ID('" + escapeLiteral(qualifiedName(catalog, schema, name)) + "'))",
                             "OBJECT_DEFINITION"));
                     found = sqlText.length() > 0;
-                } else if (product.contains("oracle")) {
+                } else if (D_ORACLE.equals(dialect) || D_DAMENG.equals(dialect)) {
                     String owner = schema != null ? schema : catalog;
                     String where = " WHERE NAME = '" + escapeLiteral(name) + "'"
                             + (owner != null && !owner.isEmpty()
@@ -1849,7 +1946,7 @@ public final class JdbcBridge {
                             found = sqlText.length() > 0;
                         } finally { rs.close(); }
                     } finally { st.close(); }
-                } else if (product.contains("postgres")) {
+                } else if (D_PG.equals(dialect)) {
                     if (kind.equals("TRIGGER")) {
                         sqlText.append(queryOneString("SELECT pg_get_triggerdef(t.oid)"
                                 + " FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid"
@@ -1867,7 +1964,7 @@ public final class JdbcBridge {
                                 "pg_get_functiondef"));
                     }
                     found = sqlText.length() > 0;
-                } else if (product.contains("mariadb") || product.contains("mysql")) {
+                } else if (D_MYSQL.equals(dialect)) {
                     sqlText.append(queryOneString("SHOW CREATE " + kind + " " + q, null));
                     found = sqlText.length() > 0;
                 }
@@ -2118,7 +2215,7 @@ public final class JdbcBridge {
             running = st;
             try {
                 try {
-                    st.setFetchSize(product.contains("mysql") ? Integer.MIN_VALUE : 1000);
+                    st.setFetchSize(D_MYSQL.equals(dialect) ? Integer.MIN_VALUE : 1000);
                 } catch (Throwable ignored) {}
                 ResultSet rs = st.executeQuery("SELECT * FROM " + q);
                 try {
@@ -2468,9 +2565,9 @@ public final class JdbcBridge {
         private String addIfNotExists(String sql) {
             String s = sql == null ? "" : sql.trim();
             if (s.isEmpty() || s.toUpperCase(Locale.ROOT).contains("IF NOT EXISTS")) return s;
-            boolean supported = product.contains("mysql") || product.contains("mariadb")
-                    || product.contains("postgres") || product.contains("sqlite")
-                    || product.contains("h2") || product.contains("clickhouse");
+            boolean supported = D_MYSQL.equals(dialect) || D_PG.equals(dialect)
+                    || D_DAMENG.equals(dialect) || D_SQLITE.equals(dialect)
+                    || D_H2.equals(dialect) || D_CLICKHOUSE.equals(dialect);
             if (!supported) return s;
             String upper = s.toUpperCase(Locale.ROOT);
             for (String prefix : new String[] { "CREATE TABLE", "CREATE VIEW" }) {
@@ -2492,7 +2589,7 @@ public final class JdbcBridge {
             running = st;
             try {
                 try {
-                    st.setFetchSize(product.contains("mysql") ? Integer.MIN_VALUE : 1000);
+                    st.setFetchSize(D_MYSQL.equals(dialect) ? Integer.MIN_VALUE : 1000);
                 } catch (Throwable ignored) {
                     // Drivers without streaming support fall back to their default.
                 }
@@ -2518,7 +2615,10 @@ public final class JdbcBridge {
                         batch.append(')');
                         pending++;
                         rows++;
-                        if (pending >= batchSize) {
+                        // 行数不是可靠的切批依据：宽表（大 CLOB / 多列文本）时几百行就能拼出
+                        // 上兆字节的单条 INSERT，会被 max_allowed_packet、中间件之类拒掉，
+                        // 所以这里同时按字节上限切批。
+                        if (pending >= batchSize || batch.length() >= MAX_INSERT_BYTES) {
                             out.write(head);
                             out.write(batch.toString());
                             out.write(";\n");
@@ -2547,8 +2647,8 @@ public final class JdbcBridge {
             if (value == null) return "NULL";
             if (value instanceof byte[]) return hexLiteral((byte[]) value);
             if (value instanceof Boolean) {
-                boolean word = product.contains("postgres") || product.contains("h2")
-                        || product.contains("sqlite");
+                boolean word = D_PG.equals(dialect) || D_H2.equals(dialect)
+                        || D_SQLITE.equals(dialect);
                 if (word) return ((Boolean) value) ? "TRUE" : "FALSE";
                 return ((Boolean) value) ? "1" : "0";
             }
@@ -2580,9 +2680,9 @@ public final class JdbcBridge {
 
         private String hexLiteral(byte[] bytes) {
             String hex = hex(bytes);
-            if (product.contains("sqlserver")) return "0x" + hex;
-            if (product.contains("oracle")) return "HEXTORAW('" + hex + "')";
-            if (product.contains("postgres")) return "'\\x" + hex + "'";
+            if (D_SQLSERVER.equals(dialect) || D_MYSQL.equals(dialect)) return "0x" + hex;
+            if (D_ORACLE.equals(dialect) || D_DAMENG.equals(dialect)) return "HEXTORAW('" + hex + "')";
+            if (D_PG.equals(dialect)) return "'\\x" + hex + "'";
             return "X'" + hex + "'";
         }
 
@@ -2684,7 +2784,8 @@ public final class JdbcBridge {
             if (limit <= 0) {
                 return ordered;
             }
-            if (product.contains("oracle")) {
+            String dialect = dialectFor(product);
+            if (D_ORACLE.equals(dialect)) {
                 if (majorVersion >= 12) {
                     // Oracle 12c+ supports the standard row limiting clause.
                     return ordered + " OFFSET " + offset + " ROWS FETCH NEXT " + limit + " ROWS ONLY";
@@ -2698,13 +2799,19 @@ public final class JdbcBridge {
                 return "SELECT * FROM (SELECT inner_q.*, ROWNUM rn_limit FROM (" + inner
                         + ") inner_q WHERE ROWNUM <= " + (offset + limit) + ") WHERE rn_limit > " + offset;
             }
-            if (product.contains("microsoft") || product.contains("sql server")) {
+            if (D_DAMENG.equals(dialect) || D_DB2.equals(dialect)) {
+                // DM8 and DB2 support the SQL standard row limiting clause.
+                return ordered + " OFFSET " + offset + " ROWS FETCH NEXT " + limit + " ROWS ONLY";
+            }
+            if (D_SQLSERVER.equals(dialect)) {
                 // OFFSET/FETCH requires an ORDER BY on SQL Server 2012+.
                 return ordered + (hasOrder ? "" : " ORDER BY (SELECT NULL)")
                         + " OFFSET " + offset + " ROWS FETCH NEXT " + limit + " ROWS ONLY";
             }
-            if (product.contains("db2")) {
-                return ordered + " OFFSET " + offset + " ROWS FETCH NEXT " + limit + " ROWS ONLY";
+            if (D_INFORMIX.equals(dialect)) {
+                // GBase 8s / Informix uses FIRST ... SKIP ... on the outer derived table.
+                return "SELECT FIRST " + limit + " SKIP " + offset + " * FROM ("
+                        + ordered + ") paged_q";
             }
             return ordered + " LIMIT " + limit + (offset > 0 ? " OFFSET " + offset : "");
         }
@@ -2712,7 +2819,7 @@ public final class JdbcBridge {
         Map<String, Object> explain(String sql, long timeout) throws SQLException {
             String trimmed = sql.trim();
             while (trimmed.endsWith(";")) trimmed = trimmed.substring(0, trimmed.length() - 1).trim();
-            if (product.contains("oracle")) {
+            if (D_ORACLE.equals(dialect)) {
                 executeSql("EXPLAIN PLAN FOR " + trimmed, 10, timeout, 0, false, false, false);
                 try {
                     return executeSql("SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY())",
@@ -2722,7 +2829,12 @@ public final class JdbcBridge {
                             + e.getMessage(), e.getSQLState(), e.getErrorCode());
                 }
             }
-            if (product.contains("microsoft") || product.contains("sql server")) {
+            if (D_DAMENG.equals(dialect)) {
+                // DM8 reports its plan as a single-column result set (and also supports
+                // EXPLAIN PLAN FOR + DBMS_XPLAN.DISPLAY in Oracle compatibility mode).
+                return executeSql("EXPLAIN " + trimmed, 200, timeout, 100, false, false, true);
+            }
+            if (D_SQLSERVER.equals(dialect)) {
                 throw new SQLException("SQL Server 暂不支持一键执行计划，请用 SET SHOWPLAN_ALL ON 批处理查看");
             }
             return executeSql("EXPLAIN " + trimmed, 200, timeout, 100, false, false, true);
@@ -2962,8 +3074,9 @@ public final class JdbcBridge {
                     }
                     continue;
                 }
-                if (c == '-' && next == '-') { i++; lineComment = true; continue; }
+                if ((c == '-' && next == '-') || c == '#') { if (c == '-') i++; lineComment = true; continue; }
                 if (c == '/' && next == '*') { i++; blockComment = true; continue; }
+                if (c == '[') { quote = ']'; continue; }
                 if (c == '\'' || c == '"' || c == '`') { quote = c; continue; }
                 if (Character.isLetter(c) && c < 128) {
                     int start = i;
@@ -2985,19 +3098,19 @@ public final class JdbcBridge {
             }
             String first = words.get(0);
             if ("EXPLAIN".equals(first)) {
-                // PostgreSQL's EXPLAIN ANALYZE executes the statement for real.
-                return words.size() < 2 || !"ANALYZE".equals(words.get(1));
-            }
-            if ("WITH".equals(first)) {
-                // A CTE may terminate in INSERT / UPDATE / DELETE / MERGE.
+                // EXPLAIN ANALYZE / EXPLAIN (ANALYZE ...) actually executes the statement.
                 for (String w : words) {
-                    if (WRITE_KEYWORDS.contains(w)) return false;
+                    if ("ANALYZE".equals(w) || "ANALYSE".equals(w)) return false;
                 }
                 return true;
             }
-            if ("SELECT".equals(first)) {
-                // `SELECT ... INTO new_table` creates a table.
-                return !words.contains("INTO");
+            if ("WITH".equals(first) || "SELECT".equals(first)) {
+                // A CTE may terminate in a write; SELECT ... INTO creates a table
+                // and FOR UPDATE / FOR SHARE acquire row locks.
+                for (String w : words) {
+                    if ("INTO".equals(w) || WRITE_KEYWORDS.contains(w)) return false;
+                }
+                return true;
             }
             return "SHOW".equals(first) || "DESCRIBE".equals(first) || "DESC".equals(first)
                     || "PRAGMA".equals(first) || "VALUES".equals(first);
@@ -3031,8 +3144,9 @@ public final class JdbcBridge {
                     }
                     continue;
                 }
-                if (c == '-' && next == '-') { lineComment = true; cur.append(c); continue; }
+                if ((c == '-' && next == '-') || c == '#') { lineComment = true; cur.append(c); continue; }
                 if (c == '/' && next == '*') { blockComment = true; cur.append(c); continue; }
+                if (c == '[') { quote = ']'; cur.append(c); continue; }
                 if (c == '\'' || c == '"' || c == '`') { quote = c; cur.append(c); continue; }
                 if (c == ';') {
                     String piece = stripComments(cur.toString()).trim();
@@ -3071,8 +3185,9 @@ public final class JdbcBridge {
                     }
                     continue;
                 }
-                if (c == '-' && next == '-') { line = true; i++; continue; }
+                if ((c == '-' && next == '-') || c == '#') { if (c == '-') i++; line = true; continue; }
                 if (c == '/' && next == '*') { block = true; i++; continue; }
+                if (c == '[') { quote = ']'; sb.append(c); continue; }
                 if (c == '\'' || c == '"' || c == '`') { quote = c; sb.append(c); continue; }
                 sb.append(c);
             }

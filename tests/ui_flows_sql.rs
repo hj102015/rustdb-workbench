@@ -292,3 +292,57 @@ fn sql_editor_database_selector_switches_active_database() {
     assert_eq!(wb.conn_database.get("c").map(String::as_str), Some("db2"));
     assert!(wb.status.contains("正在切换数据库 db2"), "{}", wb.status);
 }
+
+#[test]
+fn sql_editor_shows_database_selector_and_connects_on_selection() {
+    let _iso = Isolated::new("sql-connect");
+    let mut wb = Workbench::new();
+    wb.bridge = None;
+    wb.config.connections = vec![
+        ConnectionProfile {
+            id: "c".into(),
+            name: "订单库".into(),
+            url: "jdbc:mysql://127.0.0.1:3306/orders".into(),
+            ..Default::default()
+        },
+        ConnectionProfile {
+            id: "d".into(),
+            name: "分析库".into(),
+            url: "jdbc:mysql://127.0.0.1:3306/analytics".into(),
+            ..Default::default()
+        },
+    ];
+    wb.tabs = vec![Tab::new(0, "SQL", TabKind::SqlEditor(SqlTab::default()))];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    // The database selector is always visible, even before metadata arrives.
+    let combos: Vec<(NodeId, Option<String>)> = ctx.accessibility().nodes.into_iter()
+        .filter(|(_, n)| n.role() == Role::ComboBox)
+        .map(|(id, n)| (id, n.value().map(str::to_string)))
+        .collect();
+    assert_eq!(combos.len(), 3, "{combos:?}");
+    assert_eq!(combos[2].1.as_deref(), Some("（连接后可选）"));
+
+    // Selecting via the global toolbar must actually connect, not just set editor.conn_id.
+    assert!(click(&mut ctx, &mut target, &mut wb, combos[0].0));
+    wb.status = "初始".into();
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "订单库", Some(Role::ListBoxOption)));
+    assert_eq!(wb.status, "Java JDBC 桥接未启动");
+    match &wb.tabs[0].kind {
+        TabKind::SqlEditor(e) => assert_eq!(e.conn_id.as_deref(), Some("c")),
+        _ => panic!("not sql tab"),
+    }
+
+    // Selecting via the SQL editor's own connection selector also connects.
+    wb.status = "初始".into();
+    let combos: Vec<NodeId> = ctx.accessibility().nodes.into_iter()
+        .filter(|(_, n)| n.role() == Role::ComboBox)
+        .map(|(id, _)| id)
+        .collect();
+    assert!(click(&mut ctx, &mut target, &mut wb, combos[1]));
+    assert!(click_label(&mut ctx, &mut target, &mut wb, "分析库", Some(Role::ListBoxOption)));
+    assert_eq!(wb.status, "Java JDBC 桥接未启动");
+    assert!(node_ids(&ctx, "连接", Some(Role::Button)).len() >= 1);
+}

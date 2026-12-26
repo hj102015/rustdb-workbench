@@ -1,0 +1,468 @@
+//! 常用功能快捷键：动作清单、默认绑定、自定义解析与全局派发。
+//!
+//! 绑定以 [`cpui::Shortcut::to_text`] 的规范形式（`mod-shift-s` 等）保存在
+//! `config.json` 的 `settings.keybindings` 中；`mod` 在 macOS 上是 Command，
+//! 其他平台上是 Control，因此一套默认配置可跨平台使用。缺省项使用内置默认值，
+//! 空字符串表示显式禁用该动作的快捷键。
+
+use std::collections::BTreeMap;
+
+use cpui::{Element, Key, KeyCode, MenuItem, Shortcut, Ui};
+
+use crate::app::Workbench;
+use crate::config::Settings;
+use crate::ui::shell::is_active_sql_tab;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Action {
+    NewConnection,
+    NewQuery,
+    OpenSqlFile,
+    SaveSqlFile,
+    RunSql,
+    ExplainSql,
+    FormatSql,
+    SqlCompletion,
+    SqlLint,
+    StopQuery,
+    ToggleAutocommit,
+    CommitTx,
+    RollbackTx,
+    RefreshTree,
+    QueryHistory,
+    Settings,
+    ImportData,
+    ExecuteSqlFile,
+}
+
+impl Action {
+    pub const ALL: &'static [Action] = &[
+        Action::NewConnection,
+        Action::NewQuery,
+        Action::OpenSqlFile,
+        Action::SaveSqlFile,
+        Action::RunSql,
+        Action::ExplainSql,
+        Action::FormatSql,
+        Action::SqlCompletion,
+        Action::SqlLint,
+        Action::StopQuery,
+        Action::ToggleAutocommit,
+        Action::CommitTx,
+        Action::RollbackTx,
+        Action::RefreshTree,
+        Action::QueryHistory,
+        Action::Settings,
+        Action::ImportData,
+        Action::ExecuteSqlFile,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Action::NewConnection => "new_connection",
+            Action::NewQuery => "new_query",
+            Action::OpenSqlFile => "open_sql_file",
+            Action::SaveSqlFile => "save_sql_file",
+            Action::RunSql => "run_sql",
+            Action::ExplainSql => "explain_sql",
+            Action::FormatSql => "format_sql",
+            Action::SqlCompletion => "sql_completion",
+            Action::SqlLint => "sql_lint",
+            Action::StopQuery => "stop_query",
+            Action::ToggleAutocommit => "toggle_autocommit",
+            Action::CommitTx => "commit_tx",
+            Action::RollbackTx => "rollback_tx",
+            Action::RefreshTree => "refresh_tree",
+            Action::QueryHistory => "query_history",
+            Action::Settings => "settings",
+            Action::ImportData => "import_data",
+            Action::ExecuteSqlFile => "execute_sql_file",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::NewConnection => "新建连接",
+            Action::NewQuery => "新建 SQL 查询",
+            Action::OpenSqlFile => "打开 SQL 文件",
+            Action::SaveSqlFile => "保存当前 SQL 为",
+            Action::RunSql => "执行 SQL",
+            Action::ExplainSql => "执行计划",
+            Action::FormatSql => "格式化 SQL",
+            Action::SqlCompletion => "SQL 代码补全",
+            Action::SqlLint => "SQL 静态检查",
+            Action::StopQuery => "停止执行",
+            Action::ToggleAutocommit => "切换自动提交 / 手动事务",
+            Action::CommitTx => "提交事务",
+            Action::RollbackTx => "回滚事务",
+            Action::RefreshTree => "刷新对象树",
+            Action::QueryHistory => "查询历史",
+            Action::Settings => "设置 / JDBC 驱动",
+            Action::ImportData => "导入 CSV / Excel 数据",
+            Action::ExecuteSqlFile => "执行 SQL 文件 / 恢复备份",
+        }
+    }
+
+    pub fn group(self) -> &'static str {
+        match self {
+            Action::NewConnection => "连接",
+            Action::NewQuery | Action::OpenSqlFile | Action::SaveSqlFile => "文件",
+            Action::RunSql
+            | Action::ExplainSql
+            | Action::FormatSql
+            | Action::SqlCompletion
+            | Action::SqlLint
+            | Action::StopQuery => "SQL 编辑器",
+            Action::ToggleAutocommit | Action::CommitTx | Action::RollbackTx => "事务",
+            Action::RefreshTree => "视图",
+            Action::QueryHistory | Action::Settings | Action::ImportData | Action::ExecuteSqlFile => {
+                "工具"
+            }
+        }
+    }
+
+    pub fn default_text(self) -> &'static str {
+        match self {
+            Action::NewConnection => "mod-shift-n",
+            Action::NewQuery => "mod-n",
+            Action::OpenSqlFile => "mod-o",
+            Action::SaveSqlFile => "mod-s",
+            Action::RunSql => "mod-enter",
+            Action::ExplainSql => "mod-shift-e",
+            Action::FormatSql => "mod-shift-f",
+            Action::SqlCompletion => "mod-space",
+            Action::SqlLint => "mod-shift-l",
+            Action::StopQuery => "mod-.",
+            Action::ToggleAutocommit => "mod-shift-t",
+            Action::CommitTx => "mod-shift-enter",
+            Action::RollbackTx => "mod-shift-r",
+            Action::RefreshTree => "f5",
+            Action::QueryHistory => "mod-h",
+            Action::Settings => "mod-shift-,",
+            Action::ImportData => "mod-shift-i",
+            Action::ExecuteSqlFile => "mod-shift-o",
+        }
+    }
+}
+
+/// Built-in default bindings, keyed by [`Action::id`].
+pub fn default_bindings() -> BTreeMap<String, String> {
+    Action::ALL
+        .iter()
+        .map(|a| (a.id().to_string(), a.default_text().to_string()))
+        .collect()
+}
+
+/// Effective bindings: defaults overridden by the user's saved settings.
+pub fn bindings(settings: &Settings) -> BTreeMap<String, String> {
+    let mut out = default_bindings();
+    for (id, value) in &settings.keybindings {
+        if out.contains_key(id) {
+            out.insert(id.clone(), value.clone());
+        }
+    }
+    out
+}
+
+/// Parsed shortcut for `action`, or `None` when disabled or invalid.
+pub fn shortcut(settings: &Settings, action: Action) -> Option<Shortcut> {
+    let text = settings
+        .keybindings
+        .get(action.id())
+        .map(String::as_str)
+        .unwrap_or_else(|| action.default_text());
+    if text.trim().is_empty() {
+        return None;
+    }
+    Shortcut::parse(text)
+}
+
+/// Human-readable shortcut for menus, tooltips and the settings table.
+pub fn display(settings: &Settings, action: Action) -> String {
+    shortcut(settings, action)
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "未设置".into())
+}
+
+/// A capture is usable when it has a modifier (Ctrl/Cmd/Alt/Shift) or is a function key.
+/// Plain letters would prevent typing in SQL editors and input fields.
+pub fn is_bindable(s: Shortcut) -> bool {
+    let m = s.mods;
+    (m.ctrl || m.cmd || m.alt || m.shift)
+        || matches!(
+            s.key,
+            KeyCode::Named(
+                Key::F1 | Key::F2 | Key::F3 | Key::F4 | Key::F5 | Key::F6 | Key::F7 | Key::F8
+                    | Key::F9 | Key::F10 | Key::F11 | Key::F12
+            )
+        )
+}
+
+/// Menu item with its currently configured shortcut shown on the right.
+pub fn menu_item<'u, 'a>(
+    wb: &Workbench,
+    ui: &'u mut Ui<'a>,
+    action: Action,
+    label: &str,
+) -> Element<'u, 'a, MenuItem> {
+    let mut item = ui.menu_item(label);
+    if let Some(s) = shortcut(&wb.config.settings, action) {
+        item = item.shortcut(s);
+    }
+    item
+}
+
+/// Button tooltip with the shortcut suffix, e.g. `执行 SQL (Ctrl+Enter)`.
+pub fn tooltip(settings: &Settings, action: Action, label: &str) -> String {
+    match shortcut(settings, action) {
+        Some(s) => format!("{label} ({s})"),
+        None => label.to_string(),
+    }
+}
+
+/// Binds `shortcut` to `action` in `settings`, clearing any conflicting action's binding.
+/// Returns the toast text describing the result.
+pub fn assign_in(settings: &mut Settings, action: Action, key: Shortcut) -> String {
+    let Some(text) = key.to_text() else {
+        return "该按键组合无法保存，请换一个组合键".into();
+    };
+    let conflicts: Vec<Action> = Action::ALL
+        .iter()
+        .copied()
+        .filter(|&a| a != action && shortcut(settings, a) == Some(key))
+        .collect();
+    for other in &conflicts {
+        settings.keybindings.insert(other.id().into(), String::new());
+    }
+    settings.keybindings.insert(action.id().into(), text);
+    if conflicts.is_empty() {
+        format!("快捷键已设置：{} → {}", action.label(), key)
+    } else {
+        let names: Vec<&str> = conflicts.iter().map(|a| a.label()).collect();
+        format!(
+            "快捷键已设置：{} → {}（已解除「{}」的绑定）",
+            action.label(),
+            key,
+            names.join("、")
+        )
+    }
+}
+
+/// Binds `shortcut` to `action` and persists the settings.
+pub fn assign(wb: &mut Workbench, action: Action, shortcut: Shortcut) -> String {
+    let message = assign_in(&mut wb.config.settings, action, shortcut);
+    wb.persist();
+    message
+}
+
+/// Disables the shortcut of `action` without affecting other actions.
+pub fn disable(wb: &mut Workbench, action: Action) {
+    wb.config.settings.keybindings.insert(action.id().into(), String::new());
+    wb.persist();
+}
+
+/// Restores the default binding of `action`.
+pub fn reset(wb: &mut Workbench, action: Action) {
+    wb.config.settings.keybindings.remove(action.id());
+    wb.persist();
+}
+
+/// Restores all default bindings.
+pub fn reset_all(wb: &mut Workbench) {
+    wb.config.settings.keybindings.clear();
+    wb.persist();
+}
+
+/// The shortcut currently being recorded in the settings page, if any.
+pub fn capturing(wb: &Workbench) -> Option<Action> {
+    wb.shortcut_capture
+}
+
+/// Handles key recording in the settings page. Call before [`dispatch`].
+/// Returns true when a key press was consumed (including cancellation).
+pub fn handle_capture(wb: &mut Workbench, ui: &Ui<'_>) -> bool {
+    let Some(action) = wb.shortcut_capture else { return false };
+    let Some(&first) = ui.input().shortcuts.first() else {
+        return false;
+    };
+    wb.shortcut_frame_guard = Some(first);
+    wb.shortcut_capture = None;
+    if first == Shortcut::new(Key::Escape) {
+        wb.toast = Some(("已取消快捷键录制".into(), false));
+        return true;
+    }
+    if !is_bindable(first) {
+        wb.toast = Some((
+            "请按 Ctrl / Alt / Shift 组合键或 F1–F12，单独按键会与输入冲突；按 Esc 取消".into(),
+            true,
+        ));
+        return true;
+    }
+    let message = assign(wb, action, first);
+    wb.toast = Some((message, false));
+    true
+}
+
+/// Dispatches one configured global shortcut per frame pass.
+/// Returns true when an action was executed.
+pub fn dispatch(wb: &mut Workbench, ui: &mut Ui<'_>) -> bool {
+    if wb.shortcut_capture.is_some() || wb.has_modal_dialog() {
+        return false;
+    }
+    let pressed = ui.input().shortcuts.clone();
+    for &action in Action::ALL {
+        // Completion is handled in the SQL editor where focus is known, so opening
+        // a completion panel only happens when the SQL input itself is focused.
+        if action == Action::SqlCompletion {
+            continue;
+        }
+        let Some(s) = shortcut(&wb.config.settings, action) else {
+            continue;
+        };
+        if !pressed.contains(&s) {
+            continue;
+        }
+        wb.shortcut_frame_guard = Some(s);
+        execute(wb, ui, action);
+        return true;
+    }
+    false
+}
+
+fn execute(wb: &mut Workbench, ui: &mut Ui<'_>, action: Action) {
+    match action {
+        Action::NewConnection => {
+            wb.begin_new_connection(Vec::new());
+            ui.open_dialog("connection");
+        }
+        Action::NewQuery => wb.open_sql_tab(wb.active_conn_id(), String::new()),
+        Action::OpenSqlFile => wb.pending_sql_open = true,
+        Action::SaveSqlFile => {
+            if is_active_sql_tab(wb) {
+                wb.pending_sql_save = true;
+            }
+        }
+        Action::RunSql => crate::ui::toolbar::run_active_sql_ex(wb, false),
+        Action::ExplainSql => crate::ui::toolbar::run_active_sql_ex(wb, true),
+        Action::FormatSql => {
+            if let Some(tab) = wb.tabs.get_mut(wb.active_tab) {
+                if let crate::model::TabKind::SqlEditor(editor) = &mut tab.kind {
+                    editor.sql = crate::util::format_sql(&editor.sql);
+                }
+            }
+        }
+        Action::SqlCompletion => {}
+        Action::SqlLint => {
+            if let Some(tab) = wb.tabs.get_mut(wb.active_tab) {
+                if let crate::model::TabKind::SqlEditor(editor) = &mut tab.kind {
+                    editor.issues = crate::lint::lint_sql(&editor.sql);
+                    editor.lint_open = true;
+                    wb.status = format!("SQL 静态检查：{} 个问题", editor.issues.len());
+                }
+            }
+        }
+        Action::StopQuery => {
+            let cid = wb.active_conn_id()
+                .filter(|id| wb.connected.contains(id));
+            if let Some(id) = cid {
+                wb.cancel_query(&id);
+            }
+        }
+        Action::ToggleAutocommit => {
+            let cid = wb.active_conn_id().filter(|id| wb.connected.contains(id));
+            if let Some(id) = cid {
+                let auto = wb.is_auto_commit(&id);
+                wb.set_auto_commit(&id, auto);
+            }
+        }
+        Action::CommitTx => {
+            let cid = wb.active_conn_id().filter(|id| wb.connected.contains(id));
+            if let Some(id) = cid {
+                if !wb.is_auto_commit(&id) {
+                    wb.commit_tx(&id);
+                }
+            }
+        }
+        Action::RollbackTx => {
+            let cid = wb.active_conn_id().filter(|id| wb.connected.contains(id));
+            if let Some(id) = cid {
+                if !wb.is_auto_commit(&id) {
+                    wb.rollback_tx(&id);
+                }
+            }
+        }
+        Action::RefreshTree => wb.refresh_object_tree(),
+        Action::QueryHistory => wb.open_or_focus_tab(
+            |k| matches!(k, crate::model::TabKind::History),
+            |id| crate::model::Tab::new(id, "查询历史", crate::model::TabKind::History),
+        ),
+        Action::Settings => wb.open_settings_tab(),
+        Action::ImportData => wb.begin_import(None),
+        Action::ExecuteSqlFile => wb.begin_execute_file(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_bindings_are_unique_and_parseable() {
+        let mut seen = std::collections::HashSet::new();
+        for action in Action::ALL {
+            let text = action.default_text();
+            let s = Shortcut::parse(text)
+                .unwrap_or_else(|| panic!("default for {} is invalid: {text}", action.id()));
+            assert!(is_bindable(s), "default for {} is not bindable", action.id());
+            assert!(seen.insert(s), "duplicate default shortcut: {text}");
+        }
+        assert_eq!(default_bindings().len(), Action::ALL.len());
+    }
+
+    #[test]
+    fn settings_override_and_disable_defaults() {
+        let mut settings = Settings::default();
+        assert_eq!(
+            shortcut(&settings, Action::RunSql),
+            Shortcut::parse("mod-enter")
+        );
+        settings.keybindings.insert("run_sql".into(), "mod-shift-x".into());
+        assert_eq!(
+            shortcut(&settings, Action::RunSql),
+            Shortcut::parse("mod-shift-x")
+        );
+        settings.keybindings.insert("run_sql".into(), String::new());
+        assert_eq!(shortcut(&settings, Action::RunSql), None);
+        assert_eq!(display(&settings, Action::RunSql), "未设置");
+    }
+
+    #[test]
+    fn assign_clears_conflicting_binding_and_roundtrips_through_json() {
+        let mut settings = Settings::default();
+        let run = shortcut(&settings, Action::RunSql).unwrap();
+        let msg = assign_in(&mut settings, Action::ExplainSql, run);
+        assert!(msg.contains("执行 SQL"), "{msg}");
+        assert_eq!(shortcut(&settings, Action::ExplainSql), Some(run));
+        assert_eq!(shortcut(&settings, Action::RunSql), None);
+
+        let json = serde_json::to_string(&settings).unwrap();
+        let reloaded: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(shortcut(&reloaded, Action::ExplainSql), Some(run));
+        assert_eq!(shortcut(&reloaded, Action::RunSql), None);
+
+        settings.keybindings.remove(Action::ExplainSql.id());
+        assert_eq!(
+            shortcut(&settings, Action::ExplainSql),
+            Shortcut::parse("mod-shift-e")
+        );
+        settings.keybindings.clear();
+        assert!(settings.keybindings.is_empty());
+    }
+
+    #[test]
+    fn bindable_requires_modifier_or_function_key() {
+        assert!(!is_bindable(Shortcut::new('a')));
+        assert!(is_bindable(Shortcut::new('a').ctrl()));
+        assert!(is_bindable(Shortcut::new(Key::F5)));
+    }
+}

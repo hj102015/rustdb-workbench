@@ -48,6 +48,14 @@ fn driver_dir() -> Option<String> {
     if local.exists() {
         return Some(local.to_string_lossy().into_owned());
     }
+    // CI sets this so a missing driver fails the job instead of quietly skipping every
+    // end-to-end case (which made a green build look like JDBC was covered).
+    if std::env::var_os("RUSTDBWORKBENCH_REQUIRE_TEST_DRIVER").is_some() {
+        panic!(
+            "RUSTDBWORKBENCH_REQUIRE_TEST_DRIVER 已设置，但没有找到 JDBC 驱动：\
+             请设置 RUSTDBWORKBENCH_TEST_DRIVER 或放入 resources/test-drivers/"
+        );
+    }
     None
 }
 
@@ -685,4 +693,78 @@ fn connect_profile_starts_ssh_tunnel() {
     assert!(wb.toast.as_ref().is_none_or(|(_, danger)| !*danger), "unexpected error: {:?}", wb.toast);
     assert!(wb.ssh.is_active("ssh-tree-connect"));
     wb.stop_ssh_tunnel("ssh-tree-connect");
+}
+
+/// Keeps Rust's fast pre-check (`util::sql_is_readonly`) and Java's authoritative
+/// `Session.isSelectOnly` in lockstep. Runs without a JDBC driver.
+#[test]
+fn rust_java_readonly_classification_agrees() {
+    let bridge = BridgeClient::new(Waker::new(|| {}));
+    let (configure_id, info_id) = bridge.restart(&Settings::default()).expect("start Java bridge");
+    let mut h = Harness { bridge, queue: VecDeque::new() };
+    assert!(h.wait_for(configure_id).ok);
+    assert!(h.wait_for(info_id).ok);
+
+    let corpus = [
+        "SELECT 1",
+        "SELECT * INTO t2 FROM t",
+        "SELECT * FROM t FOR UPDATE",
+        "SELECT [DROP], [UPDATE] FROM [INSERT]",
+        "SELECT 'DROP TABLE t' AS note",
+        "WITH x AS (SELECT 1) SELECT * FROM x",
+        "WITH x AS (SELECT 1) DELETE FROM t",
+        "WITH x AS (SELECT 1) SELECT * FROM x FOR UPDATE",
+        "EXPLAIN SELECT * FROM t",
+        "EXPLAIN ANALYZE DELETE FROM t",
+        "EXPLAIN (ANALYZE, BUFFERS) DELETE FROM t",
+        "EXPLAIN ANALYSE SELECT 1",
+        "SHOW TABLES",
+        "DESCRIBE t",
+        "VALUES (1)",
+        "PRAGMA table_info(t)",
+        "DELETE FROM t",
+        "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.a = s.a",
+        "CALL my_proc()",
+        "SELECT 1; DROP TABLE t;",
+        "SELECT 1; SELECT 2;",
+        "-- DELETE FROM t\nSELECT 1",
+        "# DROP TABLE t\nSELECT 1",
+        "/* DELETE FROM t */ SELECT 1",
+        "SELECT 1 # comment\n; DROP TABLE t",
+        "SELECT `DROP`, \"DELETE\" FROM t",
+        "",
+    ];
+    for sql in corpus {
+        let rust_readonly = rustdb_workbench::util::sql_is_readonly(sql);
+        let id = h.send("sql_classify", json!({ "sql": sql }));
+        let resp = h.wait_for(id);
+        assert!(resp.ok, "sql_classify failed for {sql:?}: {:?}", resp.error);
+        let java_readonly = resp.data["readonly"].as_bool().unwrap_or(false);
+        assert_eq!(rust_readonly, java_readonly, "read-only verdict mismatch for {sql:?}");
+    }
+}
+
+/// Keeps Rust `dialect::dialect_for_product` and Java `Session.dialectFor` in lockstep.
+#[test]
+fn rust_java_dialect_classification_agrees() {
+    let bridge = BridgeClient::new(Waker::new(|| {}));
+    let (configure_id, info_id) = bridge.restart(&Settings::default()).expect("start Java bridge");
+    let mut h = Harness { bridge, queue: VecDeque::new() };
+    assert!(h.wait_for(configure_id).ok);
+    assert!(h.wait_for(info_id).ok);
+
+    let products = [
+        "MySQL", "MariaDB", "OceanBase", "TiDB", "Apache Doris", "TDSQL", "GBase 8a",
+        "PostgreSQL", "openGauss", "GaussDB", "KingbaseES", "Oscar", "Greenplum", "GBase 8c",
+        "Oracle", "DM DBMS", "Dameng", "XuGu", "SQL Server", "Microsoft SQL Server",
+        "DB2", "GBase 8s", "Informix", "SQLite", "H2", "ClickHouse", "Some Unknown DB",
+    ];
+    for product in products {
+        let rust_dialect = rustdb_workbench::dialect::dialect_for_product(product).as_str();
+        let id = h.send("dialect_info", json!({ "product": product }));
+        let resp = h.wait_for(id);
+        assert!(resp.ok, "dialect_info failed for {product:?}: {:?}", resp.error);
+        assert_eq!(Some(rust_dialect), resp.data["dialect"].as_str(),
+            "dialect mismatch for {product:?}");
+    }
 }

@@ -20,6 +20,9 @@ pub const PRESETS: &[(&str, &str, &str)] = &[
     ("人大金仓 KingbaseES", "com.kingbase8.Driver", "jdbc:kingbase8://{host}:{port}/{database}"),
     ("神通 Oscar", "com.neusoft.solid.driver.Driver", "jdbc:oscar://{host}:{port}/{database}"),
     ("南大通用 GBase 8s", "com.gbase.jdbc.Driver", "jdbc:gbasedbt-sqli://{host}:{port}/{database}"),
+    ("南大通用 GBase 8a", "com.gbase.jdbc.Driver", "jdbc:gbase://{host}:{port}/{database}"),
+    ("TiDB", "com.mysql.cj.jdbc.Driver", "jdbc:mysql://{host}:{port}/{database}"),
+    ("Apache Doris", "com.mysql.cj.jdbc.Driver", "jdbc:mysql://{host}:{port}/{database}"),
     ("MariaDB", "org.mariadb.jdbc.Driver", "jdbc:mariadb://{host}:{port}/{database}"),
     ("ClickHouse", "com.clickhouse.jdbc.ClickHouseDriver", "jdbc:ch://{host}:{port}/{database}"),
     ("OceanBase", "com.alibaba.oceanbase.jdbc.Driver", "jdbc:oceanbase://{host}:{port}/{database}"),
@@ -50,6 +53,9 @@ pub fn preset_label_for_driver(driver: &str) -> Option<&'static str> {
 pub fn default_port(preset_idx: usize) -> &'static str {
     match PRESETS.get(preset_idx).map(|(label, _, _)| *label) {
         Some("MySQL 8+" | "MySQL 5.x" | "MariaDB" | "OceanBase") => "3306",
+        Some("南大通用 GBase 8a") => "5258",
+        Some("TiDB") => "4000",
+        Some("Apache Doris") => "9030",
         Some("PostgreSQL" | "openGauss" | "人大金仓 KingbaseES") => "5432",
         Some("GaussDB") => "8000",
         Some("Oracle") => "1521",

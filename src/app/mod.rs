@@ -187,6 +187,10 @@ pub struct Workbench {
     pub confirm_sql_file: Option<(String, String)>,
     /// Reload waiting for confirmation because the data tab has unsaved changes.
     pub pending_data_reload: Option<DataReloadRequest>,
+    /// Action whose shortcut is being recorded in the settings page.
+    pub shortcut_capture: Option<crate::shortcuts::Action>,
+    /// Prevents a key press from firing twice across CPUI's rebuild passes of one frame.
+    pub shortcut_frame_guard: Option<cpui::Shortcut>,
 }
 
 /// Outcome of checking whether the configured jars for a database type can supply its driver.
@@ -322,6 +326,8 @@ impl Workbench {
             execute_file_pending: false,
             confirm_sql_file: None,
             pending_data_reload: None,
+            shortcut_capture: None,
+            shortcut_frame_guard: None,
         };
         wb.rebuild_tree();
         if migrated {
@@ -343,6 +349,25 @@ impl Workbench {
         wb
     }
 
+    /// Whether a modal dialog currently owns the keyboard, so global shortcuts stay inert.
+    pub fn has_modal_dialog(&self) -> bool {
+        self.connection_dialog.is_some()
+            || self.group_dialog.is_some()
+            || self.confirm_sql.is_some()
+            || self.delete_connection_id.is_some()
+            || self.delete_group_path.is_some()
+            || self.create_table_dialog.is_some()
+            || self.delete_table.is_some()
+            || self.snippet_dialog.is_some()
+            || self.cell_view.is_some()
+            || self.conn_io.dialog.is_some()
+            || self.transfer.import.is_some()
+            || self.transfer.export.is_some()
+            || self.pending_data_reload.is_some()
+            || self.confirm_sql_file.is_some()
+            || self.ssh_trust_prompt().is_some()
+    }
+
     pub fn persist(&self) {
         let _ = config::save_config(&self.config);
     }
@@ -355,7 +380,21 @@ impl Workbench {
 impl App for Workbench {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.drain_responses();
+        self.fail_pending_requests();
         self.drain_ssh();
+
+        // CPUI may rebuild a frame several times with the same key events: drop the
+        // guard only when a new frame's input no longer carries that shortcut.
+        if let Some(guard) = self.shortcut_frame_guard {
+            if !ui.input().shortcuts.contains(&guard) {
+                self.shortcut_frame_guard = None;
+            }
+        }
+        if self.shortcut_frame_guard.is_none()
+            && !crate::shortcuts::handle_capture(self, ui)
+        {
+            crate::shortcuts::dispatch(self, ui);
+        }
 
         let appearance = match self.config.settings.appearance.as_str() {
             "light" => Appearance::Light,

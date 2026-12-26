@@ -4,6 +4,7 @@ use super::*;
 
 use serde_json::Value;
 
+use crate::bridge::protocol::Response;
 use crate::model::{DbNode, NodeKind, PendingAction};
 
 impl Workbench {
@@ -88,6 +89,36 @@ impl Workbench {
             if let Some(action) = action {
                 self.handle_response(resp, action);
             }
+        }
+    }
+
+    /// 桥接进程意外退出后，把仍在等待的请求统一按失败收尾。
+    ///
+    /// 不做这一步时，数据页、连接按钮会永远停在「加载中 / 连接中」：响应不会再来，
+    /// `pending` 又只有收到响应才会被移除。这里用一条合成失败响应复用既有的失败分支，
+    /// 让每个标签页和导入流程都能拿到明确的错误提示。
+    pub(super) fn fail_pending_requests(&mut self) {
+        let Some(bridge) = self.bridge.as_ref() else {
+            return;
+        };
+        if bridge.is_alive() || self.pending.is_empty() {
+            return;
+        }
+        let reason = bridge
+            .last_error()
+            .unwrap_or_else(|| "Java JDBC 桥接进程已退出".into());
+        crate::logging::error(&format!("桥接不可用，{} 个在途请求按失败处理", self.pending.len()));
+        let pending = std::mem::take(&mut self.pending);
+        for (id, action) in pending {
+            let resp = Response {
+                id,
+                ok: false,
+                data: Value::Null,
+                error: Some(reason.clone()),
+                sql_state: None,
+                vendor_code: None,
+            };
+            self.handle_response(resp, action);
         }
     }
 }

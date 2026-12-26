@@ -177,13 +177,13 @@ INSTALLED_KB="$(du -sk "$PKGROOT/usr" | cut -f1)"
 cat > "$PKGROOT/DEBIAN/control" <<EOF
 Package: rustdb-workbench
 Version: $VERSION
-Section: devel
+Section: utils
 Priority: optional
 Architecture: $DEB_ARCH
 Maintainer: RustDB Workbench Maintainers <hj102015@users.noreply.github.com>
 Installed-Size: $INSTALLED_KB
-Depends: libc6 (>= 2.31), libgcc1 | libgcc-s1
-Recommends: default-jre-headless | java8-runtime-headless | java11-runtime-headless | java17-runtime-headless | java21-runtime-headless
+# 桥接需要 Java 运行时才能工作，光凭 Recommends 装完只会得到一个打不开的窗口。
+Depends: libc6 (>= 2.31), libgcc1 | libgcc-s1, default-jre-headless | java8-runtime-headless | java11-runtime-headless | java17-runtime-headless | java21-runtime-headless
 Homepage: https://github.com/hj102015/rustdb-workbench
 Description: Lightweight cross-platform JDBC database workbench
  RustDB Workbench is a lightweight JDBC database workbench built with

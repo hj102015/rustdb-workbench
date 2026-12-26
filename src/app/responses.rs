@@ -6,6 +6,7 @@ use super::tree::collect_table_nodes;
 use serde_json::{Value, json};
 
 use crate::bridge::protocol::{
+    BridgeInfo,
     ColumnInfo,
     ConnectInfo,
     ForeignKeyInfo,
@@ -15,6 +16,20 @@ use crate::bridge::protocol::{
     parse_query,
 };
 use crate::model::{ColumnEditor, DbNode, NodeKind, PendingAction, SqlTab, Tab, TabKind};
+
+/// 解析响应体；失败时写日志并返回 `None`。
+///
+/// 之前这里用的是 `unwrap_or_default()`：协议字段一旦改名，界面会把「解析失败」显示成
+/// 「空的产品名 / 空的引用符」，比直接报错难排查得多。
+fn decode<T: serde::de::DeserializeOwned>(data: Value, what: &str) -> Option<T> {
+    match serde_json::from_value::<T>(data) {
+        Ok(value) => Some(value),
+        Err(e) => {
+            crate::logging::error(&format!("解析 {what} 响应失败: {e}"));
+            None
+        }
+    }
+}
 
 impl Workbench {
     pub(super) fn handle_response(&mut self, resp: crate::bridge::protocol::Response, action: PendingAction) {
@@ -67,7 +82,12 @@ impl Workbench {
                 self.status = format!("已加载 {} 个 JDBC 驱动", self.drivers.len());
             }
             PendingAction::BridgeInfo => {
-                self.info = serde_json::from_value(resp.data).unwrap_or_default();
+                let Some(info) = decode::<BridgeInfo>(resp.data, "bridge info") else {
+                    self.status = "JDBC 桥接信息无法解析，请查看运行日志".into();
+                    self.toast = Some((self.status.clone(), true));
+                    return;
+                };
+                self.info = info;
                 self.status = format!(
                     "Java {} · {} 个 JDBC 驱动就绪",
                     self.info.java_version,
@@ -75,7 +95,14 @@ impl Workbench {
                 );
             }
             PendingAction::Connect(conn_id) => {
-                let info: ConnectInfo = serde_json::from_value(resp.data).unwrap_or_default();
+                let Some(info) = decode::<ConnectInfo>(resp.data, "connect") else {
+                    // 不能把解析失败当成连接成功：否则后续 SQL 会用空的引用符生成错误语句。
+                    self.connected.remove(&conn_id);
+                    self.status = "连接成功但返回的信息无法解析，请查看运行日志".into();
+                    self.toast = Some((self.status.clone(), true));
+                    self.send("disconnect", json!({ "session": conn_id }), PendingAction::Disconnect(conn_id));
+                    return;
+                };
                 self.connected.insert(conn_id.clone());
                 self.conn_quote.insert(
                     conn_id.clone(),
@@ -106,7 +133,12 @@ impl Workbench {
                 self.send("catalogs", json!({ "session": conn_id }), PendingAction::Catalogs(conn_id));
             }
             PendingAction::TestConnect => {
-                let info: ConnectInfo = serde_json::from_value(resp.data).unwrap_or_default();
+                let Some(info) = decode::<ConnectInfo>(resp.data, "test connect") else {
+                    self.status = "连接测试返回的信息无法解析，请查看运行日志".into();
+                    self.toast = Some((self.status.clone(), true));
+                    self.send("disconnect", json!({ "session": "__test__" }), PendingAction::Disconnect("__test__".into()));
+                    return;
+                };
                 self.toast = Some((format!("连接测试成功: {} {}", info.db_product, info.db_version), false));
                 self.send("disconnect", json!({ "session": "__test__" }), PendingAction::Disconnect("__test__".into()));
                 // The tunnel is keyed by the connection id now, so it is intentionally kept

@@ -87,19 +87,23 @@ pub fn take_keys(ui: &mut Ui<'_>, accept: bool) -> CompletionKeys {
     }
 }
 
-/// Whether Ctrl+Space asked for completion.
-pub fn toggle_pressed(ui: &Ui<'_>) -> bool {
-    ui.shortcut_pressed(Shortcut::new(Key::Space).ctrl())
+/// Whether the configured completion shortcut was pressed while the SQL input is focused.
+pub fn toggle_pressed(ui: &Ui<'_>, shortcut: Option<Shortcut>) -> bool {
+    shortcut.is_some_and(|s| ui.input().shortcuts.contains(&s))
 }
 
-/// Keyword / string / number / comment / function colours for `theme`.
+/// Keyword / string / number / comment / function background tints for `theme`.
+///
+/// CPUI's `highlight()` paints a background band behind the token while keeping the
+/// text in `theme.foreground`, so these must be light washes rather than opaque
+/// accent colours (which turn every `SELECT` into a solid blue block).
 fn palette(theme: &Theme) -> [Color; 5] {
     [
-        theme.accent,
-        theme.success,
-        theme.warning,
-        theme.muted_foreground,
-        theme.accent_hover,
+        theme.accent.alpha(0.22),
+        theme.success.alpha(0.16),
+        theme.warning.alpha(0.18),
+        theme.muted_foreground.alpha(0.10),
+        theme.accent_hover.alpha(0.12),
     ]
 }
 
@@ -596,6 +600,16 @@ fn functions(prefix: &str) -> Vec<(usize, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn highlights_use_soft_translucent_tints() {
+        for theme in [Theme::dark(), Theme::light()] {
+            for color in palette(&theme) {
+                assert!(color.a <= 0.25, "SQL highlight tint too heavy: {color:?}");
+            }
+        }
+        assert_eq!(palette(&Theme::dark())[0].a, 0.22);
+    }
 
     #[test]
     fn highlights_keywords_strings_numbers_and_comments() {

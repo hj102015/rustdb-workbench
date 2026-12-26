@@ -2,7 +2,42 @@
 
 use super::*;
 
+use crate::bridge::protocol::ResultSetBlock;
 use crate::model::ColumnEditor;
+
+#[test]
+fn quotes_identifiers_per_dialect() {
+    assert_eq!(quote_ident("usr", "\""), "\"usr\"");
+    assert_eq!(quote_ident("a\"b", "\""), "\"a\"\"b\"");
+    assert_eq!(quote_ident("usr", "`"), "`usr`");
+    // `[` 开、`]` 闭，内部 `]` 需要双写
+    assert_eq!(quote_ident("usr", "["), "[usr]");
+    assert_eq!(quote_ident("a]b", "["), "[a]]b]");
+}
+
+#[test]
+fn csv_export_neutralises_formula_cells() {
+    let block: ResultSetBlock = serde_json::from_value(serde_json::json!({
+        "columns": [{ "name": "a" }, { "name": "b" }, { "name": "c" }],
+        "rows": [
+            ["=1+1", "-5", "@cmd"],
+            ["-1+cmd|' /C calc'!A0", "+3", "plain"]
+        ]
+    }))
+    .unwrap();
+    let path = std::env::temp_dir().join(format!("rustdb-csv-{}.csv", std::process::id()));
+    export_csv(&block, &path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let body = text.trim_start_matches('\u{feff}');
+    // 公式前加单引号，负数保持原样，普通文本不变。
+    assert!(body.contains("'=1+1"), "{body}");
+    assert!(body.contains(",-5,"), "{body}");
+    assert!(body.contains("'@cmd"), "{body}");
+    assert!(body.contains("'-1+cmd"), "{body}");
+    assert!(body.contains("'+3"), "{body}");
+    assert!(body.contains(",plain"), "{body}");
+}
 
 #[test]
 fn open_url_rejects_non_http_links() {
@@ -17,6 +52,37 @@ fn splits_statements_with_quotes_and_comments() {
     assert_eq!(parts.len(), 2);
     assert!(parts[0].starts_with("SELECT"));
     assert!(parts[1].starts_with("UPDATE"));
+}
+
+#[test]
+fn dollar_quoted_bodies_stay_in_one_statement() {
+    let sql = "CREATE FUNCTION f() RETURNS void AS $$ BEGIN PERFORM 1; END $$ LANGUAGE plpgsql;\n\
+               SELECT 2;";
+    let parts = split_statements(sql);
+    assert_eq!(parts.len(), 2, "{parts:?}");
+    assert!(parts[0].contains("PERFORM 1; END"));
+    assert_eq!(parts[1], "SELECT 2");
+
+    // 带标签的 $body$ 与函数体里的注释都原样保留
+    let tagged = "SELECT $tag$ -- not a comment\n a;b $tag$";
+    let parts = split_statements(tagged);
+    assert_eq!(parts.len(), 1);
+    assert!(parts[0].contains("-- not a comment"));
+    // 函数体里的关键字不会影响只读判定
+    assert!(sql_is_readonly("SELECT $$DROP TABLE t$$"));
+}
+
+#[test]
+fn mysql_delimiter_directive_switches_separator() {
+    let sql = "DELIMITER $$\n\
+               CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END$$\n\
+               DELIMITER ;\n\
+               SELECT 3;";
+    let parts = split_statements(sql);
+    assert_eq!(parts.len(), 2, "{parts:?}");
+    assert!(parts[0].starts_with("CREATE PROCEDURE"));
+    assert!(parts[0].contains("SELECT 2;"));
+    assert_eq!(parts[1], "SELECT 3");
 }
 
 #[test]
@@ -45,7 +111,22 @@ fn readonly_check_handles_with_and_explain_analyze() {
     assert!(sql_is_readonly("WITH x AS (SELECT 1) SELECT * FROM x"));
     assert!(!sql_is_readonly("WITH x AS (SELECT 1) DELETE FROM t"));
     assert!(!sql_is_readonly("EXPLAIN ANALYZE DELETE FROM t"));
+    assert!(!sql_is_readonly("EXPLAIN (ANALYZE, BUFFERS) DELETE FROM t"));
+    assert!(!sql_is_readonly("EXPLAIN ANALYSE SELECT 1"));
     assert!(sql_is_readonly("EXPLAIN SELECT * FROM t"));
+}
+
+#[test]
+fn readonly_check_matches_java_rules_on_dialect_syntax() {
+    assert!(!sql_is_readonly("SELECT * INTO t2 FROM t"));
+    assert!(!sql_is_readonly("SELECT * FROM t FOR UPDATE"));
+    assert!(!sql_is_readonly("WITH x AS (SELECT 1) SELECT * FROM x FOR UPDATE"));
+    assert!(sql_is_readonly("# DROP TABLE t\nSELECT 1"));
+    assert!(sql_is_readonly("/* DELETE FROM t */ SELECT 1"));
+    assert!(sql_is_readonly("SELECT [DROP], [UPDATE] FROM [INSERT]"));
+    assert!(!sql_is_readonly("SELECT 1 # comment\n; DROP TABLE t"));
+    assert!(sql_is_readonly("SELECT `DROP`, \"DELETE\" FROM t"));
+    assert_eq!(split_statements("SELECT 1 # ;\n; SELECT 2").len(), 2);
 }
 
 #[test]

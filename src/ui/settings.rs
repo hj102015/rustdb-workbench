@@ -281,6 +281,62 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 });
             });
 
+            // ---- Keyboard shortcuts ----
+            ui.card().w_fill().children(|ui| {
+                ui.column().w_fill().gap(8).p(12).children(|ui| {
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.text("快捷键").font_medium();
+                        ui.spacer();
+                        if ui.button("全部恢复默认").small().clicked() {
+                            crate::shortcuts::reset_all(wb);
+                            wb.toast = Some(("已恢复全部默认快捷键".into(), false));
+                        }
+                    });
+                    ui.text("点击「修改…」后按下组合键（需含 Ctrl / Alt / Shift，或 F1–F12），Esc 取消录制；也可「禁用」单项或「恢复默认」。修改立即生效并保存到配置文件。")
+                        .text_sm().muted();
+                    ui.row().w_fill().gap(8).px(8).py(4).items_center().children(|ui| {
+                        ui.text("功能").w(220).text_sm().muted();
+                        ui.text("分类").w(90).text_sm().muted();
+                        ui.text("快捷键").w(160).text_sm().muted();
+                        ui.text("操作").text_sm().muted();
+                    });
+                    ui.separator();
+                    for &action in crate::shortcuts::Action::ALL {
+                        let capturing = wb.shortcut_capture == Some(action);
+                        let configured = crate::shortcuts::shortcut(&wb.config.settings, action);
+                        let modified = wb.config.settings.keybindings.contains_key(action.id());
+                        ui.row().w_fill().gap(8).px(8).py(3).items_center().children(|ui| {
+                            ui.text(action.label()).w(220).text_sm();
+                            ui.text(action.group()).w(90).text_sm().muted();
+                            if capturing {
+                                ui.text("请按下组合键…（Esc 取消）").w(160).text_sm();
+                                if ui.button("取消").small().clicked() {
+                                    wb.shortcut_capture = None;
+                                }
+                            } else {
+                                ui.text(crate::shortcuts::display(&wb.config.settings, action))
+                                    .w(160).mono().text_sm();
+                                if ui.button("修改…").small().clicked() {
+                                    wb.shortcut_capture = Some(action);
+                                }
+                                if configured.is_some() {
+                                    if ui.button("禁用").small().ghost().clicked() {
+                                        crate::shortcuts::disable(wb, action);
+                                        wb.toast = Some((format!("已禁用「{}」的快捷键", action.label()), false));
+                                    }
+                                }
+                                if modified {
+                                    if ui.button("恢复默认").small().ghost().clicked() {
+                                        crate::shortcuts::reset(wb, action);
+                                        wb.toast = Some((format!("已恢复「{}」默认快捷键", action.label()), false));
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+            });
+
             ui.text(format!("配置文件: {}", crate::config::config_path().display()))
                 .text_sm()
                 .muted();

@@ -59,7 +59,10 @@ impl Workbench {
             return false;
         };
         if !self.connected.contains(&conn_id) {
-            self.toast = Some(("当前连接尚未建立，请先在左侧连接".into(), true));
+            self.toast = Some((
+                "当前连接尚未就绪（可能正在建立或连接失败），请稍候重试并检查连接配置与 JDBC 驱动".into(),
+                true,
+            ));
             return false;
         }
         let profile = self.config.connections.iter().find(|c| c.id == conn_id);

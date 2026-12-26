@@ -9,9 +9,13 @@ use crate::util;
 
 impl Workbench {
     pub fn is_mysql_like(&self, conn_id: &str) -> bool {
-        self.conn_product
-            .get(conn_id)
-            .is_some_and(|p| p.to_ascii_lowercase().contains("mysql") || p.to_ascii_lowercase().contains("mariadb"))
+        let from_product = self.conn_product.get(conn_id)
+            .map(|p| crate::dialect::dialect_for_product(p));
+        let from_preset = self.config.connections.iter()
+            .find(|c| c.id == conn_id)
+            .map(|c| crate::dialect::dialect_for_db_type(&c.db_type));
+        from_product.or(from_preset)
+            .is_some_and(|d| d.uses_mysql_alter())
     }
 
     /// Requests a schema-changing statement with a confirmation dialog.

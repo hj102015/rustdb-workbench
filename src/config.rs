@@ -41,6 +41,10 @@ pub struct Settings {
     /// SSH host:port -> accepted SHA256 host key fingerprint (trust on first use).
     #[serde(default)]
     pub ssh_known_hosts: BTreeMap<String, String>,
+    /// Action id -> shortcut text (`mod-shift-s`, etc.). Empty value disables the action.
+    /// Missing keys fall back to the built-in defaults in `shortcuts::default_bindings`.
+    #[serde(default)]
+    pub keybindings: BTreeMap<String, String>,
 }
 
 fn default_appearance() -> String { "system".into() }
@@ -62,6 +66,7 @@ impl Default for Settings {
             confirm_production: true,
             save_passwords: true,
             ssh_known_hosts: BTreeMap::new(),
+            keybindings: BTreeMap::new(),
         }
     }
 }
@@ -202,12 +207,40 @@ pub fn config_dir() -> PathBuf {
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
     let new_dir = base.join("RustDBWorkbench");
     let old_dir = base.join("JdbcWorkbench");
-    // Migrate the previous JdbcWorkbench configuration once so saved connections are kept.
-    if !new_dir.join("config.json").exists() && old_dir.join("config.json").is_file() {
-        let _ = fs::create_dir_all(&new_dir);
-        let _ = fs::rename(old_dir.join("config.json"), new_dir.join("config.json"));
-    }
+    migrate_legacy_dir(&old_dir, &new_dir);
     new_dir
+}
+
+/// 把旧版 `JdbcWorkbench` 目录里的文件搬到新目录，只在新目录还没有配置时执行一次。
+///
+/// 这里用 `eprintln!` 而不是 `logging`：`logging::log_dir()` 在拿不到 state 目录时会回落到
+/// `config_dir()`，从迁移里调用它会在 Windows 上递归。
+fn migrate_legacy_dir(old_dir: &Path, new_dir: &Path) {
+    if new_dir.join("config.json").exists() || !old_dir.join("config.json").is_file() {
+        return;
+    }
+    if let Err(e) = fs::create_dir_all(new_dir) {
+        eprintln!("创建配置目录失败 {}: {e}", new_dir.display());
+        return;
+    }
+    // 历史与片段也要一起搬，否则升级后查询历史和 SQL 片段会「丢失」。
+    for name in ["config.json", "history.json", "snippets.json"] {
+        let from = old_dir.join(name);
+        let to = new_dir.join(name);
+        if !from.is_file() || to.exists() {
+            continue;
+        }
+        if fs::rename(&from, &to).is_ok() {
+            continue;
+        }
+        // 旧目录与新目录不在同一挂载点时 rename 会失败（EXDEV），退化为复制再删除。
+        match fs::copy(&from, &to) {
+            Ok(_) => {
+                let _ = fs::remove_file(&from);
+            }
+            Err(e) => eprintln!("迁移配置 {} 失败: {e}", from.display()),
+        }
+    }
 }
 
 pub fn config_path() -> PathBuf {

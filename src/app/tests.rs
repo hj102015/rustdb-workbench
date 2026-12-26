@@ -28,6 +28,39 @@ impl Drop for IsolatedConfig {
 }
 
 #[test]
+fn bridge_death_fails_pending_requests() {
+    let _isolated = IsolatedConfig::new();
+    let mut wb = Workbench::new();
+    // 一个从未成功启动过的 BridgeClient 处于「不存活」状态，等价于桥接进程已经退出。
+    wb.bridge = Some(crate::bridge::BridgeClient::new(cpui::Waker::new(|| {})));
+    wb.open_sql_tab(Some("conn:a".into()), "SELECT 1".into());
+    let tab_id = wb.tabs.last().unwrap().id;
+    wb.pending.insert(1, PendingAction::Query(tab_id));
+    wb.pending.insert(2, PendingAction::Configure);
+
+    wb.fail_pending_requests();
+
+    assert!(wb.pending.is_empty(), "在途请求必须被清空");
+    assert!(wb.status.contains("JDBC 桥接"), "状态栏要给出原因: {}", wb.status);
+    assert!(wb.toast.is_some(), "用户需要看到失败提示");
+    let tab = wb.tabs.iter().find(|t| t.id == tab_id).unwrap();
+    match &tab.kind {
+        TabKind::SqlEditor(editor) => assert_eq!(editor.status, "执行失败"),
+        other => panic!("unexpected tab kind: {other:?}"),
+    }
+}
+
+#[test]
+fn bridge_death_keeps_requests_when_bridge_is_alive() {
+    let _isolated = IsolatedConfig::new();
+    let mut wb = Workbench::new();
+    wb.pending.insert(9, PendingAction::Configure);
+    // 没有桥接时什么都不做，避免在正常流程里误清 pending。
+    wb.fail_pending_requests();
+    assert_eq!(wb.pending.len(), 1);
+}
+
+#[test]
 fn nested_groups_and_rename_preserve_connection_children() {
     let _isolated = IsolatedConfig::new();
     let mut wb = Workbench::new();
@@ -184,4 +217,27 @@ fn import_column_mapping_matches_names_then_positions() {
     assert_eq!(dlg.mapping[1], 2); // EXTRA -> AGE (positional)
     assert_eq!(dlg.mapping[2], 0); // ID -> ID
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn domestic_dialects_drive_mysql_ddl_and_system_schema_filtering() {
+    let _isolated = IsolatedConfig::new();
+    let mut wb = Workbench::new();
+    wb.config.connections = vec![
+        ConnectionProfile { id: "ob".into(), db_type: "OceanBase".into(), ..Default::default() },
+        ConnectionProfile { id: "dm".into(), db_type: "达梦 Dameng".into(), ..Default::default() },
+        ConnectionProfile { id: "gb".into(), db_type: "南大通用 GBase 8s".into(), ..Default::default() },
+    ];
+    wb.conn_product.insert("ob".into(), "OceanBase".into());
+    wb.conn_product.insert("dm".into(), "DM DBMS".into());
+    wb.conn_product.insert("gb".into(), "GBase 8s".into());
+
+    assert!(wb.is_mysql_like("ob"), "OceanBase needs MySQL MODIFY COLUMN");
+    assert!(!wb.is_mysql_like("dm"), "Dameng must not use MySQL ALTER syntax");
+    assert!(wb.is_system_schema("dm", "SYSDBA"));
+    assert!(wb.is_system_schema("gb", "SYSMASTER"));
+
+    wb.conn_catalogs.insert("dm".into(), vec!["DMDB".into()]);
+    wb.conn_schemas.insert("dm".into(), vec!["SYSDBA".into(), "SALES".into()]);
+    assert_eq!(wb.database_options("dm"), vec![("SALES".into(), Some("DMDB".into()), Some("SALES".into()))]);
 }

@@ -15,8 +15,11 @@ pub fn format_type(c: &ColumnInfo) -> String {
     c.type_name.clone()
 }
 
+/// 用连接自己的引用符包裹标识符。`[` 是开闭不同的引用符（SQL Server 风格），
+/// 必须用 `]` 收尾，否则会生成 `[name[` 这种非法标识符。
 pub fn quote_ident(name: &str, q: &str) -> String {
-    format!("{q}{}{q}", name.replace(q, &format!("{q}{q}")))
+    let close = if q == "[" { "]" } else { q };
+    format!("{q}{}{close}", name.replace(close, &format!("{close}{close}")))
 }
 
 pub fn sql_literal(value: &str) -> String {

@@ -8,15 +8,23 @@ use crate::config::{self, ConnectionProfile};
 use crate::model::{PendingAction, TabKind};
 
 impl Workbench {
-    /// Table and view names loaded in the object tree, for SQL completion.
+    /// Whether a schema is a known system schema for this connection's dialect.
+    pub fn is_system_schema(&self, conn_id: &str, schema: &str) -> bool {
+        let upper = schema.to_ascii_uppercase();
+        let dialect = self.conn_product.get(conn_id)
+            .map(|p| crate::dialect::dialect_for_product(p))
+            .or_else(|| self.config.connections.iter()
+                .find(|c| c.id == conn_id)
+                .map(|c| crate::dialect::dialect_for_db_type(&c.db_type)))
+            .unwrap_or(crate::dialect::Dialect::Generic);
+        crate::dialect::COMMON_SYSTEM_SCHEMAS.contains(&upper.as_str())
+            || dialect.system_schemas().contains(&upper.as_str())
+    }
+
     /// Databases (or schemas) selectable in the SQL editor for `conn_id`.
     pub fn database_options(&self, conn_id: &str) -> Vec<(String, Option<String>, Option<String>)> {
         let catalogs = self.conn_catalogs.get(conn_id).cloned().unwrap_or_default();
         let schemas = self.conn_schemas.get(conn_id).cloned().unwrap_or_default();
-        const SYSTEM: &[&str] = &[
-            "INFORMATION_SCHEMA", "PG_CATALOG", "PG_TOAST", "SYS", "SYSTEM", "SYSCAT",
-            "SYSIBM", "PERFORMANCE_SCHEMA", "MYSQL", "SQLJ", "SQLITE_MASTER",
-        ];
         let mut out = Vec::new();
         if catalogs.len() > 1 {
             for c in catalogs {
@@ -25,7 +33,7 @@ impl Workbench {
         } else if !schemas.is_empty() {
             let cat = catalogs.first().cloned();
             for s in schemas {
-                if s.is_empty() || SYSTEM.contains(&s.to_ascii_uppercase().as_str()) {
+                if s.is_empty() || self.is_system_schema(conn_id, &s) {
                     continue;
                 }
                 out.push((s.clone(), cat.clone(), Some(s)));
@@ -62,6 +70,45 @@ impl Workbench {
     pub fn connect_profile(&mut self, profile: &ConnectionProfile) {
         let session = profile.id.clone();
         self.start_connection(profile, &session, false);
+    }
+
+    /// Connects a profile selected in the SQL editor when it is not connected yet.
+    pub fn connect_if_needed(&mut self, conn_id: &str) {
+        if self.connected.contains(conn_id) {
+            return;
+        }
+        if let Some(profile) = self.config.connections.iter()
+            .find(|c| c.id == conn_id).cloned()
+        {
+            self.connect_profile(&profile);
+        }
+    }
+
+    /// Reconnects all connected profiles to refresh catalogs, schemas and object tree.
+    pub fn refresh_object_tree(&mut self) {
+        let connected: Vec<crate::config::ConnectionProfile> = self
+            .config
+            .connections
+            .iter()
+            .filter(|c| self.connected.contains(&c.id))
+            .cloned()
+            .collect();
+        for conn in connected {
+            self.disconnect_profile(&conn.id);
+            self.connect_profile(&conn);
+        }
+    }
+
+    /// Re-queries catalogs and schemas for the SQL editor's database selector.
+    pub fn refresh_databases(&mut self, conn_id: &str) {
+        if !self.connected.contains(conn_id) {
+            return;
+        }
+        self.send(
+            "catalogs",
+            json!({ "session": conn_id }),
+            PendingAction::Catalogs(conn_id.to_string()),
+        );
     }
 
     /// Entry point for both "连接" and "测试连接": waits for the SSH tunnel when needed.
