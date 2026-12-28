@@ -3,11 +3,19 @@
 //! 只读判定规范与 Java `Session.isSelectOnly` 保持一致，由 `tests/bridge_e2e.rs`
 //! 的跨语言一致性测试守护：
 //! - 词法：`'`、`"`、`` ` ``、`[...]` 为引用；`--`、`#`、`/* */` 为注释。
+//! - MySQL / MariaDB 的可执行注释 `/*! ... */`、`/*M! ... */` 按代码处理，否则
+//!   `/*!50000 DELETE FROM t */` 会被当成空语句放行。
+//! - `--` 只有后面跟空白、控制字符或文件结尾才算注释（MySQL 规则）；`--x` 按代码处理，
+//!   宁可多看到关键字，也不漏掉服务端会执行的内容。
 //! - 空语句视为只读。
 //! - `EXPLAIN`：出现 `ANALYZE` / `ANALYSE` 时非只读（会真正执行语句）。
 //! - `WITH` / `SELECT`：出现任意写关键字或 `INTO` 时非只读（含 `SELECT ... FOR UPDATE`）。
 //! - `SHOW` / `DESCRIBE` / `DESC` / `PRAGMA` / `VALUES`：只读。
 //! - 其余首关键字：非只读。
+//!
+//! 字符串里的反斜杠转义**故意不处理**：不处理会让扫描器比 MySQL 更早结束字符串，
+//! 从而看到更多代码（偏保守）；一旦按 MySQL 处理，遇到开启 `NO_BACKSLASH_ESCAPES`
+//! 的会话反而会漏判。
 
 /// A `$tag$` opening marker at `i`: the marker text plus the index just past it.
 fn dollar_tag(chars: &[char], i: usize) -> Option<(String, usize)> {
@@ -36,6 +44,44 @@ fn find_tag_end(chars: &[char], from: usize, tag: &str) -> Option<usize> {
         j += 1;
     }
     None
+}
+
+/// Length of a MySQL / MariaDB executable comment opener (`/*!` or `/*M!`) at `i`, else 0.
+fn executable_comment_open(chars: &[char], i: usize) -> usize {
+    if chars.get(i) != Some(&'/') || chars.get(i + 1) != Some(&'*') {
+        return 0;
+    }
+    match chars.get(i + 2) {
+        Some('!') => 3,
+        Some('M') | Some('m') if chars.get(i + 3) == Some(&'!') => 4,
+        _ => 0,
+    }
+}
+
+/// Index just past the `*/` closing a comment body that starts at `from`.
+fn block_comment_end(chars: &[char], from: usize) -> usize {
+    let mut j = from;
+    while j < chars.len() {
+        if chars[j] == '*' && chars.get(j + 1) == Some(&'/') {
+            return j + 2;
+        }
+        j += 1;
+    }
+    chars.len()
+}
+
+/// `#` always starts a comment; `--` only does when followed by whitespace, a control
+/// character or the end of input (the MySQL rule). Everything else is code, so a dialect
+/// that treats `--x` as a comment only makes the guard see extra keywords.
+fn line_comment_start(chars: &[char], i: usize) -> bool {
+    match chars.get(i) {
+        Some('#') => true,
+        Some('-') if chars.get(i + 1) == Some(&'-') => match chars.get(i + 2) {
+            None => true,
+            Some(c) => c.is_whitespace() || c.is_control(),
+        },
+        _ => false,
+    }
 }
 
 /// Index just past the quoted run starting at `i` (`'...'`, `"..."`, `` `...` ``, `[...]`).
@@ -101,6 +147,7 @@ fn starts_with_str(chars: &[char], i: usize, s: &str) -> bool {
 }
 
 /// Strip SQL comments while respecting quoted strings, identifiers and `$tag$` bodies.
+/// MySQL executable comments are kept verbatim so the server still sees what the user wrote.
 pub fn strip_comments(sql: &str) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len());
@@ -108,21 +155,22 @@ pub fn strip_comments(sql: &str) -> String {
     while i < chars.len() {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
-        if (c == '-' && next == Some('-')) || c == '#' {
+        if line_comment_start(&chars, i) {
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
             continue;
         }
         if c == '/' && next == Some('*') {
-            i += 2;
-            while i < chars.len() {
-                if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                    i += 2;
-                    break;
-                }
-                i += 1;
+            let open = executable_comment_open(&chars, i);
+            if open > 0 {
+                // `/*! ... */` is executed by MySQL: keep it, and let the scanners see its body.
+                let end = block_comment_end(&chars, i + open);
+                out.extend(&chars[i..end]);
+                i = end;
+                continue;
             }
+            i = block_comment_end(&chars, i + 2);
             out.push(' ');
             continue;
         }
@@ -163,21 +211,20 @@ fn keywords(sql: &str) -> Vec<String> {
     while i < chars.len() {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
-        if (c == '-' && next == Some('-')) || c == '#' {
+        if line_comment_start(&chars, i) {
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
             continue;
         }
         if c == '/' && next == Some('*') {
-            i += 2;
-            while i < chars.len() {
-                if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                    i += 2;
-                    break;
-                }
-                i += 1;
+            let open = executable_comment_open(&chars, i);
+            if open > 0 {
+                // MySQL runs the body as SQL, so scan it as code instead of skipping it.
+                i += open;
+                continue;
             }
+            i = block_comment_end(&chars, i + 2);
             continue;
         }
         if c == '$' {
@@ -253,6 +300,11 @@ pub fn sql_is_dangerous(sql: &str) -> bool {
             Some("DROP" | "TRUNCATE" | "ALTER" | "DELETE" | "UPDATE" | "GRANT" | "REVOKE"
             | "REPLACE" | "MERGE" | "UPSERT") => true,
             Some("WITH") => words.iter().any(|w| is_write_keyword(w)),
+            // `EXPLAIN ANALYZE` really runs the statement, so a write behind it is dangerous.
+            Some("EXPLAIN") => {
+                words.iter().any(|w| w == "ANALYZE" || w == "ANALYSE")
+                    && words.iter().any(|w| is_write_keyword(w))
+            }
             _ => false,
         }
     })
@@ -283,7 +335,7 @@ pub fn split_statements(sql: &str) -> Vec<String> {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
         line_start = false;
-        if (c == '-' && next == Some('-')) || c == '#' {
+        if line_comment_start(&chars, i) {
             while i < chars.len() && chars[i] != '\n' {
                 cur.push(chars[i]);
                 i += 1;
@@ -291,16 +343,11 @@ pub fn split_statements(sql: &str) -> Vec<String> {
             continue;
         }
         if c == '/' && next == Some('*') {
-            let mut j = i + 2;
-            while j < chars.len() {
-                if chars[j] == '*' && chars.get(j + 1) == Some(&'/') {
-                    j += 2;
-                    break;
-                }
-                j += 1;
-            }
-            cur.extend(&chars[i..j]);
-            i = j;
+            // Copied verbatim: regular comments are removed by `strip_comments`, while
+            // MySQL executable comments must survive so the server executes them as written.
+            let end = block_comment_end(&chars, i + 2);
+            cur.extend(&chars[i..end]);
+            i = end;
             continue;
         }
         // `$tag$` is a literal only while the current separator does not itself start with
@@ -353,14 +400,20 @@ pub fn statement_at(sql: &str, range: std::ops::Range<usize>) -> String {
             return selected.to_string();
         }
     }
-    let mut offset = 0;
+    // Search forward from the previous statement so repeated text resolves to the
+    // occurrence under the caret instead of always the first one in the script.
+    let mut cursor = 0;
     for stmt in split_statements(sql) {
-        let idx = sql.find(&stmt).unwrap_or(offset);
-        let stmt_end = idx + stmt.len();
+        let idx = sql
+            .get(cursor..)
+            .and_then(|rest| rest.find(&stmt))
+            .map(|offset| cursor + offset)
+            .unwrap_or(cursor);
+        let stmt_end = (idx + stmt.len()).min(sql.len());
         if start >= idx && start <= stmt_end {
             return stmt;
         }
-        offset = stmt_end;
+        cursor = stmt_end;
     }
     sql.trim().to_string()
 }

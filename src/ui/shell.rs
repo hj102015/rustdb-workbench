@@ -78,16 +78,8 @@ pub fn chrono_stamp() -> String {
 }
 
 pub fn main_area(wb: &mut Workbench, ui: &mut Ui<'_>) {
-    let tab_list: Vec<(usize, String)> = wb.tabs.iter().map(|t| (t.id, t.title.clone())).collect();
-    let mut selected_id = wb.tabs.get(wb.active_tab).map(|t| t.id).unwrap_or(0);
-    let mut closed = None;
-    ui.tabs(&mut selected_id, &tab_list).closable(&mut closed);
-    if let Some(closed_id) = closed {
-        if let Some(pos) = wb.tabs.iter().position(|t| t.id == closed_id) {
-            wb.tabs.remove(pos);
-        }
-    }
-    wb.active_tab = resolve_active_index(&wb.tabs, wb.active_tab, selected_id);
+    // Self-drawn so that every tab answers a right-click with the batch-close menu.
+    tab_bar::tab_bar(wb, ui);
 
     let active_id = wb.tabs.get(wb.active_tab).map(|t| t.id);
     if let Some(active_id) = active_id {
@@ -103,6 +95,16 @@ pub fn main_area(wb: &mut Workbench, ui: &mut Ui<'_>) {
             TabKind::History => history(wb, ui),
             TabKind::About => about(wb, ui),
         }
+    } else {
+        // Closing every tab (batch close included) must not leave a blank pane.
+        ui.empty("没有打开的标签页")
+            .icon(IconName::Layers)
+            .description("所有标签页都已关闭。可以新建 SQL 查询，或从左侧对象树打开表。")
+            .children(|ui| {
+                if ui.button("新建 SQL 查询").icon(IconName::FileCode).primary().clicked() {
+                    wb.open_sql_tab(wb.active_conn_id(), String::new());
+                }
+            });
     }
 }
 
@@ -144,6 +146,16 @@ pub fn status_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             ui.text(tx).text_sm().muted();
         }
         ui.spacer();
+        // Entry point for closing several tabs at once.
+        if ui.button(format!("标签页 {}", wb.tabs.len()))
+            .icon(IconName::Layers)
+            .ghost()
+            .small()
+            .tooltip("批量关闭标签页")
+            .clicked()
+        {
+            wb.open_tab_manager();
+        }
         ui.text(format!(
             "Java {} · {} 驱动 · {} 连接",
             wb.info.java_version,

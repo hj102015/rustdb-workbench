@@ -5,7 +5,7 @@ use super::*;
 use cpui::{FileDialog, IconName, Ui};
 
 use crate::app::{ExportFormat, Workbench};
-use crate::model::{Tab, TabKind};
+use crate::model::TabKind;
 
 pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
     if wb.pending_sql_open {
@@ -204,7 +204,7 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             .clicked()
         {
             if let Some(id) = &active_conn {
-                wb.set_auto_commit(id, auto_commit);
+                wb.set_auto_commit(id, !auto_commit);
             }
         }
         if ui.button("提交").small()
@@ -257,12 +257,4 @@ pub fn run_active_sql_ex(wb: &mut Workbench, explain: bool) {
         sql
     };
     wb.send_sql(tab_id, chosen, false, explain);
-}
-
-/// CPUI's `tabs` selects by tab id, while `wb.active_tab` is an index into `wb.tabs`.
-/// Map the selected (or closed) id back to a valid index after updating `tabs`.
-pub fn resolve_active_index(tabs: &[Tab], previous: usize, selected_id: usize) -> usize {
-    tabs.iter()
-        .position(|t| t.id == selected_id)
-        .unwrap_or_else(|| previous.min(tabs.len().saturating_sub(1)))
 }

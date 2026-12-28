@@ -33,6 +33,8 @@ pub enum Action {
     Settings,
     ImportData,
     ExecuteSqlFile,
+    CloseTab,
+    CloseOtherTabs,
 }
 
 impl Action {
@@ -55,6 +57,8 @@ impl Action {
         Action::Settings,
         Action::ImportData,
         Action::ExecuteSqlFile,
+        Action::CloseTab,
+        Action::CloseOtherTabs,
     ];
 
     pub fn id(self) -> &'static str {
@@ -77,6 +81,8 @@ impl Action {
             Action::Settings => "settings",
             Action::ImportData => "import_data",
             Action::ExecuteSqlFile => "execute_sql_file",
+            Action::CloseTab => "close_tab",
+            Action::CloseOtherTabs => "close_other_tabs",
         }
     }
 
@@ -100,6 +106,8 @@ impl Action {
             Action::Settings => "设置 / JDBC 驱动",
             Action::ImportData => "导入 CSV / Excel 数据",
             Action::ExecuteSqlFile => "执行 SQL 文件 / 恢复备份",
+            Action::CloseTab => "关闭当前标签页",
+            Action::CloseOtherTabs => "关闭其他标签页",
         }
     }
 
@@ -118,6 +126,7 @@ impl Action {
             Action::QueryHistory | Action::Settings | Action::ImportData | Action::ExecuteSqlFile => {
                 "工具"
             }
+            Action::CloseTab | Action::CloseOtherTabs => "窗口",
         }
     }
 
@@ -141,6 +150,8 @@ impl Action {
             Action::Settings => "mod-shift-,",
             Action::ImportData => "mod-shift-i",
             Action::ExecuteSqlFile => "mod-shift-o",
+            Action::CloseTab => "mod-w",
+            Action::CloseOtherTabs => "mod-shift-w",
         }
     }
 }
@@ -372,7 +383,7 @@ fn execute(wb: &mut Workbench, ui: &mut Ui<'_>, action: Action) {
             let cid = wb.active_conn_id().filter(|id| wb.connected.contains(id));
             if let Some(id) = cid {
                 let auto = wb.is_auto_commit(&id);
-                wb.set_auto_commit(&id, auto);
+                wb.set_auto_commit(&id, !auto);
             }
         }
         Action::CommitTx => {
@@ -399,6 +410,12 @@ fn execute(wb: &mut Workbench, ui: &mut Ui<'_>, action: Action) {
         Action::Settings => wb.open_settings_tab(),
         Action::ImportData => wb.begin_import(None),
         Action::ExecuteSqlFile => wb.begin_execute_file(),
+        Action::CloseTab => {
+            wb.close_active_tab();
+        }
+        Action::CloseOtherTabs => {
+            wb.close_others_of_active();
+        }
     }
 }
 

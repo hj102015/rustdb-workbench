@@ -97,16 +97,17 @@ pub(super) fn same_definition(a: &ColumnEditor, b: &ColumnEditor) -> bool {
 pub fn build_design_changes(
     original: &[ColumnEditor],
     current: &[ColumnEditor],
+    dialect: crate::dialect::Dialect,
     catalog: &Option<String>,
     schema: &Option<String>,
     table: &str,
     quote: &str,
-    mysql: bool,
 ) -> Vec<String> {
+    let mysql = dialect.uses_mysql_alter();
     let mut stmts = Vec::new();
     for old in original {
         if !current.iter().any(|c| same_column(c, old)) {
-            stmts.push(util::alter_drop_column(catalog, schema, table, quote, old.name.trim()));
+            stmts.push(util::alter_drop_column(dialect, catalog, schema, table, quote, old.name.trim()));
         }
     }
     for new in current {
@@ -114,11 +115,11 @@ pub fn build_design_changes(
             continue;
         }
         if !original.iter().any(|o| same_column(o, new)) {
-            stmts.push(util::alter_add_column(catalog, schema, table, quote, mysql, new));
+            stmts.push(util::alter_add_column(dialect, catalog, schema, table, quote, new));
         } else if let Some(old) = original.iter().find(|o| same_column(o, new))
             && !same_definition(old, new)
         {
-            stmts.push(util::alter_modify_column(catalog, schema, table, quote, mysql, new));
+            stmts.push(util::alter_modify_column(dialect, catalog, schema, table, quote, new));
         }
     }
     let old_pk: Vec<String> = original
@@ -132,7 +133,7 @@ pub fn build_design_changes(
         .map(|c| c.name.trim().to_ascii_lowercase())
         .collect();
     if mysql && old_pk != new_pk {
-        let full = util::qualified_ident(catalog, schema, table, quote);
+        let full = util::qualified_ident(dialect, catalog, schema, table, quote);
         if new_pk.is_empty() {
             stmts.push(format!("ALTER TABLE {full} DROP PRIMARY KEY;"));
         } else {

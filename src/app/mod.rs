@@ -187,8 +187,16 @@ pub struct Workbench {
     pub confirm_sql_file: Option<(String, String)>,
     /// Reload waiting for confirmation because the data tab has unsaved changes.
     pub pending_data_reload: Option<DataReloadRequest>,
+    /// Tabs waiting for confirmation because they contain unsaved data-grid edits.
+    pub pending_close_tabs: Option<Vec<usize>>,
     /// Action whose shortcut is being recorded in the settings page.
     pub shortcut_capture: Option<crate::shortcuts::Action>,
+    /// 「标签页管理」对话框：勾选后批量关闭标签页。
+    pub tab_manager: Option<crate::model::TabManager>,
+    /// 标签栏上一帧选中的标签页 id：选中项变化时把它滚进可视区域。
+    pub last_active_tab_id: Option<usize>,
+    /// 标签栏还要再试几帧把选中项滚进可视区域（矩形来自上一帧布局）。
+    pub tab_scroll_retry: u8,
     /// Prevents a key press from firing twice across CPUI's rebuild passes of one frame.
     pub shortcut_frame_guard: Option<cpui::Shortcut>,
 }
@@ -326,7 +334,11 @@ impl Workbench {
             execute_file_pending: false,
             confirm_sql_file: None,
             pending_data_reload: None,
+            pending_close_tabs: None,
             shortcut_capture: None,
+            tab_manager: None,
+            last_active_tab_id: None,
+            tab_scroll_retry: 0,
             shortcut_frame_guard: None,
         };
         wb.rebuild_tree();
@@ -364,7 +376,9 @@ impl Workbench {
             || self.transfer.import.is_some()
             || self.transfer.export.is_some()
             || self.pending_data_reload.is_some()
+            || self.pending_close_tabs.is_some()
             || self.confirm_sql_file.is_some()
+            || self.tab_manager.is_some()
             || self.ssh_trust_prompt().is_some()
     }
 

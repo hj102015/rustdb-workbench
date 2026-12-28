@@ -2,14 +2,13 @@
 
 use super::*;
 
+use crate::dialect::Dialect;
+use crate::util::{qualifier_parts, quote_ident};
+
 pub(super) fn safe_filename(name: &str) -> String {
     name.chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
         .collect()
-}
-
-pub(super) fn quote_ident(name: &str, q: &str) -> String {
-    format!("{q}{}{q}", name.replace(q, &format!("{q}{q}")))
 }
 
 pub(super) fn sql_literal(value: &Option<String>, mysql: bool) -> String {
@@ -25,17 +24,19 @@ pub(super) fn sql_literal(value: &Option<String>, mysql: bool) -> String {
 }
 
 pub(super) fn full_table(
+    dialect: Dialect,
     quote: &str,
     catalog: &Option<String>,
     schema: &Option<String>,
     table: &str,
 ) -> String {
+    let (cat, sch) = qualifier_parts(dialect, catalog, schema);
     let mut full_table = String::new();
-    if let Some(c) = catalog {
+    if let Some(c) = cat {
         full_table.push_str(&quote_ident(c, quote));
         full_table.push('.');
     }
-    if let Some(s) = schema {
+    if let Some(s) = sch {
         full_table.push_str(&quote_ident(s, quote));
         full_table.push('.');
     }
@@ -57,13 +58,18 @@ pub(super) fn where_columns(columns: &[ColumnMeta], pk_columns: &[String]) -> Ve
     }
 }
 
+/// MySQL 系列的字符串字面量把反斜杠当转义符；方言优先，引用符兜底。
+pub(super) fn escapes_backslash(dialect: Dialect, quote: &str) -> bool {
+    dialect == Dialect::Mysql || quote == "`"
+}
+
 pub(super) fn build_where(
     quote: &str,
+    mysql: bool,
     columns: &[ColumnMeta],
     row: &[Option<String>],
     pk_columns: &[String],
 ) -> String {
-    let mysql = quote == "`";
     let mut conditions = Vec::new();
     for i in where_columns(columns, pk_columns) {
         if let Some(col) = columns.get(i) {
@@ -82,7 +88,11 @@ pub(super) fn build_where(
     }
 }
 
+// The statement builders take the table scope plus the row/column context explicitly;
+// bundling them into a struct would only move the same fields one call deeper.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_update_sql(
+    dialect: Dialect,
     quote: &str,
     catalog: &Option<String>,
     schema: &Option<String>,
@@ -92,8 +102,8 @@ pub(super) fn build_update_sql(
     pk_columns: &[String],
     edits: &BTreeMap<usize, Option<String>>,
 ) -> String {
-    let full_table = full_table(quote, catalog, schema, table);
-    let mysql = quote == "`";
+    let full_table = full_table(dialect, quote, catalog, schema, table);
+    let mysql = escapes_backslash(dialect, quote);
     let set_clause = edits
         .iter()
         .filter_map(|(&col, value)| {
@@ -103,12 +113,14 @@ pub(super) fn build_update_sql(
         })
         .collect::<Vec<_>>()
         .join(", ");
-    let where_clause = build_where(quote, columns, row, pk_columns);
+    let where_clause = build_where(quote, mysql, columns, row, pk_columns);
     format!("UPDATE {full_table}\nSET {set_clause}\nWHERE {where_clause};")
 }
 
 /// Generates one `UPDATE` per modified row, keyed by primary key (or all original columns).
+#[allow(clippy::too_many_arguments)]
 pub fn build_update_statements(
+    dialect: Dialect,
     quote: &str,
     catalog: &Option<String>,
     schema: &Option<String>,
@@ -127,14 +139,16 @@ pub fn build_update_statements(
         .filter_map(|(&r, edits)| {
             let row = rows.get(r)?;
             Some(build_update_sql(
-                quote, catalog, schema, table, columns, row, pk_columns, edits,
+                dialect, quote, catalog, schema, table, columns, row, pk_columns, edits,
             ))
         })
         .collect()
 }
 
 /// Generates one `INSERT` per pending new row that has at least one filled cell.
+#[allow(clippy::too_many_arguments)]
 pub fn build_insert_statements(
+    dialect: Dialect,
     quote: &str,
     catalog: &Option<String>,
     schema: &Option<String>,
@@ -147,8 +161,8 @@ pub fn build_insert_statements(
     for (&(r, c), value) in insert_drafts {
         by_row.entry(r).or_default().insert(c, value.clone());
     }
-    let full_table = full_table(quote, catalog, schema, table);
-    let mysql = quote == "`";
+    let full_table = full_table(dialect, quote, catalog, schema, table);
+    let mysql = escapes_backslash(dialect, quote);
     by_row
         .iter()
         .filter_map(|(&r, edits)| {
@@ -174,7 +188,9 @@ pub fn build_insert_statements(
 }
 
 /// Generates one `DELETE` per row marked for removal, keyed like `UPDATE`.
+#[allow(clippy::too_many_arguments)]
 pub fn build_delete_statements(
+    dialect: Dialect,
     quote: &str,
     catalog: &Option<String>,
     schema: &Option<String>,
@@ -184,12 +200,13 @@ pub fn build_delete_statements(
     pk_columns: &[String],
     deleted: &BTreeSet<usize>,
 ) -> Vec<String> {
-    let full_table = full_table(quote, catalog, schema, table);
+    let full_table = full_table(dialect, quote, catalog, schema, table);
+    let mysql = escapes_backslash(dialect, quote);
     deleted
         .iter()
         .filter_map(|&r| {
             let row = rows.get(r)?;
-            let where_clause = build_where(quote, columns, row, pk_columns);
+            let where_clause = build_where(quote, mysql, columns, row, pk_columns);
             Some(format!("DELETE FROM {full_table} WHERE {where_clause};"))
         })
         .collect()

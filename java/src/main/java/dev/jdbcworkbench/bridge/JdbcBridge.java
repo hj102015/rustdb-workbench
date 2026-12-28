@@ -55,7 +55,7 @@ import java.util.jar.JarFile;
 public final class JdbcBridge {
 
     /** Must match `version` in Cargo.toml; `bridge_version_matches_crate` guards the pair. */
-    private static final String BRIDGE_VERSION = "0.1.3";
+    private static final String BRIDGE_VERSION = "0.1.4";
     private static final PrintStream OUT = protocolOut();
 
     private static PrintStream protocolOut() {
@@ -165,6 +165,23 @@ public final class JdbcBridge {
                 String.valueOf(Session.isSelectOnly("# DROP TABLE t\nSELECT 1")));
         check(failures, "bracket identifier ignored", "true",
                 String.valueOf(Session.isSelectOnly("SELECT [DROP] FROM [UPDATE]")));
+        check(failures, "mysql executable comment blocked", "false",
+                String.valueOf(Session.isSelectOnly("/*!50000 DELETE FROM t */")));
+        check(failures, "version-less executable comment blocked", "false",
+                String.valueOf(Session.isSelectOnly("/*! DELETE FROM t */")));
+        check(failures, "mariadb executable comment blocked", "false",
+                String.valueOf(Session.isSelectOnly("/*M!100100 DELETE FROM t */")));
+        check(failures, "executable comment body allowed", "true",
+                String.valueOf(Session.isSelectOnly("SELECT 1 /*!50000 , 2 AS b */")));
+        check(failures, "plain block comment still ignored", "true",
+                String.valueOf(Session.isSelectOnly("/* DELETE FROM t */ SELECT 1")));
+        boolean dashWrite = true;
+        for (String stmt : Session.splitStatements("SELECT 1--x; DROP TABLE t")) {
+            dashWrite &= Session.isSelectOnly(stmt);
+        }
+        check(failures, "double dash without space is code", "false", String.valueOf(dashWrite));
+        check(failures, "double dash with space is comment", "true",
+                String.valueOf(Session.isSelectOnly("SELECT 1 -- DROP TABLE t")));
 
         // --- statement splitting ----------------------------------------------------
         check(failures, "split two", "2",
@@ -177,6 +194,10 @@ public final class JdbcBridge {
                 String.valueOf(Session.splitStatements("SELECT /* ; */ 1").size()));
         check(failures, "split trailing semicolon", "1",
                 String.valueOf(Session.splitStatements("SELECT 1;").size()));
+        check(failures, "split keeps executable comment", "1",
+                String.valueOf(Session.splitStatements("SELECT 1 /*!50000 ; DROP TABLE t */").size()));
+        check(failures, "strip keeps executable comment", "true",
+                String.valueOf(Session.stripComments("SELECT 1 /*!50000 , 2 */").contains("/*!50000")));
 
         // --- CSV quoting ------------------------------------------------------------
         check(failures, "csv plain", "abc", Session.csvCell("abc"));
@@ -1240,8 +1261,10 @@ public final class JdbcBridge {
         void setAutoCommit(boolean value) throws SQLException {
             requireOpen();
             if (value == conn.getAutoCommit()) return;
-            // Flush any pending work before switching modes so no statement is silently lost.
-            if (!value) conn.commit();
+            // Only flush when leaving manual mode: JDBC commits implicitly on
+            // setAutoCommit(true), and some drivers (MySQL) reject commit() while
+            // autoCommit is still true. Entering manual mode needs no commit.
+            if (value) conn.commit();
             conn.setAutoCommit(value);
         }
 
@@ -2423,7 +2446,12 @@ public final class JdbcBridge {
                         }
                         continue;
                     }
-                    if (c == '-' && next == '-') { lineComment = true; cur.append(c).append(next); i++; continue; }
+                    if (lineCommentStart(text, i)) {
+                        lineComment = true;
+                        cur.append(c);
+                        if (c == '-') { cur.append(next); i++; }
+                        continue;
+                    }
                     if (c == '/' && next == '*') { blockComment = true; cur.append(c).append(next); i++; continue; }
                     if (c == '\'' || c == '"' || c == '`') { quote = c; cur.append(c); continue; }
                     if (c == ';') {
@@ -2820,7 +2848,7 @@ public final class JdbcBridge {
             String trimmed = sql.trim();
             while (trimmed.endsWith(";")) trimmed = trimmed.substring(0, trimmed.length() - 1).trim();
             if (D_ORACLE.equals(dialect)) {
-                executeSql("EXPLAIN PLAN FOR " + trimmed, 10, timeout, 0, false, false, false);
+                executeSql("EXPLAIN PLAN FOR " + trimmed, 10, timeout, 0, false, false, true);
                 try {
                     return executeSql("SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY())",
                             200, timeout, 100, false, false, true);
@@ -3016,14 +3044,36 @@ public final class JdbcBridge {
         String quoteIdent(String catalog, String schema, String name) throws SQLException {
             String q = safe(conn.getMetaData()::getIdentifierQuoteString);
             if (q == null || q.trim().isEmpty() || "\"".equals(q.trim())) q = "\"";
+            boolean useCatalog = catalog != null && !catalog.isEmpty();
+            boolean useSchema = schema != null && !schema.isEmpty();
+            if (useCatalog && !qualifiesWithCatalog()) useCatalog = false;
+            if (useSchema && useCatalog && schemaDuplicatesCatalog()) useSchema = false;
             StringBuilder sb = new StringBuilder();
-            if (catalog != null && !catalog.isEmpty()) {
+            if (useCatalog) {
                 sb.append(quoteSimple(catalog, q)).append('.');
             }
-            if (schema != null && !schema.isEmpty()) {
+            if (useSchema) {
                 sb.append(quoteSimple(schema, q)).append('.');
             }
             return sb.append(quoteSimple(name, q)).toString();
+        }
+
+        /**
+         * PostgreSQL / Oracle / 达梦 / DB2 只接受 {@code schema.table}；写成
+         * {@code catalog.schema.table} 会直接报语法错误，所以必须按方言裁掉 catalog。
+         */
+        boolean qualifiesWithCatalog() {
+            return !(D_PG.equals(dialect) || D_ORACLE.equals(dialect) || D_DAMENG.equals(dialect)
+                    || D_DB2.equals(dialect) || D_INFORMIX.equals(dialect)
+                    || D_SQLITE.equals(dialect));
+        }
+
+        /**
+         * MySQL 系列与 ClickHouse 把库同时暴露成 catalog 与 schema；两段都拼会得到非法的
+         * {@code db.db.table}。此时以 catalog 为准，因为元数据列举本身也是按 catalog 过滤的。
+         */
+        boolean schemaDuplicatesCatalog() {
+            return D_MYSQL.equals(dialect) || D_CLICKHOUSE.equals(dialect);
         }
 
         private static String qualifiedName(String catalog, String schema, String name) {
@@ -3047,8 +3097,46 @@ public final class JdbcBridge {
                         "ROLLBACK", "SAVEPOINT"));
 
         /**
+         * Length of a MySQL / MariaDB executable comment opener ({@code /*!} or {@code /*M!})
+         * at {@code i}, or 0 when the text is an ordinary block comment.
+         */
+        private static int executableCommentOpen(String sql, int i) {
+            if (i + 2 >= sql.length()) return 0;
+            if (sql.charAt(i) != '/' || sql.charAt(i + 1) != '*') return 0;
+            char c = sql.charAt(i + 2);
+            if (c == '!') return 3;
+            if ((c == 'M' || c == 'm') && i + 3 < sql.length() && sql.charAt(i + 3) == '!') return 4;
+            return 0;
+        }
+
+        /** Index just past the {@code *}{@code /} closing a comment body that starts at {@code from}. */
+        private static int blockCommentEnd(String sql, int from) {
+            int j = from;
+            while (j + 1 < sql.length()) {
+                if (sql.charAt(j) == '*' && sql.charAt(j + 1) == '/') return j + 2;
+                j++;
+            }
+            return sql.length();
+        }
+
+        /**
+         * {@code #} always starts a comment; {@code --} only does when whitespace, a control
+         * character or the end of input follows (the MySQL rule). Anything else is code, so a
+         * dialect that treats {@code --x} as a comment only makes the guard see extra keywords.
+         */
+        private static boolean lineCommentStart(String sql, int i) {
+            char c = sql.charAt(i);
+            if (c == '#') return true;
+            if (c != '-' || i + 1 >= sql.length() || sql.charAt(i + 1) != '-') return false;
+            if (i + 2 >= sql.length()) return true;
+            char after = sql.charAt(i + 2);
+            return Character.isWhitespace(after) || Character.isISOControl(after);
+        }
+
+        /**
          * Keywords of a statement, ignoring string literals, quoted identifiers and comments,
-         * so `SELECT 'DROP TABLE t'` is never mistaken for a write.
+         * so `SELECT 'DROP TABLE t'` is never mistaken for a write. MySQL executable comments
+         * are scanned as code because the server really runs their body.
          */
         static List<String> keywords(String sql) {
             List<String> out = new ArrayList<String>();
@@ -3074,8 +3162,12 @@ public final class JdbcBridge {
                     }
                     continue;
                 }
-                if ((c == '-' && next == '-') || c == '#') { if (c == '-') i++; lineComment = true; continue; }
-                if (c == '/' && next == '*') { i++; blockComment = true; continue; }
+                if (lineCommentStart(sql, i)) { if (c == '-') i++; lineComment = true; continue; }
+                if (c == '/' && next == '*') {
+                    int open = executableCommentOpen(sql, i);
+                    if (open > 0) { i += open - 1; continue; }
+                    i++; blockComment = true; continue;
+                }
                 if (c == '[') { quote = ']'; continue; }
                 if (c == '\'' || c == '"' || c == '`') { quote = c; continue; }
                 if (Character.isLetter(c) && c < 128) {
@@ -3144,7 +3236,7 @@ public final class JdbcBridge {
                     }
                     continue;
                 }
-                if ((c == '-' && next == '-') || c == '#') { lineComment = true; cur.append(c); continue; }
+                if (lineCommentStart(sql, i)) { lineComment = true; cur.append(c); continue; }
                 if (c == '/' && next == '*') { blockComment = true; cur.append(c); continue; }
                 if (c == '[') { quote = ']'; cur.append(c); continue; }
                 if (c == '\'' || c == '"' || c == '`') { quote = c; cur.append(c); continue; }
@@ -3185,8 +3277,18 @@ public final class JdbcBridge {
                     }
                     continue;
                 }
-                if ((c == '-' && next == '-') || c == '#') { if (c == '-') i++; line = true; continue; }
-                if (c == '/' && next == '*') { block = true; i++; continue; }
+                if (lineCommentStart(sql, i)) { if (c == '-') i++; line = true; continue; }
+                if (c == '/' && next == '*') {
+                    int open = executableCommentOpen(sql, i);
+                    if (open > 0) {
+                        // MySQL runs the body, so keep the comment verbatim instead of dropping it.
+                        int end = blockCommentEnd(sql, i + open);
+                        sb.append(sql, i, end);
+                        i = end - 1;
+                        continue;
+                    }
+                    block = true; i++; continue;
+                }
                 if (c == '[') { quote = ']'; sb.append(c); continue; }
                 if (c == '\'' || c == '"' || c == '`') { quote = c; sb.append(c); continue; }
                 sb.append(c);

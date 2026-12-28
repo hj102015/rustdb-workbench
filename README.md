@@ -140,11 +140,11 @@ Release 只包含以下五个安装包，不再附加 zip 或 tar.gz：
 
 ```bash
 # Debian / Ubuntu / 统信 UOS / deb 版麒麟
-sudo apt install ./dist/rustdb-workbench_0.1.3_amd64.deb
+sudo apt install ./dist/rustdb-workbench_0.1.4_amd64.deb
 sudo apt remove rustdb-workbench
 
 # Fedora / RHEL / openEuler / rpm 版麒麟
-sudo dnf install ./dist/rustdb-workbench-0.1.3-1.x86_64.rpm   # 旧系统用 yum 亦可
+sudo dnf install ./dist/rustdb-workbench-0.1.4-1.x86_64.rpm   # 旧系统用 yum 亦可
 sudo dnf remove rustdb-workbench
 ```
 

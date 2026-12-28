@@ -38,6 +38,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         .get(&conn_id)
         .cloned()
         .unwrap_or_else(|| "\"".into());
+    let dialect = wb.dialect_of(&conn_id);
     let elapsed_ms = grid.result.as_ref().map(|r| r.elapsed_ms).unwrap_or(0);
     let truncated = grid.result.as_ref().map(|r| r.truncated).unwrap_or(false);
     let row_count = block.as_ref().map(|b| b.rows.len()).unwrap_or(0);
@@ -367,7 +368,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                                                         let mut edits = BTreeMap::new();
                                                         edits.insert(col_idx, Some(edit_value.clone()));
                                                         let sql = build_update_sql(
-                                                            &quote, &catalog, &schema, &table,
+                                                            dialect, &quote, &catalog, &schema, &table,
                                                             &columns, row, &pk_columns, &edits,
                                                         );
                                                         wb.open_sql_tab(Some(conn_id.clone()), sql);
@@ -535,13 +536,13 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     if (save_pressed || save_data) && has_changes {
         if let Some(block) = &block {
             let mut statements = build_update_statements(
-                &quote, &catalog, &schema, &table, &columns, &block.rows, &pk_columns, &drafts,
+                dialect, &quote, &catalog, &schema, &table, &columns, &block.rows, &pk_columns, &drafts,
             );
             statements.extend(build_insert_statements(
-                &quote, &catalog, &schema, &table, &columns, &new_rows, &insert_drafts,
+                dialect, &quote, &catalog, &schema, &table, &columns, &new_rows, &insert_drafts,
             ));
             statements.extend(build_delete_statements(
-                &quote, &catalog, &schema, &table, &columns, &block.rows, &pk_columns, &deleted_rows,
+                dialect, &quote, &catalog, &schema, &table, &columns, &block.rows, &pk_columns, &deleted_rows,
             ));
             if statements.is_empty() {
                 wb.toast = Some(("新增行尚未填写任何单元格，没有可保存的语句".into(), true));

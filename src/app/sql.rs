@@ -69,7 +69,9 @@ impl Workbench {
         let profile_readonly = profile.map(|c| c.read_only).unwrap_or(false);
         let profile_production = profile.map(|c| c.production).unwrap_or(false);
 
-        if profile_readonly && !explain && !util::sql_is_readonly(&sql) {
+        // A read-only connection never runs a non-read-only statement, explain included:
+        // `EXPLAIN ANALYZE` really executes it, and not every driver limits itself to a plan.
+        if profile_readonly && !util::sql_is_readonly(&sql) {
             self.toast = Some(("只读连接禁止执行写入语句".into(), true));
             return false;
         }
@@ -79,7 +81,6 @@ impl Workbench {
         }
         if self.config.settings.confirm_production
             && profile_production
-            && !explain
             && util::sql_is_dangerous(&sql)
             && !allow_write
         {

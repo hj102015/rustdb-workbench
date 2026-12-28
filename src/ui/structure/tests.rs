@@ -46,11 +46,11 @@ fn design_changes_generate_add_modify_and_drop() {
     let stmts = build_design_changes(
         &[old, dropped],
         &[modified, added],
+        crate::dialect::Dialect::Mysql,
         &Some("db".into()),
         &None,
         "t",
         "`",
-        true,
     );
     assert_eq!(stmts.len(), 3, "drop, modify, add: {stmts:?}");
     assert!(stmts.iter().any(|s| s.contains("DROP COLUMN `legacy`")));
@@ -101,11 +101,11 @@ fn existing_column_type_is_not_custom_and_selection_changes_ddl() {
             ..Default::default()
         })),
         std::slice::from_ref(&col),
+        crate::dialect::Dialect::Mysql,
         &Some("db".into()),
         &None,
         "sys_user",
         "`",
-        true,
     );
     assert!(stmts.iter().any(|s| s.contains("MODIFY COLUMN `nick_name` VARCHAR(64)")));
 }

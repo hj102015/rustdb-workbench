@@ -732,6 +732,17 @@ fn rust_java_readonly_classification_agrees() {
         "/* DELETE FROM t */ SELECT 1",
         "SELECT 1 # comment\n; DROP TABLE t",
         "SELECT `DROP`, \"DELETE\" FROM t",
+        // MySQL / MariaDB executable comments are executed, so the guard must see their body.
+        "/*!50000 DELETE FROM t */",
+        "/*! DELETE FROM t */",
+        "/*M!100100 DELETE FROM t */",
+        "SELECT 1 /*!50000 , 2 AS b */",
+        "SELECT 1 /*!50000 ; DROP TABLE t */",
+        // `--` only starts a comment when whitespace follows it.
+        "SELECT 1--x; DROP TABLE t",
+        "SELECT 1 -- DROP TABLE t",
+        "SELECT 1--1",
+        "SELECT 1 --",
         "",
     ];
     for sql in corpus {

@@ -395,6 +395,13 @@ impl Tab {
     }
 }
 
+/// 「标签页管理」对话框：勾选要关闭的标签页后一次关掉。
+#[derive(Debug, Clone, Default)]
+pub struct TabManager {
+    /// 已勾选待关闭的标签页 id。
+    pub selected: BTreeSet<usize>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingAction {
     BridgeInfo,

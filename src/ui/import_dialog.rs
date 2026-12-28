@@ -118,6 +118,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                             if let Some(slot) = dlg.mapping.get_mut(i) {
                                 *slot = value;
                             }
+                            dlg.mapping_touched = true;
                         }
                     });
                 });
@@ -151,6 +152,11 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         if ui.button("停止后续批次").small().clicked() {
                             stop = true;
                         }
+                        // Never trap the user: the wizard can always be closed, even if a
+                        // batch is still running or no response will arrive any more.
+                        if ui.button("关闭").small().clicked() {
+                            close = true;
+                        }
                     }
                     _ => {
                         if ui.button("取消").small().clicked() {
@@ -168,6 +174,12 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
     if close {
         wb.transfer.import = None;
         ui.close_dialog("import-data");
+        if stage == ImportStage::Running {
+            wb.toast = Some((
+                "已关闭导入窗口：当前批次仍会在数据库执行完，后续批次不再发送".into(),
+                false,
+            ));
+        }
     } else if choose_file {
         wb.transfer.import_open_pending = true;
     } else if reload {

@@ -30,6 +30,21 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
             }
         }
     }
+    if wb.transfer.import.is_some() && ui.dialog_dismissed("import-data") {
+        // Esc / 关闭按钮：直接收起向导，避免 Running 阶段被反复重新打开而无法退出。
+        let running = wb
+            .transfer
+            .import
+            .as_ref()
+            .is_some_and(|d| d.stage == crate::app::ImportStage::Running);
+        wb.transfer.import = None;
+        if running {
+            wb.toast = Some((
+                "已关闭导入窗口：当前批次仍会在数据库执行完，后续批次不再发送".into(),
+                false,
+            ));
+        }
+    }
     if wb.transfer.import.is_some() && !ui.is_dialog_open("import-data") {
         ui.open_dialog("import-data");
     }
@@ -75,6 +90,29 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
         if confirmed {
             wb.pending_data_reload = None;
             wb.apply_data_reload(req);
+        }
+    }
+
+    // Closing tabs uses the same protection: unsaved cell edits are discarded only on confirm.
+    if wb.pending_close_tabs.is_some() && !ui.is_dialog_open("discard-tabs") {
+        ui.open_dialog("discard-tabs");
+    }
+    if wb.pending_close_tabs.is_some() {
+        if ui.dialog_dismissed("discard-tabs") {
+            wb.pending_close_tabs = None;
+        }
+        let count = wb.pending_close_tabs.as_ref().map(Vec::len).unwrap_or(0);
+        if count > 0
+            && ui
+                .alert_dialog("discard-tabs", "关闭标签页并放弃未保存的修改？")
+                .description(format!(
+                    "有 {count} 个标签页包含未保存的单元格修改、新增行或删除行。\n关闭后这些修改会丢失。"
+                ))
+                .confirm("放弃并关闭")
+                .danger()
+                .confirmed()
+        {
+            wb.confirm_close_tabs();
         }
     }
 
@@ -252,7 +290,13 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
             .get(&node.conn_id)
             .cloned()
             .unwrap_or_else(|| "\"".into());
-        let target = crate::util::qualified_ident(&node.catalog, &node.schema, &node.name, &quote);
+        let target = crate::util::qualified_ident(
+            wb.dialect_of(&node.conn_id),
+            &node.catalog,
+            &node.schema,
+            &node.name,
+            &quote,
+        );
         let verb = if node.kind == crate::model::NodeKind::View
             || node.object_type.eq_ignore_ascii_case("VIEW")
             || node.object_type.eq_ignore_ascii_case("SYSTEM VIEW")
@@ -290,7 +334,7 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
             .get(&dialog.conn_id)
             .cloned()
             .unwrap_or_else(|| "\"".into());
-        let mysql = wb.is_mysql_like(&dialog.conn_id);
+        let dialect = wb.dialect_of(&dialog.conn_id);
         ui.dialog("create-table").title("新建表").children(|ui| {
             ui.column().w_fill().gap(10).children(|ui| {
                 ui.field("表名").children(|ui| {
@@ -312,7 +356,7 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         });
                     }
                     if ui.button("重新生成 SQL").icon(IconName::Refresh).small().clicked() {
-                        Workbench::regenerate_create_sql(&mut dialog, &quote, mysql);
+                        Workbench::regenerate_create_sql(&mut dialog, &quote, dialect);
                     }
                 });
                 ui.scroll().h(160).w_fill().children(|ui| {
@@ -383,5 +427,16 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
 
     if wb.connection_dialog.is_some() {
         connections::connection_dialog(wb, ui);
+    }
+
+    // 「标签页管理」：勾选任意标签页后一次关闭。
+    if wb.tab_manager.is_some() && ui.dialog_dismissed("tab-manager") {
+        wb.tab_manager = None;
+    }
+    if wb.tab_manager.is_some() && !ui.is_dialog_open("tab-manager") {
+        ui.open_dialog("tab-manager");
+    }
+    if wb.tab_manager.is_some() {
+        tab_manager::tab_manager_dialog(wb, ui);
     }
 }

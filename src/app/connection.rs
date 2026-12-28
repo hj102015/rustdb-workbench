@@ -11,12 +11,7 @@ impl Workbench {
     /// Whether a schema is a known system schema for this connection's dialect.
     pub fn is_system_schema(&self, conn_id: &str, schema: &str) -> bool {
         let upper = schema.to_ascii_uppercase();
-        let dialect = self.conn_product.get(conn_id)
-            .map(|p| crate::dialect::dialect_for_product(p))
-            .or_else(|| self.config.connections.iter()
-                .find(|c| c.id == conn_id)
-                .map(|c| crate::dialect::dialect_for_db_type(&c.db_type)))
-            .unwrap_or(crate::dialect::Dialect::Generic);
+        let dialect = self.dialect_of(conn_id);
         crate::dialect::COMMON_SYSTEM_SCHEMAS.contains(&upper.as_str())
             || dialect.system_schemas().contains(&upper.as_str())
     }

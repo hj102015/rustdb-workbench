@@ -8,18 +8,22 @@ use crate::bridge::protocol::Response;
 use crate::model::{DbNode, NodeKind, PendingAction};
 
 impl Workbench {
-    pub fn send(&mut self, cmd: &str, params: Value, action: PendingAction) {
+    /// Sends a command to the bridge. Returns false when the request could not be queued,
+    /// so callers that wait for a response can fail fast instead of hanging forever.
+    pub fn send(&mut self, cmd: &str, params: Value, action: PendingAction) -> bool {
         let Some(bridge) = self.bridge.as_ref() else {
             self.status = "Java JDBC 桥接未启动".into();
-            return;
+            return false;
         };
         match bridge.send(cmd, params) {
             Ok(id) => {
                 self.pending.insert(id, action);
+                true
             }
             Err(e) => {
                 self.status = e.clone();
                 self.toast = Some((e, true));
+                false
             }
         }
     }
@@ -63,6 +67,9 @@ impl Workbench {
             }
         }
         self.sync_settings_drafts();
+        // Dropping the in-flight requests means no response will ever arrive for them, so a
+        // running import has to be ended explicitly instead of waiting forever.
+        self.abort_import("JDBC 桥接已重启，导入已中止");
         self.pending.clear();
         if let Some(bridge) = self.bridge.as_ref() {
             match bridge.restart(&self.config.settings) {

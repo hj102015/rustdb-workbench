@@ -3,6 +3,7 @@
 use super::*;
 
 use crate::bridge::protocol::ResultSetBlock;
+use crate::dialect::Dialect;
 use crate::model::ColumnEditor;
 
 #[test]
@@ -130,6 +131,48 @@ fn readonly_check_matches_java_rules_on_dialect_syntax() {
 }
 
 #[test]
+fn mysql_executable_comments_are_scanned_as_code() {
+    // MySQL runs the body of `/*! ... */`, so a write hidden there must not pass.
+    assert!(!sql_is_readonly("/*!50000 DELETE FROM t */"));
+    assert!(!sql_is_readonly("/*! DELETE FROM t */"));
+    assert!(!sql_is_readonly("/*M!100100 DELETE FROM t */"));
+    assert!(!sql_is_readonly("SELECT 1 /*!50000 ; DROP TABLE t */"));
+    assert!(sql_is_readonly("SELECT 1 /*!50000 , 2 AS b */"));
+    assert!(sql_is_readonly("SELECT 1 /* plain comment with DELETE */"));
+    assert!(sql_is_dangerous("/*!50000 DROP TABLE t */"));
+    // The comment survives stripping so the server still executes what the user wrote.
+    assert!(strip_comments("SELECT 1 /*!50000 , 2 */").contains("/*!50000"));
+}
+
+#[test]
+fn double_dash_needs_whitespace_to_start_a_comment() {
+    // MySQL only treats `--` as a comment when whitespace follows it.
+    assert!(sql_is_readonly("SELECT 1 -- DROP TABLE t"));
+    assert!(sql_is_readonly("SELECT 1 --"));
+    assert!(sql_is_readonly("SELECT 1--1"));
+    assert!(!sql_is_readonly("SELECT 1--x; DROP TABLE t"));
+}
+
+#[test]
+fn explain_analyze_of_a_write_is_dangerous() {
+    assert!(sql_is_dangerous("EXPLAIN ANALYZE DELETE FROM t"));
+    assert!(sql_is_dangerous("EXPLAIN (ANALYZE) UPDATE t SET a = 1"));
+    assert!(!sql_is_dangerous("EXPLAIN ANALYZE SELECT 1"));
+    assert!(!sql_is_dangerous("EXPLAIN DELETE FROM t"));
+}
+
+#[test]
+fn statement_at_resolves_repeated_text_to_the_caret() {
+    let sql = "SELECT 1;\nDELETE FROM t;\nSELECT 1;";
+    // The caret in the third statement must not resolve to the first `SELECT 1`.
+    assert_eq!(statement_at(sql, 26..26), "SELECT 1");
+    assert_eq!(statement_at(sql, 11..11), "DELETE FROM t");
+    assert_eq!(statement_at(sql, 0..0), "SELECT 1");
+    // A selection still wins over the caret.
+    assert_eq!(statement_at(sql, 0..8), "SELECT 1");
+}
+
+#[test]
 fn formats_keywords_without_touching_strings() {
     assert_eq!(format_sql("select 'select' from t"), "SELECT 'select' FROM t");
 }
@@ -147,18 +190,18 @@ fn generates_dialect_aware_schema_changes() {
         remark: "昵称".into(),
     };
     let cat = Some("qiluoopen".into());
-    let add = alter_add_column(&cat, &None, "sys_user", "`", true, &col);
+    let add = alter_add_column(Dialect::Mysql, &cat, &None, "sys_user", "`", &col);
     assert_eq!(
         add,
         "ALTER TABLE `qiluoopen`.`sys_user` ADD COLUMN `nick_name` VARCHAR(64) NOT NULL DEFAULT 'anon' COMMENT '昵称';"
     );
-    let modify = alter_modify_column(&cat, &None, "sys_user", "\"", false, &col);
+    let modify = alter_modify_column(Dialect::Postgres, &cat, &None, "sys_user", "\"", &col);
     assert!(modify.contains("ALTER COLUMN \"nick_name\" TYPE VARCHAR(64)"));
     assert!(modify.contains("SET NOT NULL"));
     assert!(modify.contains("SET DEFAULT 'anon'"));
-    let drop = alter_drop_column(&cat, &None, "sys_user", "`", "nick_name");
+    let drop = alter_drop_column(Dialect::Mysql, &cat, &None, "sys_user", "`", "nick_name");
     assert_eq!(drop, "ALTER TABLE `qiluoopen`.`sys_user` DROP COLUMN `nick_name`;");
-    let rename = rename_table_sql(&cat, &None, "sys_user", "`", true, "new_user");
+    let rename = rename_table_sql(Dialect::Mysql, &cat, &None, "sys_user", "`", "new_user");
     assert_eq!(rename, "RENAME TABLE `qiluoopen`.`sys_user` TO `qiluoopen`.`new_user`;");
     let mut pk = col.clone();
     pk.name = "id".into();
@@ -166,8 +209,43 @@ fn generates_dialect_aware_schema_changes() {
     pk.primary_key = true;
     pk.remark.clear();
     pk.default_value.clear();
-    let create = create_table_sql(&cat, &None, "demo", "`", true, &[pk, col]);
+    let create = create_table_sql(Dialect::Mysql, &cat, &None, "demo", "`", &[pk, col]);
     assert!(create.starts_with("CREATE TABLE `qiluoopen`.`demo` ("));
     assert!(create.contains("PRIMARY KEY (`id`)"));
     assert!(create.contains("COMMENT '昵称'"));
+}
+
+#[test]
+fn drops_the_qualifier_parts_a_dialect_rejects() {
+    let cat = Some("sales".into());
+    let sch = Some("public".into());
+    // PostgreSQL / Oracle / 达梦 / DB2 只接受 schema.table
+    for d in [Dialect::Postgres, Dialect::Oracle, Dialect::Dameng, Dialect::Db2] {
+        assert_eq!(qualified_ident(d, &cat, &sch, "orders", "\""), "\"public\".\"orders\"");
+    }
+    // MySQL 系列的 schema 与 catalog 是同一个库，两段都拼会得到非法的 db.db.table
+    assert_eq!(qualified_ident(Dialect::Mysql, &cat, &sch, "orders", "`"), "`sales`.`orders`");
+    // SQL Server / H2 / 未知驱动保留三段式
+    for d in [Dialect::SqlServer, Dialect::H2, Dialect::Generic] {
+        assert_eq!(
+            qualified_ident(d, &cat, &sch, "orders", "\""),
+            "\"sales\".\"public\".\"orders\""
+        );
+    }
+    // 只有 catalog 的 PG 连接退回裸表名，交给 search_path 解析
+    assert_eq!(qualified_ident(Dialect::Postgres, &cat, &None, "orders", "\""), "\"orders\"");
+    // 空字符串等价于没有该限定段
+    assert_eq!(
+        qualified_ident(Dialect::Postgres, &Some(String::new()), &sch, "orders", "\""),
+        "\"public\".\"orders\""
+    );
+    // 非 MySQL 方言的 RENAME TO 只接受非限定新名
+    assert_eq!(
+        rename_table_sql(Dialect::Postgres, &cat, &sch, "orders", "\"", "orders2"),
+        "ALTER TABLE \"public\".\"orders\" RENAME TO \"orders2\";"
+    );
+    assert_eq!(
+        rename_table_sql(Dialect::Oracle, &cat, &sch, "orders", "\"", "orders2"),
+        "ALTER TABLE \"public\".\"orders\" RENAME TO \"orders2\";"
+    );
 }

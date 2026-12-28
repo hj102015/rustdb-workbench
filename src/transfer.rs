@@ -54,6 +54,9 @@ pub struct ImportDialog {
     pub empty_as_null: bool,
     /// Source column index -> target column index; `usize::MAX` means ignore.
     pub mapping: Vec<usize>,
+    /// True once the user picked a mapping by hand, so a late `columns` response must not
+    /// overwrite it with the automatic guess.
+    pub mapping_touched: bool,
     pub batch_size: usize,
     pub stop_on_error: bool,
     pub stage: ImportStage,

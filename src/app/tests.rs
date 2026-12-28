@@ -202,6 +202,7 @@ fn import_column_mapping_matches_names_then_positions() {
         sheet: String::new(),
         empty_as_null: true,
         mapping: vec![usize::MAX; 3],
+        mapping_touched: false,
         batch_size: 500,
         stop_on_error: true,
         stage: ImportStage::Configure,
@@ -217,6 +218,83 @@ fn import_column_mapping_matches_names_then_positions() {
     assert_eq!(dlg.mapping[1], 2); // EXTRA -> AGE (positional)
     assert_eq!(dlg.mapping[2], 0); // ID -> ID
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn late_import_columns_keeps_a_manual_mapping() {
+    use crate::import::ImportSource;
+    let _isolated = IsolatedConfig::new();
+    let path = std::env::temp_dir().join(format!("rwb-map-late-{}.csv", std::process::id()));
+    std::fs::write(&path, "NAME,EXTRA,ID\nAlice,x,1\n").unwrap();
+    let source = ImportSource::load(&path, true, None).unwrap();
+    let mut wb = Workbench::new();
+    wb.transfer.import = Some(ImportDialog {
+        conn_id: "c".into(),
+        catalog: None,
+        schema: None,
+        table: "T".into(),
+        target_columns: Vec::new(),
+        source: Some(source),
+        has_header: true,
+        sheet: String::new(),
+        empty_as_null: true,
+        // Hand-picked mapping, including a slot that no longer exists after the refresh.
+        mapping: vec![1, usize::MAX, 7],
+        mapping_touched: true,
+        batch_size: 500,
+        stop_on_error: true,
+        stage: ImportStage::Configure,
+        sent_rows: 0,
+        inserted: 0,
+        failed: 0,
+        errors: Vec::new(),
+        cancel_requested: false,
+        message: String::new(),
+    });
+    wb.handle_import_columns(&serde_json::json!([
+        { "name": "ID" },
+        { "name": "NAME" },
+    ]));
+    let dlg = wb.transfer.import.as_ref().unwrap();
+    assert_eq!(dlg.target_columns.len(), 2);
+    // The manual choice survives; only the out-of-range slot is dropped.
+    assert_eq!(dlg.mapping, vec![1, usize::MAX, usize::MAX]);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn abort_import_ends_a_running_wizard() {
+    let _isolated = IsolatedConfig::new();
+    let mut wb = Workbench::new();
+    wb.transfer.import = Some(ImportDialog {
+        conn_id: "c".into(),
+        catalog: None,
+        schema: None,
+        table: "T".into(),
+        target_columns: Vec::new(),
+        source: None,
+        has_header: true,
+        sheet: String::new(),
+        empty_as_null: true,
+        mapping: Vec::new(),
+        mapping_touched: false,
+        batch_size: 500,
+        stop_on_error: true,
+        stage: ImportStage::Running,
+        sent_rows: 10,
+        inserted: 4,
+        failed: 1,
+        errors: Vec::new(),
+        cancel_requested: false,
+        message: "正在导入…".into(),
+    });
+    wb.abort_import("JDBC 桥接已重启，导入已中止");
+    let dlg = wb.transfer.import.as_ref().unwrap();
+    assert_eq!(dlg.stage, ImportStage::Done);
+    assert!(dlg.message.contains("导入中止"), "{}", dlg.message);
+    // A finished wizard is left untouched.
+    wb.abort_import("再次中止");
+    assert!(wb.transfer.import.as_ref().unwrap().message.contains("导入中止"));
 }
 
 #[test]
@@ -240,4 +318,92 @@ fn domestic_dialects_drive_mysql_ddl_and_system_schema_filtering() {
     wb.conn_catalogs.insert("dm".into(), vec!["DMDB".into()]);
     wb.conn_schemas.insert("dm".into(), vec!["SYSDBA".into(), "SALES".into()]);
     assert_eq!(wb.database_options("dm"), vec![("SALES".into(), Some("DMDB".into()), Some("SALES".into()))]);
+}
+
+#[test]
+fn batch_close_keeps_the_active_tab_valid() {
+    let _isolated = IsolatedConfig::new();
+    let mut wb = Workbench::new();
+    wb.tabs = vec![
+        Tab::new(1, "A", TabKind::Settings),
+        Tab::new(2, "B", TabKind::Settings),
+        Tab::new(3, "C", TabKind::Settings),
+    ];
+    wb.active_tab = 2;
+    // Closing the active tab falls back to whatever now sits in its place.
+    assert_eq!(wb.close_tabs(&[3]), 1);
+    assert_eq!(wb.active_tab_id(), Some(2));
+    // Closing the tabs around the active one keeps the selection where it is.
+    assert_eq!(wb.close_other_tabs(2), 1);
+    assert_eq!(wb.tabs.len(), 1);
+    assert_eq!(wb.active_tab_id(), Some(2));
+    assert!(wb.status.contains("已关闭"), "{}", wb.status);
+}
+
+#[test]
+fn batch_close_directions_unknown_ids_and_everything() {
+    let _isolated = IsolatedConfig::new();
+    let mut wb = Workbench::new();
+    wb.tabs = vec![
+        Tab::new(1, "A", TabKind::Settings),
+        Tab::new(2, "B", TabKind::Settings),
+        Tab::new(3, "C", TabKind::Settings),
+        Tab::new(4, "D", TabKind::Settings),
+    ];
+    wb.active_tab = 2;
+    assert_eq!(wb.close_tabs_left_of(3), 2);
+    assert_eq!(wb.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), vec![3, 4]);
+    assert_eq!(wb.active_tab_id(), Some(3));
+    assert_eq!(wb.close_tabs_right_of(3), 1);
+    assert_eq!(wb.tabs.len(), 1);
+    // An id that is not open changes nothing, not even the status line.
+    let status = wb.status.clone();
+    assert_eq!(wb.close_tabs(&[99]), 0);
+    assert_eq!(wb.status, status);
+    assert_eq!(wb.close_all_tabs(), 1);
+    assert!(wb.tabs.is_empty());
+    assert_eq!(wb.active_tab, 0);
+    assert_eq!(wb.active_tab_id(), None);
+    // Closing when nothing is open is a no-op.
+    assert_eq!(wb.close_active_tab(), 0);
+    assert_eq!(wb.close_others_of_active(), 0);
+    assert_eq!(wb.close_left_of_active(), 0);
+    assert_eq!(wb.close_right_of_active(), 0);
+}
+
+#[test]
+fn batch_close_prefers_the_next_surviving_tab() {
+    let _isolated = IsolatedConfig::new();
+    let mut wb = Workbench::new();
+    wb.tabs = vec![
+        Tab::new(1, "A", TabKind::Settings),
+        Tab::new(2, "B", TabKind::Settings),
+        Tab::new(3, "C", TabKind::Settings),
+        Tab::new(4, "D", TabKind::Settings),
+    ];
+    wb.active_tab = 1;
+    // Closing the active tab together with the one on its left must land on C, not D.
+    assert_eq!(wb.close_tabs(&[1, 2]), 2);
+    assert_eq!(wb.active_tab_id(), Some(3));
+    assert_eq!(wb.tabs.len(), 2);
+}
+
+#[test]
+fn closing_a_data_tab_with_unsaved_edits_waits_for_confirmation() {
+    let _isolated = IsolatedConfig::new();
+    let mut wb = Workbench::new();
+    let mut grid = crate::model::DataTab { conn_id: "c".into(), table: "t".into(), ..Default::default() };
+    grid.drafts.insert((0, 0), Some("edited".into()));
+    wb.tabs = vec![
+        Tab::new(5, "数据", TabKind::DataGrid(grid)),
+        Tab::new(6, "设置", TabKind::Settings),
+    ];
+    wb.active_tab = 0;
+    assert_eq!(wb.close_tabs(&[5]), 0);
+    assert_eq!(wb.tabs.len(), 2);
+    assert_eq!(wb.pending_close_tabs.as_deref(), Some(&[5usize][..]));
+    assert_eq!(wb.confirm_close_tabs(), 1);
+    assert_eq!(wb.tabs.len(), 1);
+    assert_eq!(wb.active_tab_id(), Some(6));
+    assert!(wb.pending_close_tabs.is_none());
 }

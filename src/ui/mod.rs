@@ -14,6 +14,8 @@ pub mod source_view;
 pub mod sql_assist;
 pub mod sql_editor;
 pub mod structure;
+pub mod tab_bar;
+pub mod tab_manager;
 
 pub mod about;
 pub mod cell_view;
@@ -33,4 +35,4 @@ pub use export_dialog::{export_sql_dialog, truncate};
 pub use history::history;
 pub use menu::menu_bar;
 pub use shell::{GRID_ROW_HEIGHT, chrono_stamp, grid_cell, is_active_sql_tab, main_area, status_bar, title_bar};
-pub use toolbar::{resolve_active_index, run_active_sql, toolbar};
+pub use toolbar::{run_active_sql, toolbar};

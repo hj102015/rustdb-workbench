@@ -69,6 +69,36 @@ pub fn menu_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 wb.refresh_object_tree();
             }
         });
+        ui.menu("窗口").children(|ui| {
+            let empty = wb.tabs.is_empty();
+            if menu_item(wb, ui, Action::CloseTab, "关闭当前标签页")
+                .icon(IconName::Close)
+                .disabled(empty)
+                .clicked()
+            {
+                wb.close_active_tab();
+            }
+            if menu_item(wb, ui, Action::CloseOtherTabs, "关闭其他标签页")
+                .icon(IconName::Files)
+                .disabled(wb.tabs.len() < 2)
+                .clicked()
+            {
+                wb.close_others_of_active();
+            }
+            if ui.menu_item("关闭左侧标签页").icon(IconName::ChevronsLeft).disabled(empty).clicked() {
+                wb.close_left_of_active();
+            }
+            if ui.menu_item("关闭右侧标签页").icon(IconName::ChevronsRight).disabled(empty).clicked() {
+                wb.close_right_of_active();
+            }
+            if ui.menu_item("关闭全部标签页").icon(IconName::Trash).disabled(empty).clicked() {
+                wb.close_all_tabs();
+            }
+            ui.menu_separator();
+            if ui.menu_item("标签页管理…").icon(IconName::List).clicked() {
+                wb.open_tab_manager();
+            }
+        });
         ui.menu("工具").children(|ui| {
             if ui.menu_item("连接管理").icon(IconName::Plug).clicked() {
                 wb.open_connections_tab();

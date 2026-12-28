@@ -62,6 +62,29 @@ impl Dialect {
         self == Dialect::Mysql
     }
 
+    /// Whether a catalog part may appear in a qualified object name.
+    ///
+    /// PostgreSQL、Oracle、达梦、DB2 等只接受 `schema.table`；写成
+    /// `catalog.schema.table` 会直接报语法错误，所以必须按方言裁剪。
+    pub fn qualifies_with_catalog(self) -> bool {
+        !matches!(
+            self,
+            Dialect::Postgres
+                | Dialect::Oracle
+                | Dialect::Dameng
+                | Dialect::Db2
+                | Dialect::Informix
+                | Dialect::Sqlite
+        )
+    }
+
+    /// Whether the driver exposes databases as catalogs, making a schema part a duplicate.
+    ///
+    /// MySQL 系列的 schema 与 catalog 是同一个库，同时拼两段会得到非法的 `db.db.table`。
+    pub fn schema_duplicates_catalog(self) -> bool {
+        matches!(self, Dialect::Mysql | Dialect::ClickHouse)
+    }
+
     /// Whether JDBC `Integer.MIN_VALUE` fetch size enables streaming.
     pub fn streams_with_min_fetch_size(self) -> bool {
         self == Dialect::Mysql
@@ -257,5 +280,38 @@ mod tests {
             dialect_for_db_type("达梦 Dameng").schema_switch_sql("SALES"),
             Some("ALTER SESSION SET CURRENT_SCHEMA = SALES".into())
         );
+    }
+
+    #[test]
+    fn qualification_rules_follow_the_dialect() {
+        // PostgreSQL / Oracle / 达梦 / DB2 只接受 schema.table
+        for d in [
+            dialect_for_product("PostgreSQL"),
+            dialect_for_product("openGauss"),
+            dialect_for_product("Oracle"),
+            dialect_for_product("DM DBMS"),
+            dialect_for_db_type("南大通用 GBase 8s"),
+        ] {
+            assert!(!d.qualifies_with_catalog(), "{d:?}");
+            assert!(!d.schema_duplicates_catalog(), "{d:?}");
+        }
+        // MySQL 系列把库同时暴露成 catalog 与 schema，只能取一段
+        for d in [
+            dialect_for_product("MySQL"),
+            dialect_for_product("OceanBase"),
+            dialect_for_product("ClickHouse"),
+        ] {
+            assert!(d.qualifies_with_catalog(), "{d:?}");
+            assert!(d.schema_duplicates_catalog(), "{d:?}");
+        }
+        // SQL Server / H2 / 未知驱动保留三段式
+        for d in [
+            dialect_for_product("Microsoft SQL Server"),
+            dialect_for_product("H2"),
+            dialect_for_product("Unknown DB"),
+        ] {
+            assert!(d.qualifies_with_catalog(), "{d:?}");
+            assert!(!d.schema_duplicates_catalog(), "{d:?}");
+        }
     }
 }

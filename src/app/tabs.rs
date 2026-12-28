@@ -39,6 +39,123 @@ impl Workbench {
         }
     }
 
+    /// Id of the tab currently shown.
+    pub fn active_tab_id(&self) -> Option<usize> {
+        self.tabs.get(self.active_tab).map(|t| t.id)
+    }
+
+    /// Closes every tab whose id is in `ids` and returns how many were removed.
+    ///
+    /// The selection stays on the same tab when it survives; otherwise it moves to whatever
+    /// now sits in its place, so a batch close never leaves `active_tab` pointing at a
+    /// stale index.
+    /// Closes `ids`, first asking for confirmation when a data tab still has unsaved edits.
+    pub fn close_tabs(&mut self, ids: &[usize]) -> usize {
+        let targets: Vec<usize> = self
+            .tabs
+            .iter()
+            .map(|tab| tab.id)
+            .filter(|id| ids.contains(id))
+            .collect();
+        if targets.is_empty() {
+            return 0;
+        }
+        if targets.iter().any(|id| self.data_tab_has_unsaved(*id)) {
+            self.pending_close_tabs = Some(targets);
+            self.status = "请确认是否放弃未保存的数据修改".into();
+            return 0;
+        }
+        self.close_tabs_now(&targets)
+    }
+
+    /// Applies a close that already passed the unsaved-edit confirmation.
+    pub fn confirm_close_tabs(&mut self) -> usize {
+        let Some(ids) = self.pending_close_tabs.take() else { return 0 };
+        self.close_tabs_now(&ids)
+    }
+
+    fn close_tabs_now(&mut self, ids: &[usize]) -> usize {
+        let before = self.tabs.len();
+        let active_id = self.active_tab_id();
+        let active_pos = self.active_tab;
+        // Prefer the first surviving tab to the right of the active one (the next tab in the
+        // bar), then the nearest survivor on the left. Using the raw old index would skip a
+        // tab when tabs before the active one are closed in the same batch.
+        let fallback = self
+            .tabs
+            .iter()
+            .skip(active_pos.saturating_add(1))
+            .find(|tab| !ids.contains(&tab.id))
+            .map(|tab| tab.id)
+            .or_else(|| {
+                self.tabs[..active_pos.min(self.tabs.len())]
+                    .iter()
+                    .rev()
+                    .find(|tab| !ids.contains(&tab.id))
+                    .map(|tab| tab.id)
+            });
+        self.tabs.retain(|t| !ids.contains(&t.id));
+        let closed = before - self.tabs.len();
+        if closed == 0 {
+            return 0;
+        }
+        self.active_tab = match active_id.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
+            Some(pos) => pos,
+            None => fallback
+                .and_then(|id| self.tabs.iter().position(|t| t.id == id))
+                .unwrap_or(0),
+        };
+        self.status = format!("已关闭 {closed} 个标签页");
+        closed
+    }
+
+    /// Closes every tab except `keep_id`.
+    pub fn close_other_tabs(&mut self, keep_id: usize) -> usize {
+        let ids: Vec<usize> = self.tabs.iter().map(|t| t.id).filter(|id| *id != keep_id).collect();
+        self.close_tabs(&ids)
+    }
+
+    /// Closes the tabs before `id`, leaving `id` and everything after it.
+    pub fn close_tabs_left_of(&mut self, id: usize) -> usize {
+        let Some(pos) = self.tabs.iter().position(|t| t.id == id) else { return 0 };
+        let ids: Vec<usize> = self.tabs[..pos].iter().map(|t| t.id).collect();
+        self.close_tabs(&ids)
+    }
+
+    /// Closes the tabs after `id`, leaving `id` and everything before it.
+    pub fn close_tabs_right_of(&mut self, id: usize) -> usize {
+        let Some(pos) = self.tabs.iter().position(|t| t.id == id) else { return 0 };
+        let ids: Vec<usize> = self.tabs[pos + 1..].iter().map(|t| t.id).collect();
+        self.close_tabs(&ids)
+    }
+
+    pub fn close_all_tabs(&mut self) -> usize {
+        let ids: Vec<usize> = self.tabs.iter().map(|t| t.id).collect();
+        self.close_tabs(&ids)
+    }
+
+    /// Batch actions relative to the tab currently shown.
+    pub fn close_active_tab(&mut self) -> usize {
+        self.active_tab_id().map(|id| self.close_tabs(&[id])).unwrap_or(0)
+    }
+
+    pub fn close_others_of_active(&mut self) -> usize {
+        self.active_tab_id().map(|id| self.close_other_tabs(id)).unwrap_or(0)
+    }
+
+    pub fn close_left_of_active(&mut self) -> usize {
+        self.active_tab_id().map(|id| self.close_tabs_left_of(id)).unwrap_or(0)
+    }
+
+    pub fn close_right_of_active(&mut self) -> usize {
+        self.active_tab_id().map(|id| self.close_tabs_right_of(id)).unwrap_or(0)
+    }
+
+    /// Opens the tab manager, where any set of tabs can be closed at once.
+    pub fn open_tab_manager(&mut self) {
+        self.tab_manager = Some(crate::model::TabManager::default());
+    }
+
     pub fn open_settings_tab(&mut self) {
         self.sync_settings_drafts();
         self.open_or_focus_tab(

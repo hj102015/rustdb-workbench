@@ -8,14 +8,18 @@ use crate::model::{ColumnEditor, DbNode, MutationContext, NodeKind, PendingActio
 use crate::util;
 
 impl Workbench {
+    /// Dialect of a connection: the live product name when connected, else the preset label.
+    pub fn dialect_of(&self, conn_id: &str) -> crate::dialect::Dialect {
+        self.conn_product.get(conn_id)
+            .map(|p| crate::dialect::dialect_for_product(p))
+            .or_else(|| self.config.connections.iter()
+                .find(|c| c.id == conn_id)
+                .map(|c| crate::dialect::dialect_for_db_type(&c.db_type)))
+            .unwrap_or(crate::dialect::Dialect::Generic)
+    }
+
     pub fn is_mysql_like(&self, conn_id: &str) -> bool {
-        let from_product = self.conn_product.get(conn_id)
-            .map(|p| crate::dialect::dialect_for_product(p));
-        let from_preset = self.config.connections.iter()
-            .find(|c| c.id == conn_id)
-            .map(|c| crate::dialect::dialect_for_db_type(&c.db_type));
-        from_product.or(from_preset)
-            .is_some_and(|d| d.uses_mysql_alter())
+        self.dialect_of(conn_id).uses_mysql_alter()
     }
 
     /// Requests a schema-changing statement with a confirmation dialog.
@@ -51,7 +55,7 @@ impl Workbench {
 
     pub fn begin_create_table(&mut self, parent: &DbNode) {
         let quote = self.conn_quote.get(&parent.conn_id).cloned().unwrap_or_else(|| "\"".into());
-        let mysql = self.is_mysql_like(&parent.conn_id);
+        let dialect = self.dialect_of(&parent.conn_id);
         let columns = vec![ColumnEditor {
             mode: crate::model::ColumnEditMode::Add,
             name: "id".into(),
@@ -62,7 +66,7 @@ impl Workbench {
             default_value: String::new(),
             remark: String::new(),
         }];
-        let sql = util::create_table_sql(&parent.catalog, &parent.schema, "new_table", &quote, mysql, &columns);
+        let sql = util::create_table_sql(dialect, &parent.catalog, &parent.schema, "new_table", &quote, &columns);
         self.create_table_dialog = Some(CreateTableForm {
             conn_id: parent.conn_id.clone(),
             catalog: parent.catalog.clone(),
@@ -75,9 +79,13 @@ impl Workbench {
         });
     }
 
-    pub fn regenerate_create_sql(form: &mut CreateTableForm, quote: &str, mysql: bool) {
+    pub fn regenerate_create_sql(
+        form: &mut CreateTableForm,
+        quote: &str,
+        dialect: crate::dialect::Dialect,
+    ) {
         form.sql = util::create_table_sql(
-            &form.catalog, &form.schema, form.name.trim(), quote, mysql, &form.columns,
+            dialect, &form.catalog, &form.schema, form.name.trim(), quote, &form.columns,
         );
         form.sql_edited = false;
     }
@@ -92,8 +100,8 @@ impl Workbench {
             form.sql.clone()
         } else {
             util::create_table_sql(
-                &form.catalog, &form.schema, form.name.trim(), &quote,
-                self.is_mysql_like(&form.conn_id), &form.columns,
+                self.dialect_of(&form.conn_id), &form.catalog, &form.schema, form.name.trim(), &quote,
+                &form.columns,
             )
         };
         let mutation = MutationContext {
@@ -160,7 +168,7 @@ impl Workbench {
         let verb = if is_view { "DROP VIEW" } else { "DROP TABLE" };
         let sql = format!(
             "{verb} {};",
-            util::qualified_ident(&node.catalog, &node.schema, &node.name, &quote)
+            util::qualified_ident(self.dialect_of(&node.conn_id), &node.catalog, &node.schema, &node.name, &quote)
         );
         let mutation = MutationContext {
             conn_id: node.conn_id.clone(),

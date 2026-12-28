@@ -30,7 +30,8 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     let table = s.table.clone();
     let mut status = s.status.clone();
     let quote = wb.conn_quote.get(&conn_id).cloned().unwrap_or_else(|| "\"".into());
-    let mysql = wb.is_mysql_like(&conn_id);
+    let dialect = wb.dialect_of(&conn_id);
+    let mysql = dialect.uses_mysql_alter();
     let full_name = qualified_name(&catalog, &schema, &table);
     let pk_count = columns.iter().filter(|c| c.primary_key).count();
     let index_count = indexes
@@ -209,7 +210,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                             if let Some(col) = selected_column.and_then(|i| columns.get(i)) {
                                 append_change_sql(
                                     &mut change_sql,
-                                    &util::alter_drop_column(&catalog, &schema, &table, &quote, &col.name),
+                                    &util::alter_drop_column(dialect, &catalog, &schema, &table, &quote, &col.name),
                                 );
                                 sub_tab = 4;
                                 wb.toast = Some(("已生成 DROP COLUMN 语句，请在「变更 SQL」确认执行".into(), false));
@@ -410,14 +411,14 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                         if let Some(col) = selected_column.and_then(|i| columns.get(i)) {
                             append_change_sql(
                                 &mut change_sql,
-                                &util::alter_drop_column(&catalog, &schema, &table, &quote, &col.name),
+                                &util::alter_drop_column(dialect, &catalog, &schema, &table, &quote, &col.name),
                             );
                         }
                     }
                     if ui.button("重命名表…").icon(IconName::Edit).small().clicked() {
                         append_change_sql(
                             &mut change_sql,
-                            &util::rename_table_sql(&catalog, &schema, &table, &quote, mysql, "new_table_name"),
+                            &util::rename_table_sql(dialect, &catalog, &schema, &table, &quote, "new_table_name"),
                         );
                         wb.toast = Some(("已生成重命名语句，请修改新表名后执行".into(), false));
                     }
@@ -446,7 +447,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
 
     if save_design || (save_pressed && sub_tab == 0 && design_mode) {
         let stmts = build_design_changes(
-            &design_original, &design_columns, &catalog, &schema, &table, &quote, mysql,
+            &design_original, &design_columns, dialect, &catalog, &schema, &table, &quote,
         );
         if stmts.is_empty() {
             wb.toast = Some(("表结构没有改动".into(), false));
@@ -539,10 +540,10 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
             } else {
                 let sql = match form.mode {
                     ColumnEditMode::Add => {
-                        util::alter_add_column(&catalog, &schema, &table, &quote, mysql, &form)
+                        util::alter_add_column(dialect, &catalog, &schema, &table, &quote, &form)
                     }
                     ColumnEditMode::Modify => {
-                        util::alter_modify_column(&catalog, &schema, &table, &quote, mysql, &form)
+                        util::alter_modify_column(dialect, &catalog, &schema, &table, &quote, &form)
                     }
                 };
                 append_change_sql(&mut change_sql, &sql);

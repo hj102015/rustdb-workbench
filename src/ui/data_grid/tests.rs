@@ -3,6 +3,8 @@
 use super::*;
 use super::sql::*;
 
+use crate::dialect::Dialect;
+
 #[test]
 fn builds_reviewable_update() {
     let cols = vec![
@@ -13,7 +15,7 @@ fn builds_reviewable_update() {
     let mut edits = BTreeMap::new();
     edits.insert(1, Some("Bob".into()));
     let sql = build_update_sql(
-        "\"", &None, &Some("public".into()), "users",
+        Dialect::Postgres, "\"", &None, &Some("public".into()), "users",
         &cols, &row, &["id".into()], &edits,
     );
     assert!(sql.contains("SET \"name\" = 'Bob'"));
@@ -34,7 +36,7 @@ fn builds_update_statements_per_row() {
     drafts.insert((0, 1), Some("Bob".into()));
     drafts.insert((1, 1), Some("Dave".into()));
     let sqls = build_update_statements(
-        "\"", &None, &None, "users", &cols, &rows, &["id".into()], &drafts,
+        Dialect::Postgres, "\"", &None, &None, "users", &cols, &rows, &["id".into()], &drafts,
     );
     assert_eq!(sqls.len(), 2);
     assert!(sqls[0].contains("SET \"name\" = 'Bob'") && sqls[0].contains("\"id\" = '1'"));
@@ -57,7 +59,7 @@ fn builds_inserts_and_deletes() {
     inserts.insert((0, 1), Some("鲍勃".into()));
     inserts.insert((0, 2), None);
     let sqls = build_insert_statements(
-        "`", &Some("db".into()), &None, "users", &cols, &new_rows, &inserts,
+        Dialect::Mysql, "`", &Some("db".into()), &None, "users", &cols, &new_rows, &inserts,
     );
     assert_eq!(sqls.len(), 1, "{sqls:?}");
     assert!(sqls[0].contains("INSERT INTO `db`.`users` (`name`, `note`)"), "{}", sqls[0]);
@@ -66,9 +68,33 @@ fn builds_inserts_and_deletes() {
 
     let deleted: BTreeSet<usize> = [1].into_iter().collect();
     let dels = build_delete_statements(
-        "`", &Some("db".into()), &None, "users", &cols, &rows, &["id".into()], &deleted,
+        Dialect::Mysql, "`", &Some("db".into()), &None, "users", &cols, &rows, &["id".into()], &deleted,
     );
     assert_eq!(dels, vec!["DELETE FROM `db`.`users` WHERE `id` = '2';"]);
+}
+
+#[test]
+fn statements_drop_the_qualifier_parts_the_dialect_rejects() {
+    let cols = vec![ColumnMeta { name: "id".into(), ..Default::default() }];
+    let rows = vec![vec![Some("2".into())]];
+    let deleted: BTreeSet<usize> = [0].into_iter().collect();
+    let catalog = Some("sales".into());
+    let schema = Some("public".into());
+    // PostgreSQL 只接受 schema.table
+    let dels = build_delete_statements(
+        Dialect::Postgres, "\"", &catalog, &schema, "users", &cols, &rows, &["id".into()], &deleted,
+    );
+    assert_eq!(dels, vec!["DELETE FROM \"public\".\"users\" WHERE \"id\" = '2';"]);
+    // MySQL 的 schema 与 catalog 是同一个库
+    let dels = build_delete_statements(
+        Dialect::Mysql, "`", &catalog, &schema, "users", &cols, &rows, &["id".into()], &deleted,
+    );
+    assert_eq!(dels, vec!["DELETE FROM `sales`.`users` WHERE `id` = '2';"]);
+    // SQL Server 保留三段式
+    let dels = build_delete_statements(
+        Dialect::SqlServer, "\"", &catalog, &schema, "users", &cols, &rows, &["id".into()], &deleted,
+    );
+    assert_eq!(dels, vec!["DELETE FROM \"sales\".\"public\".\"users\" WHERE \"id\" = '2';"]);
 }
 
 #[test]
@@ -76,7 +102,9 @@ fn delete_without_primary_key_uses_all_columns() {
     let cols = vec![ColumnMeta { name: "name".into(), ..Default::default() }];
     let rows = vec![vec![Some("Alice".into())]];
     let deleted: BTreeSet<usize> = [0].into_iter().collect();
-    let dels = build_delete_statements("\"", &None, &None, "t", &cols, &rows, &[], &deleted);
+    let dels = build_delete_statements(
+        Dialect::Postgres, "\"", &None, &None, "t", &cols, &rows, &[], &deleted,
+    );
     assert_eq!(dels, vec!["DELETE FROM \"t\" WHERE \"name\" = 'Alice';"]);
 }
 

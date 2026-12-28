@@ -1,6 +1,7 @@
 //! DDL 生成：标识符转义、列定义与建表 / 改表语句。
 
 use crate::bridge::protocol::ColumnInfo;
+use crate::dialect::Dialect;
 use crate::model::ColumnEditor;
 
 /// Formats a JDBC column's type with size/precision when available.
@@ -26,13 +27,48 @@ pub fn sql_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-pub fn qualified_ident(catalog: &Option<String>, schema: &Option<String>, table: &str, q: &str) -> String {
+/// Picks the qualifier parts a dialect actually accepts for `catalog.schema.table`.
+///
+/// PostgreSQL / Oracle / 达梦 / DB2 只认 `schema.table`；MySQL 系列的 schema 与 catalog
+/// 是同一个库，两段都拼会得到非法的 `db.db.table`；SQL Server / H2 保留三段式。
+pub fn qualifier_parts<'a>(
+    dialect: Dialect,
+    catalog: &'a Option<String>,
+    schema: &'a Option<String>,
+) -> (Option<&'a str>, Option<&'a str>) {
+    let cat = catalog.as_deref().filter(|s| !s.is_empty());
+    let sch = schema.as_deref().filter(|s| !s.is_empty());
+    match (cat, sch) {
+        (Some(c), Some(s)) => {
+            if !dialect.qualifies_with_catalog() {
+                (None, Some(s))
+            } else if dialect.schema_duplicates_catalog() {
+                (Some(c), None)
+            } else {
+                (Some(c), Some(s))
+            }
+        }
+        (Some(c), None) if dialect.qualifies_with_catalog() => (Some(c), None),
+        // 只带 catalog 的 PG / Oracle 连接只能退回裸表名，靠 search_path / 当前 schema 解析。
+        (Some(_), None) => (None, None),
+        (None, sch) => (None, sch),
+    }
+}
+
+pub fn qualified_ident(
+    dialect: Dialect,
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &str,
+    q: &str,
+) -> String {
+    let (cat, sch) = qualifier_parts(dialect, catalog, schema);
     let mut out = String::new();
-    if let Some(c) = catalog.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(c) = cat {
         out.push_str(&quote_ident(c, q));
         out.push('.');
     }
-    if let Some(s) = schema.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(s) = sch {
         out.push_str(&quote_ident(s, q));
         out.push('.');
     }
@@ -70,21 +106,22 @@ pub fn column_definition(col: &ColumnEditor, q: &str, mysql: bool, with_name: bo
 }
 
 pub fn alter_add_column(
-    catalog: &Option<String>, schema: &Option<String>, table: &str,
-    q: &str, mysql: bool, col: &ColumnEditor,
+    dialect: Dialect, catalog: &Option<String>, schema: &Option<String>, table: &str,
+    q: &str, col: &ColumnEditor,
 ) -> String {
     format!(
         "ALTER TABLE {} ADD COLUMN {};",
-        qualified_ident(catalog, schema, table, q),
-        column_definition(col, q, mysql, true)
+        qualified_ident(dialect, catalog, schema, table, q),
+        column_definition(col, q, dialect.uses_mysql_alter(), true)
     )
 }
 
 pub fn alter_modify_column(
-    catalog: &Option<String>, schema: &Option<String>, table: &str,
-    q: &str, mysql: bool, col: &ColumnEditor,
+    dialect: Dialect, catalog: &Option<String>, schema: &Option<String>, table: &str,
+    q: &str, col: &ColumnEditor,
 ) -> String {
-    let full = qualified_ident(catalog, schema, table, q);
+    let mysql = dialect.uses_mysql_alter();
+    let full = qualified_ident(dialect, catalog, schema, table, q);
     if mysql {
         return format!(
             "ALTER TABLE {full} MODIFY COLUMN {};",
@@ -119,42 +156,48 @@ pub fn alter_modify_column(
 }
 
 pub fn alter_drop_column(
-    catalog: &Option<String>, schema: &Option<String>, table: &str,
+    dialect: Dialect, catalog: &Option<String>, schema: &Option<String>, table: &str,
     q: &str, column: &str,
 ) -> String {
     format!(
         "ALTER TABLE {} DROP COLUMN {};",
-        qualified_ident(catalog, schema, table, q),
+        qualified_ident(dialect, catalog, schema, table, q),
         quote_ident(column, q)
     )
 }
 
 pub fn rename_table_sql(
-    catalog: &Option<String>, schema: &Option<String>, table: &str,
-    q: &str, mysql: bool, new_name: &str,
+    dialect: Dialect, catalog: &Option<String>, schema: &Option<String>, table: &str,
+    q: &str, new_name: &str,
 ) -> String {
-    let old = qualified_ident(catalog, schema, table, q);
-    let mut target = String::new();
-    if let Some(c) = catalog.as_deref().filter(|s| !s.is_empty()) {
-        target.push_str(&quote_ident(c, q));
-        target.push('.');
-    }
-    if let Some(s) = schema.as_deref().filter(|s| !s.is_empty()) {
-        target.push_str(&quote_ident(s, q));
-        target.push('.');
-    }
-    target.push_str(&quote_ident(new_name.trim(), q));
-    if mysql {
+    let old = qualified_ident(dialect, catalog, schema, table, q);
+    let new = quote_ident(new_name.trim(), q);
+    if dialect.uses_mysql_alter() {
+        // RENAME TABLE accepts a qualified target, so keep the new table in the same database.
+        let (cat, sch) = qualifier_parts(dialect, catalog, schema);
+        let mut target = String::new();
+        if let Some(c) = cat {
+            target.push_str(&quote_ident(c, q));
+            target.push('.');
+        }
+        if let Some(s) = sch {
+            target.push_str(&quote_ident(s, q));
+            target.push('.');
+        }
+        target.push_str(&new);
         format!("RENAME TABLE {old} TO {target};")
     } else {
-        format!("ALTER TABLE {old} RENAME TO {target};")
+        // PostgreSQL/Oracle/DB2/SQLite reject a qualified new name; moving schemas uses
+        // SET SCHEMA instead, so only the bare identifier belongs after RENAME TO.
+        format!("ALTER TABLE {old} RENAME TO {new};")
     }
 }
 
 pub fn create_table_sql(
-    catalog: &Option<String>, schema: &Option<String>, table: &str,
-    q: &str, mysql: bool, columns: &[ColumnEditor],
+    dialect: Dialect, catalog: &Option<String>, schema: &Option<String>, table: &str,
+    q: &str, columns: &[ColumnEditor],
 ) -> String {
+    let mysql = dialect.uses_mysql_alter();
     let mut lines = Vec::new();
     for c in columns {
         if c.name.trim().is_empty() {
@@ -172,7 +215,7 @@ pub fn create_table_sql(
     }
     format!(
         "CREATE TABLE {} (\n{}\n);",
-        qualified_ident(catalog, schema, table, q),
+        qualified_ident(dialect, catalog, schema, table, q),
         lines.join(",\n")
     )
 }

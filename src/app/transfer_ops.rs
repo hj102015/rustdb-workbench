@@ -262,6 +262,7 @@ impl Workbench {
             sheet: String::new(),
             empty_as_null: true,
             mapping: Vec::new(),
+            mapping_touched: false,
             batch_size: 500,
             stop_on_error: true,
             stage: ImportStage::Configure,
@@ -290,6 +291,7 @@ impl Workbench {
                 if let Some(dlg) = self.transfer.import.as_mut() {
                     dlg.sheet = source.sheet.clone();
                     dlg.mapping = vec![usize::MAX; source.headers.len()];
+                    dlg.mapping_touched = false;
                     dlg.source = Some(source);
                     auto_map_import(dlg);
                     dlg.message = String::new();
@@ -400,14 +402,46 @@ impl Workbench {
         });
         dlg.sent_rows += rows.len();
         self.status = format!("正在导入 {}（已发送 {} 行）…", dlg.table, dlg.sent_rows);
-        self.send("import_rows", params, PendingAction::ImportBatch);
+        if !self.send("import_rows", params, PendingAction::ImportBatch) {
+            // No response will ever arrive for this batch, so the wizard must not stay
+            // in `Running` with no way to close it.
+            self.abort_import("发送导入批次失败");
+        }
+    }
+
+    /// Ends a running import when no response can arrive any more (bridge restart, send
+    /// failure). Without this the wizard stays in `Running` forever.
+    pub fn abort_import(&mut self, reason: &str) {
+        let Some(dlg) = self.transfer.import.as_mut() else { return };
+        if dlg.stage != ImportStage::Running {
+            return;
+        }
+        dlg.stage = ImportStage::Done;
+        dlg.cancel_requested = true;
+        dlg.message = format!(
+            "导入中止（已成功 {} 行，失败 {} 行）：{reason}",
+            dlg.inserted, dlg.failed
+        );
+        let msg = dlg.message.clone();
+        self.status = msg.clone();
+        self.toast = Some((msg, true));
     }
 
     pub fn handle_import_columns(&mut self, data: &Value) {
         let cols: Vec<ColumnInfo> = parse_list(data);
-        if let Some(dlg) = self.transfer.import.as_mut() {
-            dlg.target_columns = cols;
+        let Some(dlg) = self.transfer.import.as_mut() else { return };
+        dlg.target_columns = cols;
+        if !dlg.mapping_touched {
             auto_map_import(dlg);
+            return;
+        }
+        // A late `columns` response must not wipe a mapping the user picked by hand; only
+        // drop the slots that no longer exist so no out-of-range index is ever sent.
+        let len = dlg.target_columns.len();
+        for slot in dlg.mapping.iter_mut() {
+            if *slot != usize::MAX && *slot >= len {
+                *slot = usize::MAX;
+            }
         }
     }
 }
