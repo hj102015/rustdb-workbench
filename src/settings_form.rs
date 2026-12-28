@@ -23,10 +23,18 @@ pub struct SettingsForm {
     /// 当前类型的驱动类输入框内容。
     pub driver_class_edit: String,
     pub appearance_edit: String,
+    pub palette_edit: String,
     pub page_size_edit: String,
     pub timeout_edit: String,
     pub confirm_production_edit: bool,
     pub save_passwords_edit: bool,
+    pub encrypt_passwords_edit: bool,
+    pub auto_reconnect_edit: bool,
+    pub sql_library_edit: String,
+    pub socks_proxy_host_edit: String,
+    pub socks_proxy_port_edit: String,
+    pub http_proxy_host_edit: String,
+    pub http_proxy_port_edit: String,
 }
 
 impl SettingsForm {
@@ -52,10 +60,18 @@ impl SettingsForm {
             driver_classes,
             driver_class_edit,
             appearance_edit: cfg.settings.appearance.clone(),
+            palette_edit: cfg.settings.theme_palette.clone(),
             page_size_edit: cfg.settings.page_size.to_string(),
             timeout_edit: cfg.settings.query_timeout.to_string(),
             confirm_production_edit: cfg.settings.confirm_production,
             save_passwords_edit: cfg.settings.save_passwords,
+            encrypt_passwords_edit: cfg.settings.encrypt_passwords,
+            auto_reconnect_edit: cfg.settings.auto_reconnect,
+            sql_library_edit: cfg.settings.sql_library_dir.clone(),
+            socks_proxy_host_edit: cfg.settings.socks_proxy_host.clone(),
+            socks_proxy_port_edit: cfg.settings.socks_proxy_port.to_string(),
+            http_proxy_host_edit: cfg.settings.http_proxy_host.clone(),
+            http_proxy_port_edit: cfg.settings.http_proxy_port.to_string(),
         }
     }
 }

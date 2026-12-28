@@ -5,8 +5,10 @@
 //! - `io`：CSV 转义与导出、打开外部链接
 
 mod ddl;
+pub mod external_connections;
 mod io;
 mod sql_text;
+pub mod sql_library;
 #[cfg(test)]
 mod tests;
 

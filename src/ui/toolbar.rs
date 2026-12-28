@@ -80,6 +80,21 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             FileDialog::open_file().filter("连接配置", &["json"]),
         );
     }
+    if wb.conn_io.external_open {
+        wb.conn_io.external_open = false;
+        ui.show_file_dialog(
+            "import_external_connections",
+            FileDialog::open_file().filter(
+                "DBeaver / Navicat / .env / Compose",
+                &["json", "ncx", "xml", "env", "yml", "yaml", "txt"],
+            ),
+        );
+    }
+    if let Some(paths) = ui.file_dialog_result("import_external_connections") {
+        if let Some(path) = paths.first() {
+            wb.load_external_connection_import(path);
+        }
+    }
     if let Some(paths) = ui.file_dialog_result("export_connections") {
         if let Some(path) = paths.first() {
             wb.export_connection_file(path);

@@ -5,6 +5,18 @@ use crate::app::{ConnectionForm, Workbench};
 use crate::config::{ConnectionProfile, join_group_path, split_group_path};
 
 /// Built-in JDBC presets, including domestic (信创) databases.
+/// 连接颜色标签；空字符串表示不标记。
+pub const CONN_COLORS: &[(&str, &str)] = &[
+    ("无", ""),
+    ("蓝色", "#2563eb"),
+    ("青色", "#0891b2"),
+    ("绿色", "#16a34a"),
+    ("橙色", "#ea580c"),
+    ("红色", "#e11d48"),
+    ("紫色", "#7c3aed"),
+    ("灰色", "#64748b"),
+];
+
 pub const PRESETS: &[(&str, &str, &str)] = &[
     ("MySQL 8+", "com.mysql.cj.jdbc.Driver",
         "jdbc:mysql://{host}:{port}/{database}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai"),
@@ -104,6 +116,9 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
             }
             if ui.button("导入配置").icon(IconName::FileOpen).small().clicked() {
                 wb.begin_connection_import();
+            }
+            if ui.button("导入外部配置…").icon(IconName::FolderOpen).small().clicked() {
+                wb.begin_external_connection_import();
             }
         });
         ui.table(&cols, items.len()).h_fill().selected(&mut selected).show(|row, i| {
@@ -282,6 +297,20 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     form_row(ui, "连接名称", |ui| {
                         ui.text_input(&mut profile.name).placeholder("例如 本地开发 MySQL");
                     });
+                    form_row(ui, "颜色 / 置顶", |ui| {
+                        let mut color_idx = CONN_COLORS.iter()
+                            .position(|(_, hex)| hex.eq_ignore_ascii_case(&profile.color))
+                            .unwrap_or(0);
+                        let opts: Vec<(usize, String)> = CONN_COLORS.iter()
+                            .enumerate().map(|(i, (name, _))| (i, (*name).to_string())).collect();
+                        if ui.select(&mut color_idx, &opts).w(130).changed() {
+                            profile.color = CONN_COLORS[color_idx].1.to_string();
+                        }
+                        ui.checkbox(&mut profile.pinned, "置顶").tooltip("在分组内固定排在前面");
+                    });
+                    form_row(ui, "备注", |ui| {
+                        ui.text_input(&mut profile.remark).placeholder("用途、环境说明（可选）");
+                    });
                     form_row(ui, "分组", |ui| {
                         ui.text_input(&mut form.group_text)
                             .placeholder("用 / 分隔层级，如 生产 / 华东 / 核心");
@@ -336,6 +365,8 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     ui.row().w_fill().gap(16).pl(104).children(|ui| {
                         ui.checkbox(&mut profile.read_only, "只读连接");
                         ui.checkbox(&mut profile.production, "生产环境");
+                        ui.checkbox(&mut profile.tls, "启用 TLS")
+                            .tooltip("按数据库类型自动附加 SSL JDBC 参数，可在「高级」页覆盖");
                     });
                 }
             } else if form.tab == 1 {
@@ -550,6 +581,14 @@ pub fn connection_io_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                             }
                         }
                     });
+                });
+            }
+            if export {
+                ui.separator();
+                ui.field("加密口令（可选）").children(|ui| {
+                    ui.text_input(&mut io.passphrase)
+                        .password()
+                        .placeholder("留空则明文导出；填写后使用 AES-256-GCM 加密");
                 });
             }
             ui.separator();

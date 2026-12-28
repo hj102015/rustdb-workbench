@@ -195,12 +195,15 @@ impl Workbench {
 
     pub fn open_data_tab(&mut self, node: &DbNode) {
         let title = format!("数据 · {}", node.name);
+        let key = crate::config::grid_layout_key(&node.conn_id, &node.catalog, &node.schema, &node.name);
+        let layout = self.config.settings.grid_layouts.get(&key).cloned().unwrap_or_default();
         let grid = DataTab {
             conn_id: node.conn_id.clone(),
             catalog: node.catalog.clone(),
             schema: node.schema.clone(),
             table: node.name.clone(),
             limit: self.config.settings.page_size.to_string(),
+            layout,
             ..DataTab::default()
         };
         self.open_or_focus_tab(
@@ -389,6 +392,7 @@ impl Workbench {
             schema,
             table: table.to_string(),
             column: col.name.clone(),
+            column_type: col.type_name.clone(),
             pk: pk.clone(),
             status: "正在读取完整内容…".into(),
             loading: true,

@@ -8,6 +8,7 @@ use crate::app::{Workbench};
 
 pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
     cell_view_dialog(wb, ui);
+    crate::ui::structure::object_dialog::object_ddl_dialog(wb, ui);
     // First connection to an SSH host: nothing is trusted (and no credential is sent)
     // until the user compares the fingerprint with the server operator.
     if let Some(prompt) = wb.ssh_trust_prompt().cloned() {
@@ -412,6 +413,43 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
             ui.close_dialog("create-table");
         } else {
             wb.create_table_dialog = Some(dialog);
+        }
+    }
+
+    if wb.conn_io.pending_import_passphrase.is_some() && !ui.is_dialog_open("import-passphrase") {
+        ui.open_dialog("import-passphrase");
+    }
+    if let Some(path) = wb.conn_io.pending_import_passphrase.clone() {
+        let mut pass = wb.conn_io.import_passphrase.clone();
+        let mut cancel = false;
+        let mut submit = false;
+        ui.dialog("import-passphrase").title("输入解密口令").children(|ui| {
+            ui.column().w_fill().gap(10).children(|ui| {
+                ui.text(format!("文件 {} 已加密，请输入导出时设置的口令。", path.display()))
+                    .text_sm()
+                    .muted();
+                ui.field("解密口令").children(|ui| {
+                    ui.text_input(&mut pass).password().autofocus().w_fill();
+                });
+                ui.row().w_fill().gap(8).children(|ui| {
+                    ui.spacer();
+                    if ui.button("取消").small().clicked() { cancel = true; }
+                    if ui.button("解密并导入").primary().small().clicked() { submit = true; }
+                });
+            });
+        });
+        if cancel {
+            wb.conn_io.pending_import_passphrase = None;
+            wb.conn_io.import_passphrase.clear();
+            ui.close_dialog("import-passphrase");
+        } else if submit {
+            wb.load_connection_import_with_passphrase(&path, Some(&pass));
+            if wb.conn_io.pending_import_passphrase.is_none() {
+                wb.conn_io.import_passphrase.clear();
+                ui.close_dialog("import-passphrase");
+            }
+        } else {
+            wb.conn_io.import_passphrase = pass;
         }
     }
 

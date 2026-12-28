@@ -1,6 +1,6 @@
 [package]
 name = "rustdb-workbench"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 rust-version = "1.89"
 description = "Lightweight cross-platform JDBC database workbench built with Rust + CPUI + Java JDBC"
@@ -11,6 +11,9 @@ keywords = ["jdbc", "database", "gui", "sql", "workbench"]
 categories = ["gui", "database"]
 
 [dependencies]
+aes-gcm = "0.11"
+argon2 = "0.6"
+base64 = "0.22"
 calamine = "0.41"
 cpui = "0.4.3"
 csv = "1"
@@ -22,6 +25,7 @@ russh = { version = "0.67", default-features = false, features = [
     "hash-sha1", "flate2",
 ] }
 serde = { version = "1", features = ["derive"] }
+rand = "0.9"
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time"] }
 

@@ -139,6 +139,16 @@ pub fn build_command(java: &Path, settings: &crate::config::Settings) -> Option<
     let (jar, source) = find_bridge_artifacts();
     let mut cmd = Command::new(java);
     cmd.arg("-Dfile.encoding=UTF-8");
+    if !settings.socks_proxy_host.trim().is_empty() {
+        cmd.arg(format!("-DsocksProxyHost={}", settings.socks_proxy_host.trim()));
+        cmd.arg(format!("-DsocksProxyPort={}", settings.socks_proxy_port));
+    }
+    if !settings.http_proxy_host.trim().is_empty() {
+        cmd.arg(format!("-Dhttp.proxyHost={}", settings.http_proxy_host.trim()));
+        cmd.arg(format!("-Dhttp.proxyPort={}", settings.http_proxy_port));
+        cmd.arg(format!("-Dhttps.proxyHost={}", settings.http_proxy_host.trim()));
+        cmd.arg(format!("-Dhttps.proxyPort={}", settings.http_proxy_port));
+    }
 
     if let Some(jar) = jar {
         cmd.arg("-cp").arg(&jar);

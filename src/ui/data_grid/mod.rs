@@ -5,6 +5,7 @@
 
 mod render;
 mod sql;
+pub mod view;
 #[cfg(test)]
 mod tests;
 
@@ -103,6 +104,7 @@ fn row_order(block: &ResultSetBlock, sort: Option<Sort>) -> Vec<usize> {
 /// Renders a result grid with row numbers, PK markers, sortable/resizable columns and optional
 /// in-place cell editing. `rows` is the display order (existing rows first, then new ones).
 /// `sort.column` is the data column index (0-based, excluding the row-number column).
+#[allow(clippy::too_many_arguments)]
 pub fn render_grid(
     block: &ResultSetBlock,
     new_rows: &[Vec<Option<String>>],
@@ -112,9 +114,12 @@ pub fn render_grid(
     sort: &mut Option<Sort>,
     selected: &mut Option<usize>,
     widths: &mut Vec<f32>,
+    visible_cols: &[usize],
+    frozen: usize,
+    selected_rows: &mut BTreeSet<usize>,
     mut edit: Option<&mut GridEditState<'_>>,
 ) -> Option<TableResponse> {
-    if block.columns.is_empty() {
+    if block.columns.is_empty() || visible_cols.is_empty() {
         if block.rows.is_empty() && block.update_count == 0 {
             ui.text("无结果集").muted();
         } else {
@@ -125,20 +130,36 @@ pub fn render_grid(
         return None;
     }
 
-    let mut columns: Vec<TableColumn<'_>> = Vec::with_capacity(block.columns.len() + 1);
+    let labels: Vec<String> = visible_cols
+        .iter()
+        .enumerate()
+        .map(|(pos, &data_col)| {
+            let c = &block.columns[data_col];
+            let name = if c.label.is_empty() { &c.name } else { &c.label };
+            if pos < frozen {
+                format!("📌 {name}")
+            } else {
+                name.to_string()
+            }
+        })
+        .collect();
+    let mut columns: Vec<TableColumn<'_>> = Vec::with_capacity(labels.len() + 1);
     columns.push(TableColumn::new("#").w(52));
-    let last = block.columns.len().saturating_sub(1);
-    for (i, c) in block.columns.iter().enumerate() {
-        let label = if c.label.is_empty() { &c.name } else { &c.label };
+    let last = labels.len().saturating_sub(1);
+    for (i, label) in labels.iter().enumerate() {
         let mut col = TableColumn::new(label).sortable().resizable();
         col = if i == last { col.w_fill() } else { col.w(160) };
         columns.push(col);
     }
 
     let row_count = rows.len();
-    let column_count = block.columns.len().max(1);
+    let column_count = visible_cols.len().max(1);
+    let bound_col = sort
+        .and_then(|s| visible_cols.iter().position(|&c| c == s.column))
+        .map(|p| p + 1)
+        .unwrap_or(1);
     let mut bound_sort = sort.map(|s| Sort {
-        column: s.column + 1,
+        column: bound_col,
         direction: s.direction,
     });
     let resp = ui
@@ -148,6 +169,7 @@ pub fn render_grid(
         .scrollbar_gutter()
         .column_widths(widths)
         .selected(selected)
+        .selection(selected_rows)
         .sort(&mut bound_sort)
         .show(|row, i| {
             let row_ref = rows.get(i).copied().unwrap_or(GridRow::Existing(i));
@@ -173,15 +195,16 @@ pub fn render_grid(
                 GridRow::New(n) => new_rows.get(n).map(Vec::as_slice).unwrap_or(&[]),
             };
             let last = columns.len().saturating_sub(1);
-            for (col, value) in values.iter().enumerate() {
+            for (col, &data_col) in visible_cols.iter().enumerate() {
+                let value = values.get(data_col);
                 let is_pk = block
                     .columns
-                    .get(col)
+                    .get(data_col)
                     .is_some_and(|c| pk_columns.contains(&c.name));
                 crate::ui::grid_cell(row, col == last, |ui| {
-                    let key = (row_index, col);
+                    let key = (row_index, data_col);
                     let Some(state) = edit.as_mut() else {
-                        show_cell(ui, value, is_pk, false);
+                        show_cell(ui, value.unwrap_or(&None), is_pk, false);
                         return;
                     };
                     if state.enabled && state.active == Some(key) {
@@ -218,7 +241,7 @@ pub fn render_grid(
                             None if is_new_row => {
                                 ui.text("").mono();
                             }
-                            None => show_cell(ui, value, is_pk, false),
+                            None => show_cell(ui, value.unwrap_or(&None), is_pk, false),
                         });
                     if state.enabled {
                         let mut action = None;
@@ -253,7 +276,10 @@ pub fn render_grid(
             }
         });
     *sort = bound_sort.map(|s| Sort {
-        column: s.column.saturating_sub(1),
+        column: visible_cols
+            .get(s.column.saturating_sub(1))
+            .copied()
+            .unwrap_or(0),
         direction: s.direction,
     });
     Some(resp)

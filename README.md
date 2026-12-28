@@ -19,7 +19,7 @@ RustDB Workbench 是基于 **Rust + CPUI + Java JDBC** 的轻量级跨平台数�
 
 ## 功能
 
-- **连接管理**：内置常见数据库与信创数据库 JDBC URL 模板；支持无限层级分组（新建/重命名/删除子分组）、只读连接、生产环境标记、连接测试与保存密码开关。支持按某个 / 部分 / 全部连接**导出配置**与**导入配置**：导出文件包含明文密码（与本地配置一致，文件权限 600），导入时 ID 相同覆盖、不同新增。
+- **连接管理**：内置常见数据库与信创数据库 JDBC URL 模板；支持无限层级分组（新建/重命名/删除子分组）、颜色标记、备注、置顶、只读连接、生产环境标记、连接测试、TLS 开关（按方言自动附加 SSL JDBC 属性）、SOCKS5 / HTTP 代理与断线自动重连。对象树支持多选连接批量连接/断开与批量移动到分组。支持按某个 / 部分 / 全部连接**导出配置**与**导入配置**：可留空口令导出明文 JSON，也可填写口令用 Argon2id + AES-256-GCM 加密导出（导入时提示解密口令，口令错误可重试）；导入时 ID 相同覆盖、不同新增。此外还可通过「导入外部配置…」解析 **DBeaver `data-sources.json`、Navicat `*.ncx`/XML、`.env` 与 `docker-compose.yml`**，统一进入确认对话框审阅后再合并（无法解密的密码留空由用户补全）。
 - **对象浏览器**：连接 → Catalog/Database → Schema → 表/视图/存储过程/函数/触发器，按需懒加载，支持关键字搜索与右键菜单。表与视图在树中是叶子节点，不展开列/索引；字段、索引、外键与 DDL 统一在「结构」标签页查看（右键「查看结构 / DDL」或数据页「结构」按钮打开）。存储过程 / 函数 / 触发器双击或右键「查看源码」可打开只读源码页，并支持「在 SQL 编辑器中编辑」与「另存 .sql」；源码 retrieval 按方言分别使用 `SHOW CREATE`（MySQL/MariaDB）、`pg_get_functiondef` / `pg_get_triggerdef`（PostgreSQL）、`ALL_SOURCE`（Oracle）、`OBJECT_DEFINITION`（SQL Server）与 `INFORMATION_SCHEMA`（H2 等）。库 / Schema 右键还可打开「浏览对象」与「ER 图」。
 - **ER 图**：库 / Schema 右键「查看 ER 图…」或对象浏览器工具栏「ER 图」，基于 JDBC 元数据提取表、列、主键与外键关系，自动过滤系统 schema 并按限定名去重；CPUI canvas 绘制表卡片、PK 标记与外键连线，支持拖动表头、筛选、缩放、重新布局，以及从选中表直接打开数据与结构。
 - **SQL 导出**：右键库 / Schema 或单张表选择「导出 SQL…」，可勾选要导出的表以及「表结构」「数据」。表结构统一输出 `CREATE TABLE IF NOT EXISTS`（Oracle / SQL Server / DB2 等不支持该语法的方言保留原生 `CREATE`），数据逐表生成 `INSERT`；VIEW 也可导出结构或数据。
@@ -27,13 +27,16 @@ RustDB Workbench 是基于 **Rust + CPUI + Java JDBC** 的轻量级跨平台数�
   - **执行计划可视化**：点击「执行计划」后默认以图形树展示，解析 PostgreSQL 箭头树、MySQL 表格与 Oracle `PLAN_TABLE` 输出为节点树，显示 cost / rows / 过滤条件，支持节点筛选、缩放与「文本计划」切换查看原始结果。
   - **SQL 片段**：工具栏「片段」打开片段面板，内置常用模板并支持新建 / 编辑 / 删除；模板支持 `${1:列名}` 占位符，插入后光标定位到首个占位符，持久化为 `snippets.json`。片段也可通过补全面板按前缀或标题触发。
   - **静态检查**：工具栏「静态检查」列出未闭合引号 / 注释 / 括号、缺失 `WHERE` 的 `UPDATE`/`DELETE`、`SELECT *`、`WHERE 1 = 1`、`==` 及常见关键字拼写错误，按错误 / 警告分级。
-- **数据网格**：WHERE / ORDER BY / LIMIT 过滤、分页、排序、行选中、导出 CSV（带 UTF-8 BOM）。单元格编辑支持单击/双击进入，Enter / Shift+Enter 上下移动，Tab / Shift+Tab 左右移动，Esc 取消；右键菜单或工具栏可「查看完整内容」「恢复本格原值」「设为 NULL」「设为空字符串」；支持新增行与删除行。「查看完整内容」按主键从数据库重新读取该单元格全文（CLOB 不受 4096 字符预览限制、BLOB 不受 64 字节预览限制），可切换十六进制 / UTF-8 文本预览并另存为文件。保存时统一生成可审查的 `UPDATE` / `INSERT` / `DELETE`，不直接写库；刷新、翻页、修改筛选前若有未保存的修改会先确认，避免草稿错位到别的行。
-- **表结构**：字段、索引、外键、DDL 视图与复制。
+  - **历史与结果对比**：查询历史页支持关键字搜索、按连接与时间筛选、单条复制/回到编辑器；编辑器可「固定本次结果」并打开「结果对比」标签页，逐行/逐列比较两次查询结果的差异。
+  - **会话恢复与 SQL 文件库**：重启后自动恢复上次打开的标签页与连接选择；左侧「SQL 文件库」可浏览本地 `.sql` 脚本目录并直接打开到编辑器（目录在「设置 → 通用偏好」中配置）。
+  - **主题色板**：除跟随系统 / 浅色 / 深色外，内置 8 套主题色板，可在菜单「视图」或「设置 → 通用偏好」即时切换。
+- **数据网格**：WHERE / ORDER BY / LIMIT 过滤、分页、排序、行选中、导出 CSV（带 UTF-8 BOM）。单元格编辑支持单击/双击进入，Enter / Shift+Enter 上下移动，Tab / Shift+Tab 左右移动，Esc 取消；右键菜单或工具栏可「查看完整内容」「恢复本格原值」「设为 NULL」「设为空字符串」；支持新增行、克隆行、TSV 批量粘贴、按 WHERE 批量更新与删除行。「列视图」提供列搜索、显隐、顺序调整、冻结置前、自动列宽、转置预览与隐藏全 NULL 列，布局按 `连接/表` 持久化；「本地筛选」提供全文搜索与逐列条件过滤、自动刷新；多选行显示计数/求和摘要，并支持 CSV / TSV / JSON / Markdown / INSERT / UPDATE 六种格式复制与导出；外键单元格可右键跳转到目标表并按值过滤。「查看完整内容」按主键从数据库重新读取该单元格全文（CLOB 不受 4096 字符预览限制、BLOB 不受 64 字节预览限制），可切换十六进制 / UTF-8 文本预览、JSON 格式化、PNG/JPEG/WebP 图像预览并另存为文件，同时展示字段类型与注释。保存时统一生成可审查的 `UPDATE` / `INSERT` / `DELETE`，不直接写库；刷新、翻页、修改筛选前若有未保存的修改会先确认，避免草稿错位到别的行。
+- **表结构与对象编辑**：字段、索引、外键与 DDL 视图；结构页支持新建/删除索引与外键、列与表注释、MySQL 字符集及列级设计器。库 / Schema、视图、存储过程 / 函数 / 触发器的新建、编辑、编译、启停与删除入口均生成可审查 SQL 或送入 SQL 编辑器执行，不直接隐式改库。
 - **显式事务控制**：工具栏可切换「自动提交 / 手动事务」，并提供「提交」「回滚」，状态栏显示当前连接事务状态；关闭自动提交后，SQL 编辑器、数据网格保存、CSV/Excel 导入与结构变更都处于同一事务中，直到提交或回滚（切回自动提交会隐式提交未提交事务）。
 - **CSV / Excel 导入**：从对象树表右键「导入 CSV / Excel…」或菜单「工具 → 导入 CSV / Excel 数据…」打开向导。支持 `.csv/.tsv/.txt` 与 `.xlsx/.xls/.xlsb/.ods`，自动识别 UTF-8（含 BOM）/GB18030 编码、逗号/分号/制表符分隔与工作表；可预览、配置首行表头、空值处理、列映射、批次大小与遇错策略；按批流式提交到 JDBC，逐行定位错误，只读连接禁止导入。
 - **大表流式导出与备份恢复**：「导出 SQL…」支持 SQL 备份脚本（多值批 `INSERT`、可选 Gzip 压缩）与 CSV 数据（UTF-8 BOM、每表一个文件、可选 Gzip）；均从 JDBC 结果集流式写出，不受分页大小限制；多值 `INSERT` 同时按行数与约 1 MB 语句长度切批，避免宽表生成超长语句。菜单「工具 → 执行 SQL 文件 / 恢复备份…」可从磁盘流式逐条执行 `.sql` / `.sql.gz` 脚本，遇错即停，只读连接禁止执行写入脚本。
-- **SSH 隧道**：连接对话框「SSH 隧道」标签填写 SSH 主机即启用本地端口转发（纯 Rust 实现，密码或私钥认证，私钥失败会自动回退密码），连接时自动将 JDBC URL 改写为 `127.0.0.1:<本地端口>`，断开连接时关闭隧道；建连在后台线程进行，不阻塞界面。首次连接会**先中止握手并弹框要求确认主机密钥的 SHA256 指纹**（确认前不发送任何凭据），后续指纹变化将直接拒绝连接。带口令（passphrase）的私钥暂不支持，请使用无口令私钥或密码认证。
-- **安全**：数据库密码与 SSH 密码以**明文**保存在本地 `config.json`（文件权限 600，不做加密或混淆，敏感环境请关闭"记住密码"）；只读连接逐条校验脚本中的每条语句（含 `WITH ... DELETE`、`SELECT ... INTO`、`SELECT ... FOR UPDATE`、`EXPLAIN (ANALYZE ...)`、`SELECT 1; DROP ...` 等绕法），Rust 与 Java 共用同一套只读判定规范并由跨语言一致性测试守护；生产连接的写入/危险 SQL 二次确认。配置解析失败时会先把原文件备份为 `config.broken-<时间戳>.json` 再以空配置启动，不会静默覆盖。
+- **SSH 隧道**：连接对话框「SSH 隧道」标签填写 SSH 主机即启用本地端口转发（纯 Rust 实现，密码或私钥认证，私钥失败会自动回退密码），连接时自动将 JDBC URL 改写为 `127.0.0.1:<本地端口>`，断开连接时关闭隧道；建连在后台线程进行，不阻塞界面。首次连接会**先中止握手并弹框要求确认主机密钥的 SHA256 指纹**（确认前不发送任何凭据），后续指纹变化将直接拒绝连接。带口令（passphrase）的私钥、跳板机链（jump host）与 ssh-agent 暂不支持，请使用无口令私钥或密码认证；SOCKS5 / HTTP 代理可在「设置 → 通用偏好」配置。
+- **安全**：数据库密码与 SSH 密码默认以明文保存在本地 `config.json`（文件权限 600）；开启「设置 → 通用偏好 → 用本机密钥加密保存密码」后，磁盘上仅保存 `ENC1:` AES-256-GCM 密文（本机随机密钥文件 `.secret.key` 权限 600），也可直接关闭「记住密码」。配置导入导出支持可选口令加密；断线自动重连仅重放幂等读取请求，显式事务与写入类语句绝不自动重试。只读连接逐条校验脚本中的每条语句（含 `WITH ... DELETE`、`SELECT ... INTO`、`SELECT ... FOR UPDATE`、`EXPLAIN (ANALYZE ...)`、`SELECT 1; DROP ...` 等绕法），Rust 与 Java 共用同一套只读判定规范并由跨语言一致性测试守护；生产连接的写入/危险 SQL 二次确认。配置解析失败时会先把原文件备份为 `config.broken-<时间戳>.json` 再以空配置启动，不会静默覆盖。
 - **可自定义快捷键**：常用功能都有默认快捷键，菜单栏与按钮提示会显示当前绑定；「设置 → 快捷键」可录制自定义组合键、禁用单项或恢复默认，修改立即生效并写入 `config.json`（详见下方「快捷键」章节）。
 - **方言与信创适配**：Rust `src/dialect.rs` 与 Java `Session.dialectFor` 使用同一套方言归类（MySQL / PostgreSQL / Oracle / Dameng / SQL Server / DB2 / Informix 等），统一处理分页语法（LIMIT/OFFSET、OFFSET/FETCH、SQL Server `ORDER BY (SELECT NULL)`、GBase 8s `FIRST ... SKIP ...`）、`CREATE ... IF NOT EXISTS`、表结构改列语法（MySQL `MODIFY COLUMN` 与其他方言 `ALTER COLUMN`）、数据库/Schema 切换、系统 schema 过滤、表统计查询、例程/触发器源码、布尔字面量、BLOB 十六进制字面量与流式 `fetchSize`。连接建立前也会依据所选预设推导方言，因此 OceanBase / TiDB / Apache Doris / GBase 8a 等 MySQL 兼容库不会错用标准 SQL 的 `ALTER COLUMN`，达梦则走 Oracle 兼容路径。
 
@@ -67,8 +70,10 @@ RustDB Workbench 是基于 **Rust + CPUI + Java JDBC** 的轻量级跨平台数�
 
 配置保存在：
 
-- Windows：`%APPDATA%\RustDBWorkbench\config.json`（查询历史在 `history.json`，SQL 片段在 `snippets.json`）
-- Linux / 银河麒麟：`~/.config/RustDBWorkbench/config.json`（查询历史在 `history.json`，SQL 片段在 `snippets.json`）
+- Windows：`%APPDATA%\RustDBWorkbench\config.json`（查询历史在 `history.json`，SQL 片段在 `snippets.json`，本机加密密钥在 `.secret.key`）
+- Linux / 银河麒麟：`~/.config/RustDBWorkbench/config.json`（查询历史在 `history.json`，SQL 片段在 `snippets.json`，本机加密密钥在 `.secret.key`，权限 600）
+
+> 本机密钥加密只防止配置文件被直接读出密码；它无法防范已登录本机的进程。涉密环境仍需配合操作系统凭据库与数据库账号最小权限。
 
 首次启动会自动迁移旧版 `JdbcWorkbench\config.json`，已保存的连接与密码不会丢失；旧版 `config.json` 中的查询历史会一次性迁移到 `history.json`，之后不再写回配置文件。
 
@@ -140,11 +145,11 @@ Release 只包含以下五个安装包，不再附加 zip 或 tar.gz：
 
 ```bash
 # Debian / Ubuntu / 统信 UOS / deb 版麒麟
-sudo apt install ./dist/rustdb-workbench_1.0.0_amd64.deb
+sudo apt install ./dist/rustdb-workbench_1.0.1_amd64.deb
 sudo apt remove rustdb-workbench
 
 # Fedora / RHEL / openEuler / rpm 版麒麟
-sudo dnf install ./dist/rustdb-workbench-1.0.0-1.x86_64.rpm   # 旧系统用 yum 亦可
+sudo dnf install ./dist/rustdb-workbench-1.0.1-1.x86_64.rpm   # 旧系统用 yum 亦可
 sudo dnf remove rustdb-workbench
 ```
 

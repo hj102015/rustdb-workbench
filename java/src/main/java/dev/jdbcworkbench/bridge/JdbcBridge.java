@@ -55,7 +55,7 @@ import java.util.jar.JarFile;
 public final class JdbcBridge {
 
     /** Must match `version` in Cargo.toml; `bridge_version_matches_crate` guards the pair. */
-    private static final String BRIDGE_VERSION = "1.0.0";
+    private static final String BRIDGE_VERSION = "1.0.1";
     private static final PrintStream OUT = protocolOut();
 
     private static PrintStream protocolOut() {
@@ -3164,9 +3164,13 @@ public final class JdbcBridge {
                 }
                 if (lineCommentStart(sql, i)) { if (c == '-') i++; lineComment = true; continue; }
                 if (c == '/' && next == '*') {
-                    int open = executableCommentOpen(sql, i);
-                    if (open > 0) { i += open - 1; continue; }
-                    i++; blockComment = true; continue;
+                    // MySQL executable comments are executed by the server, so scan their
+                    // body as code (just like Rust `keywords`); digits in /*!50000 ... */
+                    // must not become the first "keyword" and shadow the real verb.
+                    if (executableCommentOpen(sql, i) == 0) {
+                        i++; blockComment = true;
+                    }
+                    continue;
                 }
                 if (c == '[') { quote = ']'; continue; }
                 if (c == '\'' || c == '"' || c == '`') { quote = c; continue; }

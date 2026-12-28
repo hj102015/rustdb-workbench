@@ -104,6 +104,25 @@ pub struct SqlTab {
     pub snippet_filter: String,
     pub lint_open: bool,
     pub issues: Vec<crate::lint::SqlIssue>,
+    /// 固定的运行结果快照，用于多次运行对比。
+    pub pinned_results: Vec<PinnedResult>,
+    pub compare_open: bool,
+}
+
+/// 一次查询结果的固定快照（SQL + 结果集）。
+#[derive(Debug, Clone)]
+pub struct PinnedResult {
+    pub label: String,
+    pub sql: String,
+    pub result: crate::bridge::protocol::QueryResult,
+}
+
+/// 两次运行结果的对比标签页。
+#[derive(Debug, Clone)]
+pub struct ResultCompareTab {
+    pub left: PinnedResult,
+    pub right: PinnedResult,
+    pub sub_tab: usize,
 }
 
 impl Default for SqlTab {
@@ -131,6 +150,8 @@ impl Default for SqlTab {
             snippet_filter: String::new(),
             lint_open: false,
             issues: Vec::new(),
+            pinned_results: Vec::new(),
+            compare_open: false,
         }
     }
 }
@@ -147,6 +168,10 @@ pub struct CellView {
     pub binary: bool,
     pub length: usize,
     pub hex_mode: bool,
+    pub format_json: bool,
+    pub column_type: String,
+    pub column_remark: String,
+    pub image_kind: Option<&'static str>,
     pub status: String,
     pub loading: bool,
 }
@@ -191,6 +216,24 @@ pub struct DataTab {
     pub insert_drafts: BTreeMap<(usize, usize), Option<String>>,
     /// Existing rows marked for deletion (indices into `block.rows`).
     pub deleted_rows: BTreeSet<usize>,
+    /// Column layout (order, hidden, frozen, transpose, auto-refresh).
+    pub layout: crate::ui::data_grid::view::GridLayout,
+    /// Local (client-side) search and per-column filters.
+    pub filters: crate::ui::data_grid::view::LocalFilters,
+    /// Multi-row selection (display indices into the loaded page).
+    pub selected_rows: BTreeSet<usize>,
+    pub view_options_open: bool,
+    pub column_filter_open: bool,
+    pub column_search: String,
+    pub copy_format_idx: usize,
+    /// Imported foreign keys used for FK navigation from cells.
+    pub foreign_keys: Vec<ForeignKeyInfo>,
+    pub fk_jump_open: bool,
+    pub mass_update_open: bool,
+    pub mass_update_column: usize,
+    pub mass_update_value: String,
+    /// Wall-clock instant of the last automatic refresh (runtime only).
+    pub last_auto_refresh: Option<std::time::Instant>,
 }
 
 impl Default for DataTab {
@@ -222,6 +265,19 @@ impl Default for DataTab {
             new_rows: Vec::new(),
             insert_drafts: BTreeMap::new(),
             deleted_rows: BTreeSet::new(),
+            layout: Default::default(),
+            filters: Default::default(),
+            selected_rows: BTreeSet::new(),
+            view_options_open: false,
+            column_filter_open: false,
+            column_search: String::new(),
+            copy_format_idx: 0,
+            foreign_keys: Vec::new(),
+            fk_jump_open: false,
+            mass_update_open: false,
+            mass_update_column: 0,
+            mass_update_value: String::new(),
+            last_auto_refresh: None,
         }
     }
 }
@@ -260,6 +316,35 @@ impl ColumnEditor {
     }
 }
 
+/// 新建索引表单（生成可审查 DDL，不直接执行）。
+#[derive(Debug, Clone, Default)]
+pub struct IndexForm {
+    pub name: String,
+    pub columns: String,
+    pub unique: bool,
+}
+
+/// 新建外键表单。
+#[derive(Debug, Clone, Default)]
+pub struct FkForm {
+    pub name: String,
+    pub fk_column: String,
+    pub pk_table: String,
+    pub pk_column: String,
+}
+
+/// 数据库级对象创建 / 删除 / 触发器控制对话框。
+#[derive(Debug, Clone)]
+pub struct ObjectDdlDialog {
+    pub conn_id: String,
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub kind_idx: usize,
+    pub name: String,
+    pub mode: usize, // 0 = 创建模板, 1 = 删除, 2 = 触发器启停/编译
+    pub trigger_action_idx: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct StructureTab {
     pub conn_id: String,
@@ -282,6 +367,14 @@ pub struct StructureTab {
     pub design_original: Vec<ColumnEditor>,
     /// Enter design mode automatically once column metadata arrives.
     pub pending_design: bool,
+    pub selected_index: Option<usize>,
+    pub selected_fk: Option<usize>,
+    pub index_form: Option<IndexForm>,
+    pub fk_form: Option<FkForm>,
+    pub options_open: bool,
+    pub table_comment: String,
+    pub charset: String,
+    pub collation: String,
 }
 
 impl Default for StructureTab {
@@ -306,6 +399,14 @@ impl Default for StructureTab {
             design_columns: Vec::new(),
             design_original: Vec::new(),
             pending_design: false,
+            selected_index: None,
+            selected_fk: None,
+            index_form: None,
+            fk_form: None,
+            options_open: false,
+            table_comment: String::new(),
+            charset: String::new(),
+            collation: String::new(),
         }
     }
 }
@@ -379,6 +480,7 @@ pub enum TabKind {
     Settings,
     Connections,
     History,
+    ResultCompare(ResultCompareTab),
     About,
 }
 
@@ -415,6 +517,7 @@ pub enum PendingAction {
     CompletionColumns(String),
     OpenTable(usize),
     DataColumns(usize),
+    DataForeignKeys(usize),
     Query(usize),
     Execute(usize),
     Explain(usize),

@@ -1,12 +1,13 @@
 //! 结构标签页渲染：字段、索引、外键与 DDL。
 
 use super::design::*;
+use super::objects::*;
 
 use crate::app::Workbench;
 
 use cpui::{IconName, TableColumn, Ui};
 
-use crate::model::{ColumnEditMode, ColumnEditor, DbNode, MutationContext, NodeKind, TabKind};
+use crate::model::{ColumnEditMode, ColumnEditor, DbNode, FkForm, IndexForm, MutationContext, NodeKind, TabKind};
 use crate::util::{self, format_type};
 pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     let Some(tab) = wb.tabs.iter().find(|t| t.id == tab_id) else { return };
@@ -24,6 +25,14 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     let mut design_mode = s.design_mode;
     let mut design_columns = s.design_columns.clone();
     let mut design_original = s.design_original.clone();
+    let mut selected_index = s.selected_index;
+    let mut selected_fk = s.selected_fk;
+    let mut index_form = s.index_form.clone();
+    let mut fk_form = s.fk_form.clone();
+    let mut options_open = s.options_open;
+    let mut table_comment = s.table_comment.clone();
+    let mut charset = s.charset.clone();
+    let mut collation = s.collation.clone();
     let conn_id = s.conn_id.clone();
     let catalog = s.catalog.clone();
     let schema = s.schema.clone();
@@ -103,10 +112,66 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 ui.copy_text(&ddl);
                 wb.toast = Some(("DDL 已复制到剪贴板".into(), false));
             }
+            if ui.button("表选项 / 注释").icon(IconName::Settings).small().clicked() {
+                options_open = !options_open;
+            }
             if ui.button("结构变更").icon(IconName::Edit).small().clicked() {
                 sub_tab = 4;
             }
         });
+
+        if options_open {
+            ui.column().w_fill().gap(6).px(8).py(6).children(|ui| {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text("表注释").w(70).text_sm().muted();
+                    ui.text_input(&mut table_comment).placeholder("表级说明（可选）").w_fill();
+                    if ui.button("生成注释 SQL").small().clicked() {
+                        match comment_sql(dialect, &catalog, &schema, &table, None, &table_comment, &quote) {
+                            Some(sql) => {
+                                append_change_sql(&mut change_sql, &sql);
+                                sub_tab = 4;
+                                wb.toast = Some(("已生成表注释 SQL，请在「变更 SQL」确认".into(), false));
+                            }
+                            None => wb.toast = Some(("当前方言不支持 COMMENT ON，请在变更 SQL 中手工编辑".into(), true)),
+                        }
+                    }
+                });
+                let chosen_col = selected_column.and_then(|i| columns.get(i));
+                if let Some(c) = chosen_col {
+                    let mut col_comment = c.remark.clone();
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.text(format!("列 {} 注释", c.name)).w(110).text_sm().muted();
+                        ui.text_input(&mut col_comment).placeholder("列说明").w_fill();
+                        if ui.button("生成列注释 SQL").small().clicked() {
+                            match comment_sql(
+                                dialect, &catalog, &schema, &table,
+                                Some((&c.name, &format_type(c))), &col_comment, &quote,
+                            ) {
+                                Some(sql) => {
+                                    append_change_sql(&mut change_sql, &sql);
+                                    sub_tab = 4;
+                                }
+                                None => wb.toast = Some(("当前方言不支持列注释".into(), true)),
+                            }
+                        }
+                    });
+                }
+                if mysql {
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.text("字符集").w(70).text_sm().muted();
+                        ui.text_input(&mut charset).placeholder("例如 utf8mb4").w(180).mono();
+                        ui.text("排序规则").w(64).text_sm().muted();
+                        ui.text_input(&mut collation).placeholder("例如 utf8mb4_general_ci").w(220).mono();
+                        if ui.button("生成字符集 SQL").small().clicked() {
+                            if let Some(sql) = table_options_sql(dialect, &catalog, &schema, &table, &charset, &collation, &quote) {
+                                append_change_sql(&mut change_sql, &sql);
+                                sub_tab = 4;
+                            }
+                        }
+                    });
+                }
+            });
+        }
 
         ui.tabs(
             &mut sub_tab,
@@ -326,6 +391,22 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 }
             }
             1 => {
+                ui.row().w_fill().gap(6).px(8).py(2).items_center().children(|ui| {
+                    if ui.button("新建索引…").icon(IconName::Plus).small().clicked() {
+                        index_form = Some(IndexForm::default());
+                    }
+                    if ui.button("删除选中索引").icon(IconName::Trash).small()
+                        .disabled(selected_index.and_then(|i| indexes.get(i)).is_none()).clicked()
+                    {
+                        if let Some(idx) = selected_index.and_then(|i| indexes.get(i)) {
+                            append_change_sql(&mut change_sql, &drop_index_sql(dialect, &catalog, &schema, &table, &idx.name, &quote));
+                            sub_tab = 4;
+                            wb.toast = Some(("已生成 DROP INDEX 语句，请在「变更 SQL」确认".into(), false));
+                        }
+                    }
+                    ui.spacer();
+                    ui.text("索引变更生成可审查 DDL，不立即写库").text_sm().muted();
+                });
                 let cols = [
                     TableColumn::new("索引名").w(200).resizable(),
                     TableColumn::new("字段").w(180).resizable(),
@@ -337,6 +418,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     .h_fill()
                     .row_height(crate::ui::GRID_ROW_HEIGHT)
                     .scrollbar_gutter()
+                    .selected(&mut selected_index)
                     .show(|row, i| {
                         let idx = &indexes[i];
                         crate::ui::grid_cell(row, false, |ui| { ui.text(&idx.name).mono(); });
@@ -347,6 +429,22 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     });
             }
             2 => {
+                ui.row().w_fill().gap(6).px(8).py(2).items_center().children(|ui| {
+                    if ui.button("新建外键…").icon(IconName::Plus).small().clicked() {
+                        fk_form = Some(FkForm::default());
+                    }
+                    if ui.button("删除选中外键").icon(IconName::Trash).small()
+                        .disabled(selected_fk.and_then(|i| foreign_keys.get(i)).is_none()).clicked()
+                    {
+                        if let Some(fk) = selected_fk.and_then(|i| foreign_keys.get(i)) {
+                            append_change_sql(&mut change_sql, &drop_foreign_key_sql(dialect, &catalog, &schema, &table, &fk.name, &quote));
+                            sub_tab = 4;
+                            wb.toast = Some(("已生成 DROP CONSTRAINT 语句，请在「变更 SQL」确认".into(), false));
+                        }
+                    }
+                    ui.spacer();
+                    ui.text("外键变更生成可审查 DDL，不立即写库").text_sm().muted();
+                });
                 let cols = [
                     TableColumn::new("外键名").w(180).resizable(),
                     TableColumn::new("本表字段").w(160).resizable(),
@@ -358,6 +456,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     .h_fill()
                     .row_height(crate::ui::GRID_ROW_HEIGHT)
                     .scrollbar_gutter()
+                    .selected(&mut selected_fk)
                     .show(|row, i| {
                         let fk = &foreign_keys[i];
                         crate::ui::grid_cell(row, false, |ui| { ui.text(&fk.name).mono(); });
@@ -559,6 +658,97 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         }
     }
 
+    if index_form.is_some() && !ui.is_dialog_open("index-editor") {
+        ui.open_dialog("index-editor");
+    }
+    if let Some(mut form) = index_form.clone() {
+        if ui.dialog_dismissed("index-editor") {
+            index_form = None;
+        }
+        let mut submit = false;
+        ui.dialog("index-editor").title("新建索引").children(|ui| {
+            ui.column().w_fill().gap(10).children(|ui| {
+                ui.field("索引名").children(|ui| {
+                    ui.text_input(&mut form.name).mono().autofocus().placeholder("例如 idx_user_name");
+                });
+                ui.field("索引列").children(|ui| {
+                    ui.text_input(&mut form.columns).mono().placeholder("多个列用逗号分隔，例如 id, name");
+                });
+                ui.checkbox(&mut form.unique, "唯一索引");
+                ui.text("将生成 CREATE INDEX 语句供审查，不立即写库。").text_sm().muted();
+                ui.row().w_fill().gap(8).children(|ui| {
+                    ui.spacer();
+                    if ui.button("取消").small().clicked() { index_form = None; }
+                    if ui.button("生成 SQL").primary().small().clicked() { submit = true; }
+                });
+            });
+        });
+        if submit {
+            let cols: Vec<String> = form.columns.split(',')
+                .map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            match create_index_sql(dialect, &catalog, &schema, &table, &form.name, &cols, form.unique, &quote) {
+                Ok(sql) => {
+                    append_change_sql(&mut change_sql, &sql);
+                    sub_tab = 4;
+                    index_form = None;
+                    ui.close_dialog("index-editor");
+                }
+                Err(e) => wb.toast = Some((e, true)),
+            }
+        } else if index_form.is_some() {
+            index_form = Some(form);
+        }
+    }
+
+    if fk_form.is_some() && !ui.is_dialog_open("fk-editor") {
+        ui.open_dialog("fk-editor");
+    }
+    if let Some(mut form) = fk_form.clone() {
+        if ui.dialog_dismissed("fk-editor") {
+            fk_form = None;
+        }
+        let mut submit = false;
+        ui.dialog("fk-editor").title("新建外键").children(|ui| {
+            ui.column().w_fill().gap(10).children(|ui| {
+                ui.field("外键名").children(|ui| {
+                    ui.text_input(&mut form.name).mono().autofocus().placeholder("例如 fk_orders_user");
+                });
+                ui.field("本表字段").children(|ui| {
+                    ui.text_input(&mut form.fk_column).mono().placeholder("例如 user_id");
+                });
+                ui.field("引用表").children(|ui| {
+                    ui.text_input(&mut form.pk_table).mono().placeholder("例如 users");
+                });
+                ui.field("引用字段").children(|ui| {
+                    ui.text_input(&mut form.pk_column).mono().placeholder("例如 id");
+                });
+                ui.text("将生成 ALTER TABLE ... ADD CONSTRAINT 语句供审查，不立即写库。")
+                    .text_sm().muted();
+                ui.row().w_fill().gap(8).children(|ui| {
+                    ui.spacer();
+                    if ui.button("取消").small().clicked() { fk_form = None; }
+                    if ui.button("生成 SQL").primary().small().clicked() { submit = true; }
+                });
+            });
+        });
+        if submit {
+            match add_foreign_key_sql(
+                dialect, &catalog, &schema, &table, &form.name, &form.fk_column,
+                &form.pk_table, &form.pk_column, &schema, &quote,
+            ) {
+                Ok(sql) => {
+                    append_change_sql(&mut change_sql, &sql);
+                    sub_tab = 4;
+                    fk_form = None;
+                    ui.close_dialog("fk-editor");
+                }
+                Err(e) => wb.toast = Some((e, true)),
+            }
+        } else if fk_form.is_some() {
+            fk_form = Some(form);
+        }
+    }
+
     if let Some(t) = wb.tabs.iter_mut().find(|t| t.id == tab_id) {
         if let TabKind::Structure(s) = &mut t.kind {
             s.sub_tab = sub_tab;
@@ -568,6 +758,14 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
             s.design_mode = design_mode;
             s.design_columns = design_columns;
             s.design_original = design_original;
+            s.selected_index = selected_index;
+            s.selected_fk = selected_fk;
+            s.index_form = index_form;
+            s.fk_form = fk_form;
+            s.options_open = options_open;
+            s.table_comment = table_comment;
+            s.charset = charset;
+            s.collation = collation;
             s.selected_column = selected_column;
             s.column_widths = column_widths;
             s.split = split;

@@ -140,6 +140,11 @@ impl Workbench {
         url: String,
     ) {
         let mut props = serde_json::Map::new();
+        if profile.tls {
+            for (k, v) in config::tls_properties(&profile.db_type) {
+                props.entry(k).or_insert_with(|| Value::String(v));
+            }
+        }
         for (k, v) in &profile.properties {
             if !k.trim().is_empty() {
                 props.insert(k.clone(), Value::String(v.clone()));

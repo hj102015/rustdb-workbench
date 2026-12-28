@@ -65,6 +65,15 @@ pub fn menu_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 }
             }
             ui.menu_separator();
+            for p in crate::palette::PALETTES {
+                let mark = if wb.config.settings.theme_palette == p.id { "● " } else { "   " };
+                if ui.menu_item(format!("{mark}主题色板 · {}", p.name)).clicked() {
+                    wb.config.settings.theme_palette = p.id.into();
+                    wb.settings_form.palette_edit = p.id.into();
+                    wb.persist();
+                }
+            }
+            ui.menu_separator();
             if menu_item(wb, ui, Action::RefreshTree, "刷新对象树").icon(IconName::Refresh).clicked() {
                 wb.refresh_object_tree();
             }
@@ -102,6 +111,9 @@ pub fn menu_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
         ui.menu("工具").children(|ui| {
             if ui.menu_item("连接管理").icon(IconName::Plug).clicked() {
                 wb.open_connections_tab();
+            }
+            if ui.menu_item("导入外部连接配置…").icon(IconName::FolderOpen).clicked() {
+                wb.begin_external_connection_import();
             }
             if menu_item(wb, ui, Action::QueryHistory, "查询历史").icon(IconName::History).clicked() {
                 wb.open_or_focus_tab(

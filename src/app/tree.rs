@@ -213,7 +213,19 @@ impl Workbench {
                 .unwrap_or_else(|| DbNode::connection(&conn.id, &conn.name));
             insert(&mut roots, &conn.group, node, "");
         }
+        sort_tree(&mut roots, &self.config.connections);
         self.nodes = roots;
+    }
+
+    /// 按「置顶连接 → 分组 → 普通连接」稳定排序；同一层级内保留原顺序。
+    pub fn move_connection_to_group(&mut self, conn_id: &str, group: Vec<String>) -> bool {
+        let Some(profile) = self.config.connections.iter_mut().find(|c| c.id == conn_id) else {
+            return false;
+        };
+        profile.group = group;
+        self.rebuild_tree();
+        self.persist();
+        true
     }
 
     /// All known group paths (explicitly created groups plus connection groups).
@@ -321,4 +333,22 @@ pub(super) fn find_table_node<'a>(nodes: &'a [DbNode], conn_id: &str, table: &st
         }
     }
     None
+}
+
+/// Stable ordering: pinned connections first, then groups, then regular connections.
+fn sort_tree(nodes: &mut [DbNode], profiles: &[crate::config::ConnectionProfile]) {
+    let rank = |node: &DbNode| -> u8 {
+        match node.kind {
+            NodeKind::Connection => {
+                let pinned = profiles.iter().find(|c| c.id == node.conn_id).is_some_and(|c| c.pinned);
+                if pinned { 0 } else { 2 }
+            }
+            NodeKind::Group => 1,
+            _ => 3,
+        }
+    };
+    nodes.sort_by_key(rank);
+    for node in nodes.iter_mut() {
+        sort_tree(&mut node.children, profiles);
+    }
 }

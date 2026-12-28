@@ -27,6 +27,9 @@ pub struct Settings {
     /// `system`, `light` or `dark`.
     #[serde(default = "default_appearance")]
     pub appearance: String,
+    /// Theme palette id (see `palette::PALETTES`).
+    #[serde(default = "default_palette")]
+    pub theme_palette: String,
     /// Maximum rows fetched for a data grid page.
     #[serde(default = "default_page_size")]
     pub page_size: usize,
@@ -45,9 +48,34 @@ pub struct Settings {
     /// Missing keys fall back to the built-in defaults in `shortcuts::default_bindings`.
     #[serde(default)]
     pub keybindings: BTreeMap<String, String>,
+    /// Per-table data grid column layouts, keyed by `connection_id/schema.table`.
+    #[serde(default)]
+    pub grid_layouts: BTreeMap<String, crate::ui::data_grid::view::GridLayout>,
+    /// Optional local directory of `.sql` scripts shown in the SQL library sidebar.
+    #[serde(default)]
+    pub sql_library_dir: String,
+    /// Encrypt stored passwords with a local machine key instead of plain text.
+    #[serde(default)]
+    pub encrypt_passwords: bool,
+    /// Automatically re-establish dropped connections and retry the failed read/query once.
+    #[serde(default = "default_true")]
+    pub auto_reconnect: bool,
+    /// JVM-wide SOCKS5 proxy (empty = disabled). Useful for JDBC over a jump proxy.
+    #[serde(default)]
+    pub socks_proxy_host: String,
+    #[serde(default = "default_socks_port")]
+    pub socks_proxy_port: u16,
+    /// JVM-wide HTTP proxy (empty = disabled).
+    #[serde(default)]
+    pub http_proxy_host: String,
+    #[serde(default)]
+    pub http_proxy_port: u16,
 }
 
+fn default_socks_port() -> u16 { 1080 }
+
 fn default_appearance() -> String { "system".into() }
+fn default_palette() -> String { "default".into() }
 fn default_page_size() -> usize { 500 }
 fn default_timeout() -> u64 { 30 }
 fn default_ssh_port() -> u16 { 22 }
@@ -61,13 +89,56 @@ impl Default for Settings {
             driver_classes: BTreeMap::new(),
             driver_paths: Vec::new(),
             appearance: default_appearance(),
+            theme_palette: default_palette(),
             page_size: default_page_size(),
             query_timeout: default_timeout(),
             confirm_production: true,
             save_passwords: true,
             ssh_known_hosts: BTreeMap::new(),
             keybindings: BTreeMap::new(),
+            grid_layouts: BTreeMap::new(),
+            sql_library_dir: String::new(),
+            encrypt_passwords: false,
+            auto_reconnect: true,
+            socks_proxy_host: String::new(),
+            socks_proxy_port: default_socks_port(),
+            http_proxy_host: String::new(),
+            http_proxy_port: 0,
         }
+    }
+}
+
+/// Dialect-appropriate JDBC properties to enable TLS for a connection type.
+pub fn tls_properties(db_type: &str) -> Vec<(String, String)> {
+    let t = db_type.to_ascii_lowercase();
+    let props: &[(&str, &str)] = if t.contains("mysql") || t.contains("mariadb") || t.contains("oceanbase") {
+        &[("useSSL", "true"), ("requireSSL", "true"), ("sslMode", "REQUIRED")]
+    } else if t.contains("sqlserver") || t.contains("mssql") {
+        &[("encrypt", "true")]
+    } else if t.contains("clickhouse") {
+        &[("ssl", "true")]
+    } else if t.contains("postgres")
+        || t.contains("kingbase")
+        || t.contains("dameng")
+        || t.contains("dm")
+        || t.contains("greenplum")
+    {
+        &[("ssl", "true"), ("sslmode", "require")]
+    } else {
+        &[("ssl", "true")]
+    };
+    props.iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+/// Stable key for persisting a table's grid layout.
+pub fn grid_layout_key(conn_id: &str, catalog: &Option<String>, schema: &Option<String>, table: &str) -> String {
+    let scope = schema.as_deref().or(catalog.as_deref()).unwrap_or("");
+    if scope.is_empty() {
+        format!("{conn_id}/{table}")
+    } else {
+        format!("{conn_id}/{scope}.{table}")
     }
 }
 
@@ -148,6 +219,24 @@ pub struct ConnectionProfile {
     pub ssh_remote_host: String,
     #[serde(default)]
     pub ssh_remote_port: u16,
+    /// AES-GCM encrypted password stored on disk when `settings.encrypt_passwords` is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_enc: Option<String>,
+    /// AES-GCM encrypted SSH password stored on disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_password_enc: Option<String>,
+    /// Optional connection colour tag (hex RGB, e.g. `#2563eb`).
+    #[serde(default)]
+    pub color: String,
+    /// Free-form connection note shown alongside the tree label.
+    #[serde(default)]
+    pub remark: String,
+    /// Pin the connection to the top of its group.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Append dialect-appropriate TLS JDBC properties (e.g. sslmode=require).
+    #[serde(default)]
+    pub tls: bool,
 }
 
 impl Default for ConnectionProfile {
@@ -172,6 +261,12 @@ impl Default for ConnectionProfile {
             ssh_local_port: 0,
             ssh_remote_host: String::new(),
             ssh_remote_port: 0,
+            password_enc: None,
+            ssh_password_enc: None,
+            color: String::new(),
+            remark: String::new(),
+            pinned: false,
+            tls: false,
         }
     }
 }
@@ -252,27 +347,106 @@ pub fn history_path() -> PathBuf {
     config_dir().join("history.json")
 }
 
+/// 查询历史条目；兼容旧版纯字符串数组。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryRecord {
+    pub sql: String,
+    #[serde(default)]
+    pub conn_id: String,
+    #[serde(default)]
+    pub at: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum HistoryItem {
+    Record(HistoryRecord),
+    Legacy(String),
+}
+
 #[derive(Serialize, Deserialize)]
 struct HistoryFile {
     #[serde(default)]
-    entries: Vec<String>,
+    entries: Vec<HistoryItem>,
 }
 
-pub fn load_history() -> Vec<String> {
+pub fn load_history_records() -> Vec<HistoryRecord> {
     let Ok(text) = fs::read_to_string(history_path()) else {
         return Vec::new();
     };
     serde_json::from_str::<HistoryFile>(&text)
-        .map(|f| f.entries)
+        .map(|f| f.entries.into_iter().map(|item| match item {
+            HistoryItem::Record(r) => r,
+            HistoryItem::Legacy(sql) => HistoryRecord { sql, conn_id: String::new(), at: 0 },
+        }).collect())
         .unwrap_or_default()
 }
 
-pub fn save_history(entries: &[String]) -> std::io::Result<()> {
+pub fn load_history() -> Vec<String> {
+    load_history_records().into_iter().map(|r| r.sql).collect()
+}
+
+pub fn save_history_records(entries: &[HistoryRecord]) -> std::io::Result<()> {
     let dir = config_dir();
     fs::create_dir_all(&dir)?;
-    let text = serde_json::to_string_pretty(&HistoryFile { entries: entries.to_vec() })
+    let items: Vec<HistoryItem> = entries.iter().cloned().map(HistoryItem::Record).collect();
+    let text = serde_json::to_string_pretty(&HistoryFile { entries: items })
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     let path = history_path();
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+pub fn save_history(entries: &[String]) -> std::io::Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let records: Vec<HistoryRecord> = entries.iter().map(|sql| HistoryRecord {
+        sql: sql.clone(), conn_id: String::new(), at: now,
+    }).collect();
+    save_history_records(&records)
+}
+
+/// 重启后恢复的 SQL 标签页会话。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SavedSqlTab {
+    pub conn_id: Option<String>,
+    pub sql: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SessionState {
+    #[serde(default)]
+    pub sql_tabs: Vec<SavedSqlTab>,
+    #[serde(default)]
+    pub active: usize,
+}
+
+pub fn session_path() -> PathBuf {
+    config_dir().join("session.json")
+}
+
+pub fn load_session() -> SessionState {
+    let Ok(text) = fs::read_to_string(session_path()) else {
+        return SessionState::default();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+pub fn save_session(session: &SessionState) -> std::io::Result<()> {
+    let dir = config_dir();
+    fs::create_dir_all(&dir)?;
+    let text = serde_json::to_string_pretty(session)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let path = session_path();
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, text)?;
     #[cfg(unix)]
@@ -307,11 +481,42 @@ pub fn export_connections(
     Ok(bundle.connections.len())
 }
 
-/// Reads an exported bundle. Passwords are stored as plain text (see `export_connections`).
-pub fn load_connection_bundle(path: &Path) -> Result<ConnectionBundle, String> {
+/// 与 `export_connections` 相同，但用口令 + AES-256-GCM 加密整个配置文件。
+pub fn export_connections_encrypted(
+    path: &Path,
+    connections: &[ConnectionProfile],
+    groups: &[Vec<String>],
+    passphrase: &str,
+) -> std::io::Result<usize> {
+    let bundle = ConnectionBundle {
+        version: 1,
+        connections: connections.to_vec(),
+        groups: groups.to_vec(),
+    };
+    let json = serde_json::to_string_pretty(&bundle)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let text = crate::crypto::encrypt_with_passphrase(&json, passphrase)
+        .map_err(std::io::Error::other)?;
+    fs::write(path, text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(bundle.connections.len())
+}
+
+/// Reads an exported bundle, transparently decrypting AES-GCM bundles with `passphrase`.
+pub fn load_connection_bundle(path: &Path, passphrase: Option<&str>) -> Result<ConnectionBundle, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("无法读取文件: {e}"))?;
+    let json = if text.trim().starts_with(crate::crypto::ENCRYPTED_HEADER) {
+        let pass = passphrase.ok_or_else(|| "这是加密配置文件，请输入解密口令".to_string())?;
+        crate::crypto::decrypt_with_passphrase(&text, pass)?
+    } else {
+        text
+    };
     let bundle: ConnectionBundle =
-        serde_json::from_str(&text).map_err(|e| format!("不是有效的连接配置文件: {e}"))?;
+        serde_json::from_str(&json).map_err(|e| format!("不是有效的连接配置文件: {e}"))?;
     Ok(bundle)
 }
 
@@ -331,7 +536,7 @@ pub fn load_config_report() -> (AppConfig, LoadReport) {
     let Ok(text) = fs::read_to_string(&path) else {
         return (AppConfig::default(), report);
     };
-    let cfg: AppConfig = match serde_json::from_str(&text) {
+    let mut cfg: AppConfig = match serde_json::from_str(&text) {
         Ok(cfg) => cfg,
         Err(e) => {
             // Never let a later save overwrite the user's connections with defaults:
@@ -344,7 +549,31 @@ pub fn load_config_report() -> (AppConfig, LoadReport) {
             AppConfig::default()
         }
     };
+    decrypt_config_passwords(&mut cfg, &mut report);
     (cfg, report)
+}
+
+/// 把磁盘上的 `*_enc` 字段解密回运行时密码字段。
+fn decrypt_config_passwords(cfg: &mut AppConfig, report: &mut LoadReport) {
+    for conn in &mut cfg.connections {
+        for (enc, plain, field) in [
+            (&conn.password_enc, &mut conn.password, "password"),
+            (&conn.ssh_password_enc, &mut conn.ssh_password, "ssh_password"),
+        ] {
+            if let Some(token) = enc.as_deref().filter(|s| !s.is_empty()) {
+                match crate::crypto::decrypt_local(token) {
+                    Ok(value) => *plain = value,
+                    Err(e) => {
+                        report.broken_error = Some(format!(
+                            "连接「{}」的 {field} 解密失败：{e}", conn.name
+                        ));
+                    }
+                }
+            }
+        }
+        conn.password_enc = None;
+        conn.ssh_password_enc = None;
+    }
 }
 
 pub fn load_config() -> AppConfig {
@@ -363,7 +592,26 @@ fn unix_secs() -> String {
 pub fn save_config(cfg: &AppConfig) -> std::io::Result<()> {
     let dir = config_dir();
     fs::create_dir_all(&dir)?;
-    let text = serde_json::to_string_pretty(cfg)
+    let mut disk = cfg.clone();
+    if cfg.settings.encrypt_passwords {
+        for conn in &mut disk.connections {
+            conn.password_enc = if conn.password.is_empty() {
+                None
+            } else {
+                Some(crate::crypto::encrypt_local(&conn.password)
+                    .map_err(std::io::Error::other)?)
+            };
+            conn.ssh_password_enc = if conn.ssh_password.is_empty() {
+                None
+            } else {
+                Some(crate::crypto::encrypt_local(&conn.ssh_password)
+                    .map_err(std::io::Error::other)?)
+            };
+            conn.password.clear();
+            conn.ssh_password.clear();
+        }
+    }
+    let text = serde_json::to_string_pretty(&disk)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     // Write then rename so an interrupted save can never leave a half-written config,
     // which would otherwise be treated as corrupt on the next start.
@@ -415,9 +663,28 @@ mod tests {
         assert_eq!(export_connections(&path, &conns, &[vec!["生产".into()]]).unwrap(), 1);
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.contains("秘密-pass"));
-        let loaded = load_connection_bundle(&path).unwrap();
+        let loaded = load_connection_bundle(&path, None).unwrap();
         assert_eq!(loaded.connections[0].password, "秘密-pass");
         assert_eq!(loaded.groups, vec![vec!["生产".to_string()]]);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn encrypted_connection_bundle_roundtrip() {
+        let path = std::env::temp_dir().join(format!(
+            "rustdb-wb-enc-{}-{}.json", std::process::id(), unix_secs()
+        ));
+        let conns = vec![ConnectionProfile {
+            id: "c1".into(), name: "加密连接".into(), password: "top-secret".into(), ..Default::default()
+        }];
+        assert_eq!(export_connections_encrypted(&path, &conns, &[], "pass").unwrap(), 1);
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.starts_with(crate::crypto::ENCRYPTED_HEADER));
+        assert!(!raw.contains("top-secret"));
+        assert!(load_connection_bundle(&path, None).is_err());
+        assert!(load_connection_bundle(&path, Some("wrong")).is_err());
+        let loaded = load_connection_bundle(&path, Some("pass")).unwrap();
+        assert_eq!(loaded.connections[0].password, "top-secret");
         let _ = fs::remove_file(&path);
     }
 

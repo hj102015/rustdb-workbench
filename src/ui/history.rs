@@ -1,38 +1,95 @@
-//! 查询历史面板。
+//! 查询历史面板：关键字搜索、按连接筛选与一键恢复到编辑器。
 
-use cpui::{Ui};
+use cpui::Ui;
 
-use crate::app::{Workbench};
+use crate::app::Workbench;
+
+fn connection_name(wb: &Workbench, id: &str) -> String {
+    if id.is_empty() {
+        return "未指定连接".into();
+    }
+    wb.config.connections.iter()
+        .find(|c| c.id == id)
+        .map(|c| c.name.clone())
+        .unwrap_or_else(|| "已删除连接".into())
+}
+
+fn format_time(secs: u64) -> String {
+    if secs == 0 {
+        return String::new();
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let age = now.saturating_sub(secs);
+    if age < 60 { "刚刚".into() }
+    else if age < 3600 { format!("{} 分钟前", age / 60) }
+    else if age < 86400 { format!("{} 小时前", age / 3600) }
+    else { format!("{} 天前", age / 86400) }
+}
 
 pub fn history(wb: &mut Workbench, ui: &mut Ui<'_>) {
-    let items = wb.history.clone();
+    let items = wb.history_records.clone();
+    let keyword = wb.history_search.trim().to_ascii_lowercase();
+    let filter = wb.history_conn_filter.clone();
+    let mut conn_options: Vec<(String, String)> = vec![("".into(), "全部连接".into())];
+    for c in &wb.config.connections {
+        conn_options.push((c.id.clone(), c.name.clone()));
+    }
+    let shown: Vec<(usize, &crate::config::HistoryRecord)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            let conn_ok = match filter.as_str() {
+                "" => true,
+                "__current__" => wb.active_conn_id().is_none_or(|id| r.conn_id == id),
+                other => r.conn_id == other,
+            };
+            let kw_ok = keyword.is_empty() || r.sql.to_ascii_lowercase().contains(&keyword);
+            conn_ok && kw_ok
+        })
+        .collect();
+
     ui.column().w_fill().h_fill().gap(8).p(12).children(|ui| {
         ui.row().w_fill().gap(8).children(|ui| {
             ui.heading("查询历史");
+            ui.text(format!("{} / {} 条", shown.len(), items.len())).text_sm().muted();
             ui.spacer();
             if ui.button("清空历史").small().clicked() {
                 wb.history.clear();
+                wb.history_records.clear();
                 wb.save_history();
             }
         });
-        if items.is_empty() {
-            ui.empty("暂无查询记录").description("执行过的 SQL 会显示在这里");
+        ui.row().w_fill().gap(8).children(|ui| {
+            ui.text_input(&mut wb.history_search).placeholder("搜索 SQL 关键字…").w_fill();
+            ui.select(&mut wb.history_conn_filter, &conn_options).w(180);
+        });
+        if shown.is_empty() {
+            ui.empty("没有匹配的历史记录").description("执行过的 SQL 会显示在这里");
         } else {
             ui.scroll().w_fill().h_fill().children(|ui| {
-                for (i, sql) in items.iter().enumerate() {
+                for (i, rec) in shown {
                     ui.key(i, |ui| {
                         ui.card().w_fill().children(|ui| {
                             ui.column().w_fill().gap(6).p(10).children(|ui| {
-                                ui.text(format!("#{}", i + 1)).text_sm().muted();
-                                ui.text(sql).mono().selectable();
-                                ui.row().gap(8).children(|ui| {
+                                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                    ui.text(format!("#{}", i + 1)).text_sm().muted();
+                                    ui.text(connection_name(wb, &rec.conn_id)).text_sm().muted();
+                                    let ts = format_time(rec.at);
+                                    if !ts.is_empty() {
+                                        ui.text(ts).text_sm().muted();
+                                    }
+                                    ui.spacer();
                                     if ui.button("复制到编辑器").small().clicked() {
-                                        wb.open_sql_tab(wb.active_conn_id(), sql.clone());
+                                        wb.open_sql_tab(wb.active_conn_id(), rec.sql.clone());
                                     }
                                     if ui.button("复制 SQL").small().clicked() {
-                                        ui.copy_text(sql);
+                                        ui.copy_text(&rec.sql);
                                     }
                                 });
+                                ui.text(&rec.sql).mono().selectable();
                             });
                         });
                     });

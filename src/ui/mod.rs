@@ -8,6 +8,7 @@ pub mod er_diagram;
 pub mod import_dialog;
 pub mod object_browser;
 pub mod plan_view;
+pub mod result_compare;
 pub mod settings;
 pub mod sidebar;
 pub mod source_view;

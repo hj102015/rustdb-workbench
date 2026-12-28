@@ -24,12 +24,21 @@ enum TreeAction {
     ErDiagram(DbNode),
     ViewSource(DbNode),
     EditSource(DbNode),
+    ObjectDdl(DbNode),
+    BatchConnect(Vec<String>),
+    BatchDisconnect(Vec<String>),
+    MoveGroup(String),
     Activate(DbNode),
     ExpandNode(String),
     RefreshNode(String),
 }
 
 pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    ui.tabs(&mut wb.sidebar_tab, &[(0, "对象浏览器"), (1, "SQL 文件库")]);
+    if wb.sidebar_tab == 1 {
+        render_sql_library(wb, ui);
+        return;
+    }
     ui.column().w_fill().h_fill().children(|ui| {
         ui.row().w_fill().gap(6).px(8).py(6).children(|ui| {
             ui.text_input(&mut wb.tree_search).placeholder("搜索连接 / 表…");
@@ -64,21 +73,72 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
             .cloned()
             .collect();
 
+        let decor: std::collections::HashMap<String, String> = wb.config.connections.iter()
+            .map(|c| (c.id.clone(), connection_decor(c)))
+            .collect();
         let mut actions: Vec<TreeAction> = Vec::new();
         ui.scroll().w_fill().h_fill().children(|ui| {
             let mut selected = wb.selected_node.clone();
             let mut expanded = wb.expanded.clone();
+            let mut multi = wb.selected_nodes.clone();
             if !keyword.is_empty() {
                 expand_matches(&visible, &keyword, &mut expanded);
             }
-            ui.tree(&mut selected).expanded(&mut expanded).children(|tree| {
+            ui.tree(&mut selected).expanded(&mut expanded).selection(&mut multi).children(|tree| {
                 for node in &visible {
-                    declare_node(tree, node, &keyword, &mut actions);
+                    declare_node(tree, node, &keyword, &decor, &mut actions);
                 }
             });
             wb.selected_node = selected;
             wb.expanded = expanded;
+            wb.selected_nodes = multi;
         });
+
+        // 多选连接批量操作 / 移动到分组
+        let conn_ids: Vec<String> = wb.selected_nodes.iter()
+            .filter_map(|id| id.strip_prefix("conn:").map(str::to_string))
+            .filter(|id| wb.config.connections.iter().any(|c| &c.id == id))
+            .collect();
+        if conn_ids.len() > 1 {
+            ui.row().w_fill().gap(6).px(8).py(3).items_center().children(|ui| {
+                ui.text(format!("已选 {} 个连接", conn_ids.len())).text_sm();
+                if ui.button("批量连接").small().clicked() {
+                    actions.push(TreeAction::BatchConnect(conn_ids.clone()));
+                }
+                if ui.button("批量断开").small().clicked() {
+                    actions.push(TreeAction::BatchDisconnect(conn_ids.clone()));
+                }
+                if ui.button("移动到分组…").small().clicked() {
+                    wb.move_group_conn = Some(conn_ids.join(","));
+                    wb.move_group_text = wb.group_options().first()
+                        .map(|(_, label)| label.clone()).unwrap_or_default();
+                }
+                if ui.button("清空选择").small().clicked() {
+                    wb.selected_nodes.clear();
+                }
+            });
+        }
+        if let Some(targets) = wb.move_group_conn.clone() {
+            ui.row().w_fill().gap(6).px(8).py(3).items_center().children(|ui| {
+                ui.text("分组").text_sm().muted().w(40);
+                ui.text_input(&mut wb.move_group_text).placeholder("用 / 分隔层级").w_fill();
+                let opts = wb.group_options();
+                let mut chosen: Vec<String> = Vec::new();
+                if ui.select(&mut chosen, &opts).w(90).small().changed() && !chosen.is_empty() {
+                    wb.move_group_text = crate::config::join_group_path(&chosen);
+                }
+                if ui.button("移动").primary().small().clicked() {
+                    let group = crate::config::split_group_path(&wb.move_group_text);
+                    for id in targets.split(',') {
+                        wb.move_connection_to_group(id, group.clone());
+                    }
+                    wb.move_group_conn = None;
+                }
+                if ui.button("取消").small().clicked() {
+                    wb.move_group_conn = None;
+                }
+            });
+        }
 
         for id in wb.expanded.clone() {
             let Some(node) = find_node(&wb.nodes, &id) else { continue };
@@ -185,6 +245,35 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 TreeAction::ViewSource(node) => {
                     wb.open_source_tab(&node);
                 }
+                TreeAction::BatchConnect(ids) => {
+                    for id in ids {
+                        if let Some(profile) = wb.config.connections.iter().find(|c| c.id == id).cloned() {
+                            wb.connect_profile(&profile);
+                        }
+                    }
+                }
+                TreeAction::BatchDisconnect(ids) => {
+                    for id in ids {
+                        wb.disconnect_profile(&id);
+                    }
+                }
+                TreeAction::MoveGroup(id) => {
+                    wb.move_group_conn = Some(id);
+                    wb.move_group_text = wb.group_options().first()
+                        .map(|(_, label)| label.clone()).unwrap_or_default();
+                }
+                TreeAction::ObjectDdl(node) => {
+                    wb.object_ddl = Some(crate::model::ObjectDdlDialog {
+                        conn_id: node.conn_id.clone(),
+                        catalog: node.catalog.clone(),
+                        schema: node.schema.clone(),
+                        kind_idx: 0,
+                        name: String::new(),
+                        mode: 0,
+                        trigger_action_idx: 0,
+                    });
+                    ui.open_dialog("object-ddl");
+                }
                 TreeAction::EditSource(node) => {
                     wb.open_source_tab(&node);
                     if let Some(tab) = wb.tabs.iter()
@@ -218,10 +307,30 @@ fn find_node<'a>(nodes: &'a [DbNode], id: &str) -> Option<&'a DbNode> {
     None
 }
 
+fn connection_decor(c: &crate::config::ConnectionProfile) -> String {
+    let dot = match c.color.as_str() {
+        "#2563eb" => "🔵",
+        "#0891b2" => "🩵",
+        "#16a34a" => "🟢",
+        "#ea580c" => "🟠",
+        "#e11d48" => "🔴",
+        "#7c3aed" => "🟣",
+        "#64748b" => "⚪",
+        _ => "",
+    };
+    let remark = if c.remark.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", c.remark.trim().chars().take(24).collect::<String>())
+    };
+    format!("{dot}{remark}")
+}
+
 fn declare_node(
     tree: &mut cpui::TreeUi<'_, '_, String>,
     node: &DbNode,
     keyword: &str,
+    decor: &std::collections::HashMap<String, String>,
     actions: &mut Vec<TreeAction>,
 ) {
     let matches_self = keyword.is_empty()
@@ -240,7 +349,11 @@ fn declare_node(
     }
     let icon = icon_for(node.kind);
     let value = node.id.clone();
-    let label = node.label.clone();
+    let label = if node.kind == NodeKind::Connection {
+        format!("{}{}", node.label, decor.get(&node.conn_id).map(String::as_str).unwrap_or(""))
+    } else {
+        node.label.clone()
+    };
     // Declare lazy-loading nodes as branches even before their children arrive,
     // otherwise CPUI renders them as leaves with no arrow to expand.
     let resp = if is_branch(node.kind) {
@@ -248,7 +361,7 @@ fn declare_node(
             .icon(icon)
             .children(|tree| {
                 for child in children {
-                    declare_node(tree, child, keyword, actions);
+                    declare_node(tree, child, keyword, decor, actions);
                 }
             })
     } else {
@@ -288,12 +401,18 @@ fn declare_node(
                 if ui.menu_item("新建查询").icon(IconName::FileCode).clicked() {
                     actions.push(TreeAction::NewQuery(conn_id.clone()));
                 }
+                if ui.menu_item("新建数据库 / 对象…").icon(IconName::Plus).clicked() {
+                    actions.push(TreeAction::ObjectDdl(node.clone()));
+                }
                 if ui.menu_item("刷新").icon(IconName::Refresh).clicked() {
                     actions.push(TreeAction::Refresh(conn_id.clone()));
                 }
                 ui.menu_separator();
                 if ui.menu_item("编辑连接…").icon(IconName::Edit).clicked() {
                     actions.push(TreeAction::Edit(conn_id.clone()));
+                }
+                if ui.menu_item("移动到分组…").icon(IconName::Folder).clicked() {
+                    actions.push(TreeAction::MoveGroup(conn_id.clone()));
                 }
                 if ui.menu_item("删除连接").icon(IconName::Trash).danger().clicked() {
                     actions.push(TreeAction::Delete(conn_id.clone()));
@@ -328,7 +447,10 @@ fn declare_node(
                     actions.push(TreeAction::ViewSource(n.clone()));
                 }
                 if ui.menu_item("在 SQL 编辑器中编辑").icon(IconName::Wrench).clicked() {
-                    actions.push(TreeAction::EditSource(n));
+                    actions.push(TreeAction::EditSource(n.clone()));
+                }
+                if ui.menu_item("删除 / 触发器管理…").icon(IconName::Trash).clicked() {
+                    actions.push(TreeAction::ObjectDdl(n));
                 }
             }
             NodeKind::Catalog | NodeKind::Schema => {
@@ -343,6 +465,9 @@ fn declare_node(
                 }
                 if ui.menu_item("新建表…").icon(IconName::Plus).clicked() {
                     actions.push(TreeAction::NewTable(node.clone()));
+                }
+                if ui.menu_item("新建库 / Schema / 视图 / 例程…").icon(IconName::Plus).clicked() {
+                    actions.push(TreeAction::ObjectDdl(node.clone()));
                 }
                 if ui.menu_item("导出 SQL…").icon(IconName::Save).clicked() {
                     actions.push(TreeAction::ExportSql(node.clone()));
@@ -391,6 +516,75 @@ fn is_branch(kind: NodeKind) -> bool {
         kind,
         NodeKind::Group | NodeKind::Connection | NodeKind::Catalog | NodeKind::Schema
     )
+}
+
+fn render_sql_library(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    let dir = wb.config.settings.sql_library_dir.clone();
+    let path = std::path::PathBuf::from(&dir);
+    if dir.is_empty() || !path.is_dir() {
+        wb.sql_library_cache.clear();
+    } else {
+        let current = wb.sql_library_cache.first()
+            .and_then(|p| p.parent().map(std::path::PathBuf::from))
+            .unwrap_or_default();
+        if current != path {
+            wb.sql_library_cache = crate::util::sql_library::list_sql_files(&path);
+        }
+    }
+    let keyword = wb.sql_library_search.trim().to_ascii_lowercase();
+    let files: Vec<std::path::PathBuf> = wb.sql_library_cache.iter()
+        .filter(|p| keyword.is_empty() || p.to_string_lossy().to_ascii_lowercase().contains(&keyword))
+        .cloned()
+        .collect();
+
+    ui.column().w_fill().h_fill().gap(6).children(|ui| {
+        ui.row().w_fill().gap(6).px(8).py(6).children(|ui| {
+            ui.text("SQL 文件库").font_bold();
+            ui.spacer();
+            if !dir.is_empty() && ui.button("刷新").icon(IconName::Refresh).ghost().small().clicked() {
+                wb.sql_library_cache = crate::util::sql_library::list_sql_files(&path);
+            }
+        });
+        ui.row().w_fill().gap(6).px(8).py(2).children(|ui| {
+            ui.text_input(&mut wb.config.settings.sql_library_dir)
+                .placeholder("设置 → SQL 文件库目录").w_fill();
+            if ui.button("应用").small().clicked() {
+                wb.sql_library_cache = crate::util::sql_library::list_sql_files(
+                    std::path::Path::new(&wb.config.settings.sql_library_dir));
+                wb.persist();
+            }
+        });
+        ui.row().w_fill().gap(6).px(8).py(2).children(|ui| {
+            ui.text_input(&mut wb.sql_library_search).placeholder("搜索脚本文件…");
+        });
+        if dir.is_empty() {
+            ui.empty("尚未启用 SQL 文件库")
+                .description("在「设置 → 通用偏好」填写 .sql 脚本目录，或从上方直接输入路径");
+        } else if !path.is_dir() {
+            ui.empty("目录不存在")
+                .description("请检查 SQL 文件库目录路径");
+        } else {
+            ui.scroll().w_fill().h_fill().children(|ui| {
+                for (i, file) in files.iter().enumerate() {
+                    let name = crate::util::sql_library::display_name(&path, file);
+                    ui.key(i, |ui| {
+                        if ui.button(&name).ghost().small().w_fill().clicked() {
+                            match std::fs::read_to_string(file) {
+                                Ok(sql) => {
+                                    wb.open_sql_tab(wb.active_conn_id(), sql);
+                                    wb.status = format!("已打开 SQL 文件 {}", name);
+                                }
+                                Err(e) => wb.toast = Some((format!("读取 {} 失败: {e}", name), true)),
+                            }
+                        }
+                    });
+                }
+                if files.is_empty() {
+                    ui.text("没有匹配的 .sql 文件").text_sm().muted();
+                }
+            });
+        }
+    });
 }
 
 fn icon_for(kind: NodeKind) -> IconName {

@@ -18,6 +18,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     let mut selected_row = editor.selected_row;
     let status = editor.status.clone();
     let result = editor.result.clone();
+    let last_sql = editor.last_sql.clone();
     let mut completion_open = editor.completion_open;
     let mut completion_selected = editor.completion_selected;
     let mut completion_count = editor.completion_count;
@@ -30,6 +31,8 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     let mut snippet_filter = editor.snippet_filter.clone();
     let mut lint_open = editor.lint_open;
     let mut issues = editor.issues.clone();
+    let mut pinned_results = editor.pinned_results.clone();
+    let mut compare_open = editor.compare_open;
     let mut open_requested = false;
     let mut pending_snippet: Option<usize> = None;
     let snippets = wb.snippets.clone();
@@ -165,6 +168,23 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                             e.result = None;
                             e.status = "就绪".into();
                         }
+                    }
+                }
+                if let Some(res) = result.as_ref() {
+                    if ui.button("固定结果").icon(IconName::Save).small().ghost().clicked() {
+                        let label = format!("运行 #{}", pinned_results.len() + 1);
+                        pinned_results.push(crate::model::PinnedResult {
+                            label,
+                            sql: last_sql.clone(),
+                            result: res.clone(),
+                        });
+                        if pinned_results.len() > 10 {
+                            pinned_results.remove(0);
+                        }
+                        wb.toast = Some((format!("已固定结果（共 {} 条快照）", pinned_results.len()), false));
+                    }
+                    if pinned_results.len() >= 2 && ui.button("结果对比").small().ghost().clicked() {
+                        compare_open = true;
                     }
                 }
                 ui.spacer();
@@ -488,6 +508,63 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
             e.snippet_filter = snippet_filter;
             e.lint_open = lint_open;
             e.issues = issues;
+            e.pinned_results = pinned_results.clone();
+            e.compare_open = compare_open;
+        }
+    }
+
+    if compare_open {
+        if !ui.is_dialog_open("result-compare") {
+            ui.open_dialog("result-compare");
+        }
+        let mut left_idx = 0usize;
+        let mut right_idx = pinned_results.len().saturating_sub(1);
+        let mut cancel = false;
+        let opts: Vec<(usize, String)> = pinned_results.iter().enumerate()
+            .map(|(i, p)| (i, format!("{} · {} 行", p.label,
+                p.result.first_grid().map(|b| b.rows.len()).unwrap_or(0))))
+            .collect();
+        ui.dialog("result-compare").title("选择两次运行结果进行对比").children(|ui| {
+            ui.column().w_fill().gap(10).children(|ui| {
+                ui.row().w_fill().gap(8).children(|ui| {
+                    ui.text("左侧（基准）").w(100);
+                    ui.select(&mut left_idx, &opts).w_fill();
+                });
+                ui.row().w_fill().gap(8).children(|ui| {
+                    ui.text("右侧（对照）").w(100);
+                    ui.select(&mut right_idx, &opts).w_fill();
+                });
+                ui.row().w_fill().gap(8).children(|ui| {
+                    ui.spacer();
+                    if ui.button("取消").small().clicked() { cancel = true; }
+                    if ui.button("开始对比").primary().small().clicked() {
+                        if let (Some(l), Some(r)) = (pinned_results.get(left_idx), pinned_results.get(right_idx)) {
+                            let cmp = crate::model::ResultCompareTab {
+                                left: l.clone(), right: r.clone(), sub_tab: 0,
+                            };
+                            wb.open_or_focus_tab(
+                                |_k| false,
+                                |id| crate::model::Tab::new(id, format!("结果对比 · {} vs {}", l.label, r.label),
+                                    crate::model::TabKind::ResultCompare(cmp)),
+                            );
+                            if let Some(t) = wb.tabs.iter_mut().find(|t| t.id == tab_id) {
+                                if let TabKind::SqlEditor(e) = &mut t.kind {
+                                    e.compare_open = false;
+                                }
+                            }
+                            ui.close_dialog("result-compare");
+                        }
+                    }
+                });
+            });
+        });
+        if cancel {
+            ui.close_dialog("result-compare");
+            if let Some(t) = wb.tabs.iter_mut().find(|t| t.id == tab_id) {
+                if let TabKind::SqlEditor(e) = &mut t.kind {
+                    e.compare_open = false;
+                }
+            }
         }
     }
 }
@@ -519,6 +596,8 @@ fn render_raw_result(
         let rows: Vec<super::data_grid::GridRow> = (0..block.rows.len())
             .map(super::data_grid::GridRow::Existing)
             .collect();
+        let all_cols: Vec<usize> = (0..block.columns.len()).collect();
+        let mut selected_rows = std::collections::BTreeSet::new();
         render_grid(
             block,
             &[],
@@ -528,6 +607,9 @@ fn render_raw_result(
             sort,
             selected_row,
             column_widths,
+            &all_cols,
+            0,
+            &mut selected_rows,
             None,
         );
     }

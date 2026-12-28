@@ -29,6 +29,11 @@ impl Workbench {
             json!({ "session": conn_id, "catalog": catalog, "schema": schema, "table": table }),
             PendingAction::DataColumns(tab_id),
         );
+        self.send(
+            "foreignKeys",
+            json!({ "session": conn_id, "catalog": catalog, "schema": schema, "table": table }),
+            PendingAction::DataForeignKeys(tab_id),
+        );
     }
 
     pub fn refresh_data_tab(&mut self, tab_id: usize) {

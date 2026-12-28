@@ -22,6 +22,20 @@ pub fn hex_to_text(hex: &str) -> String {
     }
 }
 
+/// 将常见二进制图像列解码为 CPUI 位图；非可识别图像返回 None。
+fn image_bitmap(view: &crate::model::CellView) -> Option<cpui::Bitmap> {
+    if !view.binary || view.hex_mode {
+        return None;
+    }
+    let kind = crate::ui::data_grid::view::image_kind_from_hex(&view.value)?;
+    let bytes = hex_decode(&view.value)?;
+    match kind {
+        "png" => cpui::Bitmap::from_png(&bytes).ok(),
+        // CPUI 仅启用 png 特性，其他格式仅展示类型与十六进制/文本。
+        _ => None,
+    }
+}
+
 pub fn cell_view_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
     if wb.cell_view.is_some() && !ui.is_dialog_open("cell-value") {
         ui.open_dialog("cell-value");
@@ -62,17 +76,39 @@ pub fn cell_view_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
         .children(|ui| {
             ui.column().w_fill().gap(8).children(|ui| {
                 ui.text(&view.status).text_sm().muted();
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text(format!("{} · {}", view.column, view.column_type)).text_sm().muted();
+                    if !view.column_remark.is_empty() {
+                        ui.text(format!("注释：{}", view.column_remark)).text_sm().muted();
+                    }
+                    ui.spacer();
+                    ui.text(format!("{} 字符", view.length)).text_sm().muted();
+                });
                 if view.binary {
                     ui.row().w_fill().gap(6).children(|ui| {
                         if ui.button("十六进制").small().clicked() { view.hex_mode = true; }
                         if ui.button("UTF-8 文本预览").small().clicked() { view.hex_mode = false; }
+                        if let Some(kind) = view.image_kind {
+                            ui.text(format!("图像：{kind}")).text_sm().muted();
+                        }
                     });
+                } else {
+                    let mut fmt = view.format_json;
+                    if ui.checkbox(&mut fmt, "JSON 格式化").changed() {
+                        view.format_json = fmt;
+                    }
                 }
                 let content = if view.binary && !view.hex_mode {
                     hex_to_text(&view.value)
+                } else if view.format_json {
+                    crate::ui::data_grid::view::format_json_if_valid(&view.value)
                 } else {
                     view.value.clone()
                 };
+                let bitmap = image_bitmap(&view);
+                if let Some(bitmap) = &bitmap {
+                    ui.image(bitmap).w(240).h(240);
+                }
                 let mut shown: String = content.chars().take(200_000).collect();
                 if shown.len() < content.len() {
                     ui.text("内容过长，仅预览前 200000 字符；另存文件会写出完整内容").text_sm().muted();

@@ -93,6 +93,7 @@ pub fn main_area(wb: &mut Workbench, ui: &mut Ui<'_>) {
             TabKind::Settings => settings::render(wb, ui),
             TabKind::Connections => connections::render(wb, ui),
             TabKind::History => history(wb, ui),
+            TabKind::ResultCompare(_) => result_compare::render(wb, active_id, ui),
             TabKind::About => about(wb, ui),
         }
     } else {

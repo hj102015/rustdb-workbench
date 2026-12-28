@@ -24,6 +24,7 @@ impl Workbench {
             selected,
             bundle: None,
             error: None,
+            passphrase: String::new(),
         });
     }
 
@@ -31,8 +32,42 @@ impl Workbench {
         self.conn_io.pending_open = true;
     }
 
+    pub fn begin_external_connection_import(&mut self) {
+        self.conn_io.external_open = true;
+    }
+
+    /// 读取 DBeaver / Navicat / `.env` / docker-compose 配置，转为待确认的连接清单。
+    pub fn load_external_connection_import(&mut self, path: &std::path::Path) {
+        match crate::util::external_connections::parse_external(path) {
+            Ok(bundle) => {
+                let selected = bundle.connections.iter().map(|c| c.id.clone()).collect();
+                let count = bundle.connections.len();
+                self.conn_io.dialog = Some(ConnectionIo {
+                    mode: ConnIoMode::Import,
+                    selected,
+                    bundle: Some(bundle),
+                    error: None,
+                    passphrase: String::new(),
+                });
+                self.status = format!("从 {} 识别出 {count} 个连接，请核对后导入", path.display());
+            }
+            Err(e) => {
+                self.status = e.clone();
+                self.toast = Some((e, true));
+            }
+        }
+    }
+
     pub fn load_connection_import(&mut self, path: &std::path::Path) {
-        match config::load_connection_bundle(path) {
+        self.load_connection_import_with_passphrase(path, None);
+    }
+
+    pub fn load_connection_import_with_passphrase(
+        &mut self,
+        path: &std::path::Path,
+        passphrase: Option<&str>,
+    ) {
+        match config::load_connection_bundle(path, passphrase) {
             Ok(bundle) => {
                 if bundle.connections.is_empty() {
                     self.toast = Some(("该文件不包含任何连接".into(), true));
@@ -45,12 +80,26 @@ impl Workbench {
                     selected,
                     bundle: Some(bundle),
                     error: None,
+                    passphrase: String::new(),
                 });
+                self.conn_io.pending_import_passphrase = None;
                 self.status = format!("已读取 {count} 个连接，请选择要导入的项");
             }
+            Err(e) if e.contains("请输入解密口令") => {
+                self.conn_io.pending_import_passphrase = Some(path.to_path_buf());
+                self.status = "该连接配置文件已加密，请输入解密口令".into();
+            }
             Err(e) => {
-                self.status = e.clone();
-                self.toast = Some((e, true));
+                if e.contains("解密失败") {
+                    // Keep the prompt open so the user can retry with the right passphrase.
+                    self.status = e.clone();
+                    self.toast = Some((e, true));
+                } else {
+                    self.conn_io.pending_import_passphrase = None;
+                    self.conn_io.import_passphrase.clear();
+                    self.status = e.clone();
+                    self.toast = Some((e, true));
+                }
             }
         }
     }
@@ -71,9 +120,18 @@ impl Workbench {
             self.toast = Some(("请至少选择一个连接".into(), true));
             return;
         }
-        match config::export_connections(path, &conns, &self.config.groups) {
+        let encrypted = !io.passphrase.trim().is_empty();
+        let result = if encrypted {
+            config::export_connections_encrypted(path, &conns, &self.config.groups, io.passphrase.trim())
+        } else {
+            config::export_connections(path, &conns, &self.config.groups)
+        };
+        match result {
             Ok(count) => {
-                let msg = format!("已导出 {count} 个连接配置到 {}", path.display());
+                let msg = format!(
+                    "已{}导出 {count} 个连接配置到 {}",
+                    if encrypted { "加密" } else { "" }, path.display()
+                );
                 self.status = msg.clone();
                 self.toast = Some((msg, false));
                 self.conn_io.dialog = None;

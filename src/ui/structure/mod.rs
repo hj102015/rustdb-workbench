@@ -4,6 +4,8 @@
 //! - `render`：界面渲染
 
 mod design;
+pub mod object_dialog;
+pub mod objects;
 mod render;
 #[cfg(test)]
 mod tests;

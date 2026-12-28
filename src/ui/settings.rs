@@ -251,6 +251,10 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     ui.row().gap(8).children(|ui| {
                         ui.text("外观").w(120);
                         ui.select(&mut wb.settings_form.appearance_edit, &options).w(180);
+                        ui.text("主题色板").w(80);
+                        let palettes: Vec<(String, String)> = crate::palette::PALETTES
+                            .iter().map(|p| (p.id.to_string(), p.name.to_string())).collect();
+                        ui.select(&mut wb.settings_form.palette_edit, &palettes).w(160);
                     });
                     ui.row().gap(8).children(|ui| {
                         ui.text("数据网格每页行数").w(120);
@@ -266,17 +270,67 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     );
                     ui.checkbox(
                         &mut wb.settings_form.save_passwords_edit,
-                        "记住密码（密码以明文保存在本地配置文件中）",
+                        "记住密码（关闭后不保存密码）",
                     );
+                    ui.checkbox(
+                        &mut wb.settings_form.encrypt_passwords_edit,
+                        "用本机密钥加密保存密码（AES-256-GCM，密钥文件仅当前用户可读）",
+                    );
+                    ui.checkbox(
+                        &mut wb.settings_form.auto_reconnect_edit,
+                        "断线自动重连并重试失败的请求（不含显式事务）",
+                    );
+                    ui.row().gap(8).children(|ui| {
+                        ui.text("SQL 文件库目录").w(120);
+                        ui.text_input(&mut wb.settings_form.sql_library_edit)
+                            .placeholder("可选：存放 .sql 脚本的目录").w_fill();
+                    });
+                    ui.row().gap(8).children(|ui| {
+                        ui.text("SOCKS5 代理").w(120);
+                        ui.text_input(&mut wb.settings_form.socks_proxy_host_edit)
+                            .placeholder("主机，留空关闭").w(180);
+                        ui.text_input(&mut wb.settings_form.socks_proxy_port_edit).w(80);
+                    });
+                    ui.row().gap(8).children(|ui| {
+                        ui.text("HTTP 代理").w(120);
+                        ui.text_input(&mut wb.settings_form.http_proxy_host_edit)
+                            .placeholder("主机，留空关闭").w(180);
+                        ui.text_input(&mut wb.settings_form.http_proxy_port_edit).w(80);
+                    });
+                    ui.text("代理在创建 Java 桥接进程时生效，修改后会自动重启桥接。TLS 请在每个连接的「启用 TLS」中设置。")
+                        .text_sm().muted();
 
                     if ui.button("保存偏好").small().primary().clicked() {
+                        let old_socks = wb.config.settings.socks_proxy_host.clone();
+                        let old_socks_port = wb.config.settings.socks_proxy_port;
+                        let old_http = wb.config.settings.http_proxy_host.clone();
+                        let old_http_port = wb.config.settings.http_proxy_port;
                         wb.config.settings.appearance = wb.settings_form.appearance_edit.clone();
+                        wb.config.settings.theme_palette = wb.settings_form.palette_edit.clone();
                         wb.config.settings.page_size = wb.settings_form.page_size_edit.parse().unwrap_or(500).clamp(10, 10000);
                         wb.config.settings.query_timeout = wb.settings_form.timeout_edit.parse().unwrap_or(30).clamp(1, 3600);
                         wb.config.settings.confirm_production = wb.settings_form.confirm_production_edit;
                         wb.config.settings.save_passwords = wb.settings_form.save_passwords_edit;
+                        wb.config.settings.encrypt_passwords = wb.settings_form.encrypt_passwords_edit;
+                        wb.config.settings.auto_reconnect = wb.settings_form.auto_reconnect_edit;
+                        wb.config.settings.sql_library_dir = wb.settings_form.sql_library_edit.clone();
+                        wb.config.settings.socks_proxy_host = wb.settings_form.socks_proxy_host_edit.trim().to_string();
+                        wb.config.settings.socks_proxy_port = wb.settings_form.socks_proxy_port_edit.parse().unwrap_or(1080).clamp(1, 65535);
+                        wb.config.settings.http_proxy_host = wb.settings_form.http_proxy_host_edit.trim().to_string();
+                        wb.config.settings.http_proxy_port = wb.settings_form.http_proxy_port_edit.parse().unwrap_or(0).clamp(0, 65535);
                         wb.persist();
-                        wb.toast = Some(("偏好已保存".into(), false));
+                        let proxy_changed = old_socks != wb.config.settings.socks_proxy_host
+                            || old_socks_port != wb.config.settings.socks_proxy_port
+                            || old_http != wb.config.settings.http_proxy_host
+                            || old_http_port != wb.config.settings.http_proxy_port;
+                        if proxy_changed {
+                            wb.restart_bridge();
+                        }
+                        wb.toast = Some((if proxy_changed {
+                            "偏好已保存，代理变更已重启 JDBC 桥接"
+                        } else {
+                            "偏好已保存"
+                        }.into(), false));
                     }
                 });
             });

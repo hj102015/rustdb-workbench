@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use cpui::{App, AppControl, Appearance, Ui};
+use cpui::{App, AppControl, Ui};
 
 use crate::bridge::BridgeClient;
 use crate::bridge::protocol::{BridgeInfo, ColumnInfo, DriverInfo};
@@ -114,6 +114,8 @@ pub struct ConnectionIo {
     pub selected: BTreeSet<String>,
     pub bundle: Option<config::ConnectionBundle>,
     pub error: Option<String>,
+    /// 非空时使用 AES-GCM 加密导出 / 解密导入。
+    pub passphrase: String,
 }
 
 /// 「导出配置 / 导入配置」的整套状态：已打开的对话框加上跨帧的延迟动作。
@@ -124,6 +126,12 @@ pub struct ConnectionIoState {
     pub pending_save: bool,
     /// 文件选择框关闭后，留到下一帧再读取文件。
     pub pending_open: bool,
+    /// Pick a DBeaver / Navicat / .env / docker-compose file to import.
+    pub external_open: bool,
+    /// Encrypted import file awaiting a passphrase.
+    pub pending_import_passphrase: Option<std::path::PathBuf>,
+    /// Draft passphrase for the dialog above (kept across frames).
+    pub import_passphrase: String,
 }
 
 /// Long-running transfer flows keep their state together; see `transfer` for the split.
@@ -138,6 +146,8 @@ pub struct Workbench {
     /// All SSH tunnel state lives here; see `ssh_controller` for why it is not a field soup.
     pub ssh: crate::ssh_controller::SshController,
     pub pending: HashMap<u64, PendingAction>,
+    /// 最近发出的请求，用于断线自动重连后原样重试一次（只保留最近 256 条）。
+    pub request_log: BTreeMap<u64, (String, serde_json::Value, PendingAction, bool)>,
     pub nodes: Vec<DbNode>,
     pub expanded: BTreeSet<String>,
     pub connected: HashSet<String>,
@@ -175,12 +185,27 @@ pub struct Workbench {
     pub snippets: Vec<crate::snippets::Snippet>,
     pub snippet_dialog: Option<crate::model::SnippetDialog>,
     pub cell_view: Option<crate::model::CellView>,
+    pub object_ddl: Option<crate::model::ObjectDdlDialog>,
     pub cell_save_pending: bool,
     pub conn_catalogs: HashMap<String, Vec<String>>,
     pub conn_schemas: HashMap<String, Vec<String>>,
     pub conn_database: HashMap<String, String>,
     /// Query history persisted in `history.json` instead of `config.json`.
     pub history: Vec<String>,
+    /// Structured history (with connection and timestamp), source of truth for `history.json`.
+    pub history_records: Vec<crate::config::HistoryRecord>,
+    pub history_search: String,
+    pub history_conn_filter: String,
+    /// Debounced session snapshot for restoring SQL tabs on restart.
+    pub last_session_snapshot: String,
+    pub last_session_save: Option<std::time::Instant>,
+    /// 0 = 对象浏览器, 1 = SQL 文件库。
+    pub sidebar_tab: usize,
+    pub selected_nodes: BTreeSet<String>,
+    pub move_group_conn: Option<String>,
+    pub move_group_text: String,
+    pub sql_library_search: String,
+    pub sql_library_cache: Vec<std::path::PathBuf>,
     pub conn_io: ConnectionIoState,
     pub transfer: crate::transfer::TransferState,
     pub execute_file_pending: bool,
@@ -279,10 +304,14 @@ impl Workbench {
         // Move history out of config.json the first time this version starts, then keep
         // it in its own file so saving connections never rewrites the history.
         let legacy_history = std::mem::take(&mut config.query_history);
-        let mut history = config::load_history();
+        let mut history_records = config::load_history_records();
+        let mut history = history_records.iter().map(|r| r.sql.clone()).collect::<Vec<_>>();
         if !config::history_path().exists() && !legacy_history.is_empty() {
-            history = legacy_history;
-            let _ = config::save_history(&history);
+            history = legacy_history.clone();
+            history_records = legacy_history.into_iter().map(|sql| crate::config::HistoryRecord {
+                sql, conn_id: String::new(), at: 0,
+            }).collect();
+            let _ = config::save_history_records(&history_records);
             let _ = config::save_config(&config);
         }
         let mut wb = Self {
@@ -290,6 +319,7 @@ impl Workbench {
             bridge: None,
             ssh: crate::ssh_controller::SshController::new(),
             pending: HashMap::new(),
+            request_log: BTreeMap::new(),
             nodes: Vec::new(),
             expanded: BTreeSet::new(),
             connected: HashSet::new(),
@@ -324,11 +354,23 @@ impl Workbench {
             snippets: crate::snippets::load_snippets(),
             snippet_dialog: None,
             cell_view: None,
+            object_ddl: None,
             cell_save_pending: false,
             conn_catalogs: HashMap::new(),
             conn_schemas: HashMap::new(),
             conn_database: HashMap::new(),
             history,
+            history_records,
+            history_search: String::new(),
+            history_conn_filter: String::new(),
+            last_session_snapshot: String::new(),
+            last_session_save: None,
+            sidebar_tab: 0,
+            selected_nodes: BTreeSet::new(),
+            move_group_conn: None,
+            move_group_text: String::new(),
+            sql_library_search: String::new(),
+            sql_library_cache: Vec::new(),
             conn_io: ConnectionIoState::default(),
             transfer: crate::transfer::TransferState::default(),
             execute_file_pending: false,
@@ -342,6 +384,7 @@ impl Workbench {
             shortcut_frame_guard: None,
         };
         wb.rebuild_tree();
+        wb.restore_session();
         if migrated {
             wb.persist();
         }
@@ -379,15 +422,106 @@ impl Workbench {
             || self.pending_close_tabs.is_some()
             || self.confirm_sql_file.is_some()
             || self.tab_manager.is_some()
+            || self.object_ddl.is_some()
             || self.ssh_trust_prompt().is_some()
     }
 
     pub fn persist(&self) {
         let _ = config::save_config(&self.config);
+        self.save_session_state();
     }
 
     pub fn save_history(&self) {
-        let _ = config::save_history(&self.history);
+        let _ = config::save_history_records(&self.history_records);
+    }
+
+    pub fn record_history(&mut self, sql: &str, conn_id: Option<&str>) {
+        let sql = sql.trim();
+        if sql.is_empty() {
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        self.history_records.retain(|r| r.sql != sql);
+        self.history_records.insert(0, crate::config::HistoryRecord {
+            sql: sql.to_string(),
+            conn_id: conn_id.unwrap_or("").to_string(),
+            at: now,
+        });
+        self.history_records.truncate(200);
+        self.history = self.history_records.iter().map(|r| r.sql.clone()).collect();
+        self.save_history();
+    }
+
+    fn session_snapshot(&self) -> String {
+        let mut out = String::new();
+        for tab in &self.tabs {
+            if let TabKind::SqlEditor(e) = &tab.kind {
+                out.push_str(e.conn_id.as_deref().unwrap_or(""));
+                out.push('\u{1f}');
+                out.push_str(&e.sql);
+                out.push('\u{1e}');
+            }
+        }
+        out.push_str(&format!("active:{}", self.active_tab));
+        out
+    }
+
+    pub fn save_session_state(&self) {
+        let sql_tabs: Vec<config::SavedSqlTab> = self.tabs.iter().filter_map(|t| match &t.kind {
+            TabKind::SqlEditor(e) => Some(config::SavedSqlTab {
+                conn_id: e.conn_id.clone(),
+                sql: e.sql.clone(),
+            }),
+            _ => None,
+        }).collect();
+        let session = config::SessionState {
+            sql_tabs,
+            active: self.active_tab,
+        };
+        let _ = config::save_session(&session);
+    }
+
+    /// Restores SQL editor tabs opened in the previous session.
+    fn restore_session(&mut self) {
+        let session = config::load_session();
+        if session.sql_tabs.is_empty() {
+            return;
+        }
+        self.tabs.clear();
+        for saved in session.sql_tabs {
+            let conn_id = saved.conn_id
+                .filter(|id| self.config.connections.iter().any(|c| &c.id == id));
+            let title = match conn_id.as_deref().and_then(|id| self.config.connections.iter().find(|c| c.id == id)) {
+                Some(c) => format!("查询 · {}", c.name),
+                None => format!("SQL 编辑器 {}", self.next_tab_id),
+            };
+            self.tabs.push(Tab::new(
+                self.next_tab_id,
+                title,
+                TabKind::SqlEditor(SqlTab { conn_id, sql: saved.sql, ..SqlTab::default() }),
+            ));
+            self.next_tab_id += 1;
+        }
+        self.active_tab = session.active.min(self.tabs.len().saturating_sub(1));
+        self.last_session_snapshot = self.session_snapshot();
+    }
+
+    /// Debounced persistence of SQL tab contents (textarea edits do not call `persist`).
+    pub fn maybe_save_session(&mut self) {
+        let snapshot = self.session_snapshot();
+        if snapshot == self.last_session_snapshot {
+            return;
+        }
+        let due = self.last_session_save
+            .is_none_or(|t| t.elapsed().as_secs() >= 3);
+        if due {
+            self.save_session_state();
+            self.last_session_snapshot = snapshot;
+            self.last_session_save = Some(std::time::Instant::now());
+        }
     }
 }
 
@@ -410,12 +544,7 @@ impl App for Workbench {
             crate::shortcuts::dispatch(self, ui);
         }
 
-        let appearance = match self.config.settings.appearance.as_str() {
-            "light" => Appearance::Light,
-            "dark" => Appearance::Dark,
-            _ => Appearance::System,
-        };
-        ui.set_appearance(appearance);
+        crate::palette::apply_to_ui(&self.config.settings, ui);
 
         if let Some((text, danger)) = self.toast.take() {
             let toast = ui.toast(text);
@@ -438,6 +567,7 @@ impl App for Workbench {
         self.sidebar_width = sidebar_width;
 
         ui::dialogs(self, ui);
+        self.maybe_save_session();
     }
 
     fn update(&mut self, app: &mut AppControl<'_>) {

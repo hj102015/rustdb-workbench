@@ -34,7 +34,7 @@ fn decode<T: serde::de::DeserializeOwned>(data: Value, what: &str) -> Option<T> 
 impl Workbench {
     pub(super) fn handle_response(&mut self, resp: crate::bridge::protocol::Response, action: PendingAction) {
         if !resp.ok {
-            let msg = resp.error.unwrap_or_else(|| "未知错误".into());
+            let msg = resp.error.as_deref().unwrap_or("未知错误").to_string();
             let full = match (&resp.sql_state, resp.vendor_code) {
                 (Some(state), Some(code)) => format!("[{state}/{code}] {msg}"),
                 (Some(state), None) => format!("[{state}] {msg}"),
@@ -47,6 +47,7 @@ impl Workbench {
                 "请求 #{} 失败 ({:?}): {full}",
                 resp.id, action
             ));
+            self.maybe_auto_reconnect(&resp, &action, &full);
             if matches!(action, PendingAction::ImportBatch) {
                 if let Some(dlg) = self.transfer.import.as_mut() {
                     dlg.stage = ImportStage::Done;
@@ -342,6 +343,14 @@ impl Workbench {
                     self.column_cache.insert(table, cols);
                 }
             }
+            PendingAction::DataForeignKeys(tab_id) => {
+                let fks = parse_list::<ForeignKeyInfo>(&resp.data);
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if let TabKind::DataGrid(ref mut grid) = tab.kind {
+                        grid.foreign_keys = fks;
+                    }
+                }
+            }
             PendingAction::CompletionColumns(table) => {
                 let cols = parse_list::<ColumnInfo>(&resp.data);
                 self.column_cache.insert(table, cols);
@@ -370,11 +379,11 @@ impl Workbench {
                     None
                 };
                 if let Some(sql) = sql {
-                    if !sql.trim().is_empty() {
-                        self.history.insert(0, sql);
-                        self.history.truncate(200);
-                        self.save_history();
-                    }
+                    let conn_id = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| match &t.kind {
+                        TabKind::SqlEditor(e) => e.conn_id.clone(),
+                        _ => None,
+                    });
+                    self.record_history(&sql, conn_id.as_deref());
                 }
                 self.status = format!("SQL 执行完成（{secs:.2}s）");
             }
@@ -489,6 +498,14 @@ impl Workbench {
                     view.binary = resp.data.get("binary").and_then(Value::as_bool).unwrap_or(false);
                     view.length = resp.data.get("length").and_then(Value::as_u64).unwrap_or(0) as usize;
                     view.hex_mode = view.binary;
+                    if view.binary {
+                        view.image_kind = crate::ui::data_grid::view::image_kind_from_hex(&view.value);
+                    }
+                    view.column_remark = self.column_cache
+                        .get(&view.table.to_ascii_lowercase())
+                        .and_then(|cols| cols.iter().find(|c| c.name.eq_ignore_ascii_case(&view.column)))
+                        .map(|c| c.remark.clone())
+                        .unwrap_or_default();
                     view.loading = false;
                     view.status = if view.binary {
                         format!("二进制字段 · {} 字节", view.length)
