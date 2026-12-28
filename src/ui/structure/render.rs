@@ -4,7 +4,7 @@ use super::design::*;
 
 use crate::app::Workbench;
 
-use cpui::{IconName, Shortcut, TableColumn, Ui};
+use cpui::{IconName, TableColumn, Ui};
 
 use crate::model::{ColumnEditMode, ColumnEditor, DbNode, MutationContext, NodeKind, TabKind};
 use crate::util::{self, format_type};
@@ -43,7 +43,8 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         .find_node_for_table(&conn_id, &catalog, &schema, &table)
         .and_then(|n| wb.parent_node_id(&n.id))
         .unwrap_or_default();
-    let save_pressed = ui.shortcut_pressed(Shortcut::command('s')) && column_editor.is_none();
+    let save_pressed =
+        ui.shortcut_pressed(crate::shortcuts::save_edits_key()) && column_editor.is_none();
     let mut save_design = false;
     let mut save_sql = false;
 

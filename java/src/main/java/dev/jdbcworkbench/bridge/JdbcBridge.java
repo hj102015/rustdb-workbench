@@ -55,7 +55,7 @@ import java.util.jar.JarFile;
 public final class JdbcBridge {
 
     /** Must match `version` in Cargo.toml; `bridge_version_matches_crate` guards the pair. */
-    private static final String BRIDGE_VERSION = "0.1.4";
+    private static final String BRIDGE_VERSION = "1.0.0";
     private static final PrintStream OUT = protocolOut();
 
     private static PrintStream protocolOut() {

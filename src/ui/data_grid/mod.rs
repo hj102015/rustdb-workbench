@@ -12,7 +12,7 @@ pub use render::render;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cpui::{IconName, Key, Shortcut, Sort, SortDirection, TableColumn, TableResponse, Ui};
+use cpui::{IconName, Key, Sort, SortDirection, TableColumn, TableResponse, Ui};
 
 use crate::app::{DataReloadRequest, Workbench};
 use crate::bridge::protocol::{ColumnMeta, ResultSetBlock};

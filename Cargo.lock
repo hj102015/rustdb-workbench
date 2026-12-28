@@ -2996,7 +2996,7 @@ dependencies = [
 
 [[package]]
 name = "rustdb-workbench"
-version = "0.1.4"
+version = "1.0.0"
 dependencies = [
  "calamine",
  "cpui",

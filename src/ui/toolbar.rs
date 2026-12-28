@@ -241,9 +241,10 @@ pub fn run_active_sql(wb: &mut Workbench) {
 }
 
 pub fn run_active_sql_ex(wb: &mut Workbench, explain: bool) {
-    let tab_id = wb.tabs.get(wb.active_tab).map(|t| t.id);
-    let Some(tab_id) = tab_id else { return };
-    let sql = match wb.tabs.get(tab_id) {
+    // `active_tab` is a position, while `send_sql` and the responses address tabs by id:
+    // resolve the tab by id, or a tab whose id differs from its position would be skipped.
+    let Some(tab_id) = wb.active_tab_id() else { return };
+    let sql = match wb.tabs.iter().find(|t| t.id == tab_id) {
         Some(t) => match &t.kind {
             TabKind::SqlEditor(e) => e.sql.clone(),
             _ => return,

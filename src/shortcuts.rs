@@ -164,17 +164,6 @@ pub fn default_bindings() -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Effective bindings: defaults overridden by the user's saved settings.
-pub fn bindings(settings: &Settings) -> BTreeMap<String, String> {
-    let mut out = default_bindings();
-    for (id, value) in &settings.keybindings {
-        if out.contains_key(id) {
-            out.insert(id.clone(), value.clone());
-        }
-    }
-    out
-}
-
 /// Parsed shortcut for `action`, or `None` when disabled or invalid.
 pub fn shortcut(settings: &Settings, action: Action) -> Option<Shortcut> {
     let text = settings
@@ -195,18 +184,49 @@ pub fn display(settings: &Settings, action: Action) -> String {
         .unwrap_or_else(|| "未设置".into())
 }
 
-/// A capture is usable when it has a modifier (Ctrl/Cmd/Alt/Shift) or is a function key.
-/// Plain letters would prevent typing in SQL editors and input fields.
+/// Whether `s` is one of the editing combinations a focused text input handles itself: select
+/// all, copy, cut, paste, undo and redo. [`dispatch`] runs a binding without asking whether a
+/// widget claimed the key, so such a binding would edit the text and run the action at once.
+///
+/// Control + Insert and Shift + Delete only copy and cut outside Apple platforms; refusing them
+/// everywhere costs nothing.
+pub fn is_editing_reserved(s: Shortcut) -> bool {
+    let m = s.mods;
+    match s.key {
+        KeyCode::Char(c) => {
+            (m.cmd || m.ctrl) && matches!(c.to_ascii_lowercase(), 'a' | 'c' | 'x' | 'v' | 'z')
+        }
+        KeyCode::Named(Key::Insert) => m.ctrl && !m.shift,
+        KeyCode::Named(Key::Delete) => m.shift && !m.ctrl,
+        _ => false,
+    }
+}
+
+/// A capture is usable when it has a modifier (Ctrl/Cmd/Alt/Shift) or is a function key, and
+/// leaves the text input's own editing combinations alone. Plain letters would prevent typing
+/// in SQL editors and input fields.
 pub fn is_bindable(s: Shortcut) -> bool {
     let m = s.mods;
-    (m.ctrl || m.cmd || m.alt || m.shift)
-        || matches!(
-            s.key,
-            KeyCode::Named(
-                Key::F1 | Key::F2 | Key::F3 | Key::F4 | Key::F5 | Key::F6 | Key::F7 | Key::F8
-                    | Key::F9 | Key::F10 | Key::F11 | Key::F12
-            )
-        )
+    !is_editing_reserved(s)
+        && ((m.ctrl || m.cmd || m.alt || m.shift)
+            || matches!(
+                s.key,
+                KeyCode::Named(
+                    Key::F1 | Key::F2 | Key::F3 | Key::F4 | Key::F5 | Key::F6 | Key::F7 | Key::F8
+                        | Key::F9 | Key::F10 | Key::F11 | Key::F12
+                )
+            ))
+}
+
+/// Why `s` cannot be bound to an action, or `None` when it can.
+fn reject_reason(s: Shortcut) -> Option<&'static str> {
+    if is_editing_reserved(s) {
+        Some("该组合键属于文本编辑（全选 / 复制 / 剪切 / 粘贴 / 撤销），绑定后会与输入框冲突；请换一个组合键")
+    } else if !is_bindable(s) {
+        Some("请按 Ctrl / Alt / Shift 组合键或 F1–F12，单独按键会与输入冲突；按 Esc 取消")
+    } else {
+        None
+    }
 }
 
 /// Menu item with its currently configured shortcut shown on the right.
@@ -231,12 +251,27 @@ pub fn tooltip(settings: &Settings, action: Action, label: &str) -> String {
     }
 }
 
+/// The key the data grid and the structure designer claim to save their edits. It is not an
+/// [`Action`], so it is invisible to the conflict check in [`assign_in`]: binding an action to it
+/// would fire that action together with the save.
+pub fn save_edits_key() -> Shortcut {
+    Shortcut::command('s')
+}
+
 /// Binds `shortcut` to `action` in `settings`, clearing any conflicting action's binding.
 /// Returns the toast text describing the result.
 pub fn assign_in(settings: &mut Settings, action: Action, key: Shortcut) -> String {
     let Some(text) = key.to_text() else {
         return "该按键组合无法保存，请换一个组合键".into();
     };
+    if let Some(reason) = reject_reason(key) {
+        return reason.into();
+    }
+    // 「保存当前 SQL 为」already defaults to this key and does nothing outside a SQL tab, so only
+    // the other actions would collide with the data grid's and the structure designer's save.
+    if action != Action::SaveSqlFile && key == save_edits_key() {
+        return format!("{key} 已被「保存数据 / 结构改动」占用，绑定后会与保存同时触发；请换一个组合键");
+    }
     let conflicts: Vec<Action> = Action::ALL
         .iter()
         .copied()
@@ -272,10 +307,41 @@ pub fn disable(wb: &mut Workbench, action: Action) {
     wb.persist();
 }
 
-/// Restores the default binding of `action`.
-pub fn reset(wb: &mut Workbench, action: Action) {
-    wb.config.settings.keybindings.remove(action.id());
+/// Restores the default binding of `action` in `settings`, clearing any action that would then
+/// share it: [`dispatch`] runs only the first action whose binding was pressed, so a duplicate
+/// would silently disable the other one.
+/// Returns the toast text describing the result.
+pub fn reset_in(settings: &mut Settings, action: Action) -> String {
+    settings.keybindings.remove(action.id());
+    let conflicts: Vec<Action> = shortcut(settings, action)
+        .map(|key| {
+            Action::ALL
+                .iter()
+                .copied()
+                .filter(|&a| a != action && shortcut(settings, a) == Some(key))
+                .collect()
+        })
+        .unwrap_or_default();
+    for other in &conflicts {
+        settings.keybindings.insert(other.id().into(), String::new());
+    }
+    if conflicts.is_empty() {
+        format!("已恢复「{}」默认快捷键", action.label())
+    } else {
+        let names: Vec<&str> = conflicts.iter().map(|a| a.label()).collect();
+        format!(
+            "已恢复「{}」默认快捷键（已解除「{}」的绑定）",
+            action.label(),
+            names.join("、")
+        )
+    }
+}
+
+/// Restores the default binding of `action` and persists the settings.
+pub fn reset(wb: &mut Workbench, action: Action) -> String {
+    let message = reset_in(&mut wb.config.settings, action);
     wb.persist();
+    message
 }
 
 /// Restores all default bindings.
@@ -293,6 +359,10 @@ pub fn capturing(wb: &Workbench) -> Option<Action> {
 /// Returns true when a key press was consumed (including cancellation).
 pub fn handle_capture(wb: &mut Workbench, ui: &Ui<'_>) -> bool {
     let Some(action) = wb.shortcut_capture else { return false };
+    // A modal dialog owns the keyboard: its keys belong to the dialog, not to the recording.
+    if wb.has_modal_dialog() {
+        return false;
+    }
     let Some(&first) = ui.input().shortcuts.first() else {
         return false;
     };
@@ -302,11 +372,8 @@ pub fn handle_capture(wb: &mut Workbench, ui: &Ui<'_>) -> bool {
         wb.toast = Some(("已取消快捷键录制".into(), false));
         return true;
     }
-    if !is_bindable(first) {
-        wb.toast = Some((
-            "请按 Ctrl / Alt / Shift 组合键或 F1–F12，单独按键会与输入冲突；按 Esc 取消".into(),
-            true,
-        ));
+    if let Some(reason) = reject_reason(first) {
+        wb.toast = Some((reason.into(), true));
         return true;
     }
     let message = assign(wb, action, first);
@@ -477,9 +544,84 @@ mod tests {
     }
 
     #[test]
+    fn reset_default_clears_a_conflicting_custom_binding() {
+        let mut settings = Settings::default();
+        // 录制「执行 SQL」为 mod-shift-f 会解除「格式化 SQL」的默认绑定。
+        assign_in(&mut settings, Action::RunSql, Shortcut::parse("mod-shift-f").unwrap());
+        assert_eq!(shortcut(&settings, Action::FormatSql), None);
+
+        // 恢复默认不能让两个动作共用一个键，否则排在后面的那个会静默失效。
+        let msg = reset_in(&mut settings, Action::FormatSql);
+        assert!(msg.contains("执行 SQL"), "{msg}");
+        assert_eq!(
+            shortcut(&settings, Action::FormatSql),
+            Shortcut::parse("mod-shift-f")
+        );
+        assert_eq!(shortcut(&settings, Action::RunSql), None);
+
+        // 没有冲突时只恢复自己。
+        let msg = reset_in(&mut settings, Action::RunSql);
+        assert!(!msg.contains("已解除"), "{msg}");
+        assert_eq!(
+            shortcut(&settings, Action::RunSql),
+            Shortcut::parse("mod-enter")
+        );
+    }
+
+    #[test]
+    fn the_save_edits_key_cannot_be_assigned_to_another_action() {
+        let mut settings = Settings::default();
+        let msg = assign_in(&mut settings, Action::RunSql, save_edits_key());
+        assert!(msg.contains("保存数据"), "{msg}");
+        assert_eq!(
+            shortcut(&settings, Action::RunSql),
+            Shortcut::parse("mod-enter")
+        );
+
+        // 「保存当前 SQL 为」本身仍可显式绑定它：它在非 SQL 标签页上不做任何事。
+        let msg = assign_in(&mut settings, Action::SaveSqlFile, save_edits_key());
+        assert!(msg.contains("保存当前 SQL 为"), "{msg}");
+        assert_eq!(
+            shortcut(&settings, Action::SaveSqlFile),
+            Some(save_edits_key())
+        );
+    }
+
+    #[test]
     fn bindable_requires_modifier_or_function_key() {
         assert!(!is_bindable(Shortcut::new('a')));
-        assert!(is_bindable(Shortcut::new('a').ctrl()));
+        assert!(is_bindable(Shortcut::new('q').ctrl()));
         assert!(is_bindable(Shortcut::new(Key::F5)));
+    }
+
+    #[test]
+    fn editing_combinations_cannot_be_bound() {
+        let mut settings = Settings::default();
+        let reserved = [
+            "mod-a",
+            "mod-c",
+            "mod-x",
+            "mod-v",
+            "mod-z",
+            "mod-shift-z",
+            "ctrl-insert",
+            "shift-delete",
+        ];
+        for text in reserved {
+            let key = Shortcut::parse(text).unwrap_or_else(|| panic!("cannot parse {text}"));
+            assert!(is_editing_reserved(key), "{text} must be reserved");
+            assert!(!is_bindable(key), "{text} must not be bindable");
+            let msg = assign_in(&mut settings, Action::RunSql, key);
+            assert!(msg.contains("文本编辑"), "{text}: {msg}");
+        }
+        // 被拒绝的录制不能改动任何绑定。
+        assert_eq!(
+            shortcut(&settings, Action::RunSql),
+            Shortcut::parse("mod-enter")
+        );
+        // 其它组合键不受影响。
+        assert!(is_bindable(Shortcut::parse("mod-q").unwrap()));
+        assert!(is_bindable(Shortcut::parse("mod-shift-f").unwrap()));
+        assert!(is_bindable(Shortcut::parse("f5").unwrap()));
     }
 }

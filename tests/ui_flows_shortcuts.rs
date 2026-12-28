@@ -56,6 +56,31 @@ fn default_shortcuts_trigger_common_actions() {
 }
 
 #[test]
+fn run_sql_shortcut_targets_the_active_tab_when_ids_differ_from_positions() {
+    let _iso = Isolated::new("shortcuts-run-sql");
+    let mut wb = Workbench::new();
+    wb.bridge = None;
+    // Real sessions create tabs from `next_tab_id` (starting at 1) and close them, so a tab's
+    // id rarely matches its position: here the only tab has id 7 at position 0.
+    wb.tabs = vec![Tab::new(7, "SQL", TabKind::SqlEditor(SqlTab {
+        conn_id: Some("c".into()),
+        sql: "DELETE FROM t".into(),
+        ..Default::default()
+    }))];
+    wb.active_tab = 0;
+    wb.connected.insert("c".into());
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    // A write statement stops at the confirmation dialog, which records the tab it came from.
+    press(&mut ctx, &mut target, &mut wb, "mod-enter");
+    let pending = wb.confirm_sql.expect("the run shortcut must reach send_sql");
+    assert_eq!(pending.tab_id, 7);
+    assert_eq!(pending.sql, "DELETE FROM t");
+}
+
+#[test]
 fn settings_can_record_apply_and_persist_custom_shortcut() {
     let _iso = Isolated::new("shortcuts-custom");
     let mut wb = Workbench::new();

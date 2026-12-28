@@ -43,7 +43,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     let truncated = grid.result.as_ref().map(|r| r.truncated).unwrap_or(false);
     let row_count = block.as_ref().map(|b| b.rows.len()).unwrap_or(0);
     let page_size = limit.parse::<usize>().unwrap_or(500).max(1);
-    let save_pressed = ui.shortcut_pressed(Shortcut::command('s'));
+    let save_pressed = ui.shortcut_pressed(crate::shortcuts::save_edits_key());
     let mut save_data = false;
     let full_name = match (&catalog, &schema) {
         (Some(c), Some(s)) => format!("{c}.{s}.{table}"),

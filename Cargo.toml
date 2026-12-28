@@ -1,6 +1,6 @@
 [package]
 name = "rustdb-workbench"
-version = "0.1.4"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Lightweight cross-platform JDBC database workbench built with Rust + CPUI + Java JDBC"

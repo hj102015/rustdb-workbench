@@ -292,7 +292,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                             wb.toast = Some(("已恢复全部默认快捷键".into(), false));
                         }
                     });
-                    ui.text("点击「修改…」后按下组合键（需含 Ctrl / Alt / Shift，或 F1–F12），Esc 取消录制；也可「禁用」单项或「恢复默认」。修改立即生效并保存到配置文件。")
+                    ui.text("点击「修改…」后按下组合键（需含 Ctrl / Alt / Shift，或 F1–F12），Esc 取消录制；也可「禁用」单项或「恢复默认」。修改立即生效并保存到配置文件。Ctrl/Cmd+S 保留给「保存数据 / 结构改动」，Ctrl/Cmd+A/C/X/V/Z 保留给文本编辑，这两类按键不可绑定；恢复默认时会自动解除与之撞键的其它动作。")
                         .text_sm().muted();
                     ui.row().w_fill().gap(8).px(8).py(4).items_center().children(|ui| {
                         ui.text("功能").w(220).text_sm().muted();
@@ -327,8 +327,8 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                                 }
                                 if modified {
                                     if ui.button("恢复默认").small().ghost().clicked() {
-                                        crate::shortcuts::reset(wb, action);
-                                        wb.toast = Some((format!("已恢复「{}」默认快捷键", action.label()), false));
+                                        let message = crate::shortcuts::reset(wb, action);
+                                        wb.toast = Some((message, false));
                                     }
                                 }
                             }
