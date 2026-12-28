@@ -43,7 +43,7 @@ pub fn title_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
         ui.spacer();
         ui.row().gap(0).children(|ui| {
             if ui.button("").icon(IconName::Minus).icon_only().ghost()
-                .w(36).tab_stop(false).tooltip("最小化").clicked()
+                .w(36).tab_stop(false).tooltip(crate::i18n::tr("s0618")).clicked()
             {
                 ui.minimize_window();
             }
@@ -51,12 +51,12 @@ pub fn title_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             if ui.button("")
                 .icon(if maximized { IconName::WindowRestore } else { IconName::WindowMaximize })
                 .icon_only().ghost().w(36).tab_stop(false).maximize_button()
-                .tooltip(if maximized { "还原" } else { "最大化" }).clicked()
+                .tooltip(if maximized { crate::i18n::tr("s0619") } else { crate::i18n::tr("s0620") }).clicked()
             {
                 ui.set_window_maximized(!maximized);
             }
             if ui.button("").icon(IconName::Close).icon_only().ghost()
-                .w(36).tab_stop(false).tooltip("关闭").clicked()
+                .w(36).tab_stop(false).tooltip(crate::i18n::tr("s0235")).clicked()
             {
                 ui.request_close();
             }
@@ -98,11 +98,11 @@ pub fn main_area(wb: &mut Workbench, ui: &mut Ui<'_>) {
         }
     } else {
         // Closing every tab (batch close included) must not leave a blank pane.
-        ui.empty("没有打开的标签页")
+        ui.empty(crate::i18n::tr("s0621"))
             .icon(IconName::Layers)
-            .description("所有标签页都已关闭。可以新建 SQL 查询，或从左侧对象树打开表。")
+            .description(crate::i18n::tr("s0622"))
             .children(|ui| {
-                if ui.button("新建 SQL 查询").icon(IconName::FileCode).primary().clicked() {
+                if ui.button(crate::i18n::tr("s0172")).icon(IconName::FileCode).primary().clicked() {
                     wb.open_sql_tab(wb.active_conn_id(), String::new());
                 }
             });
@@ -113,9 +113,9 @@ pub fn status_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
     ui.row().w_fill().gap(12).px(10).py(4).children(|ui| {
         let alive = wb.bridge.as_ref().map(|b| b.is_alive()).unwrap_or(false);
         let dot = if alive {
-            "● JDBC 桥接运行中"
+            crate::i18n::tr("s0623")
         } else {
-            "○ JDBC 桥接未启动"
+            crate::i18n::tr("s0624")
         };
         ui.text(dot).text_sm();
         if !alive {
@@ -127,7 +127,7 @@ pub fn status_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             .and_then(|cid| wb.conn_database.get(cid))
             .filter(|db| !db.is_empty())
         {
-            ui.text(format!("数据库: {db}")).text_sm().muted();
+            ui.text(crate::i18n::tr_args("s0973", &[("db", &(db))])).text_sm().muted();
         }
         ui.text(&wb.status).text_sm().muted();
         // Long-running export / script execution has no other cancel affordance.
@@ -138,31 +138,26 @@ pub fn status_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             _ => None,
         });
         if let Some(conn_id) = busy {
-            if ui.button("停止").icon(IconName::Stop).small().clicked() {
+            if ui.button(crate::i18n::tr("s0625")).icon(IconName::Stop).small().clicked() {
                 wb.cancel_query(&conn_id);
             }
         }
         if let Some(conn_id) = wb.active_conn_id().filter(|id| wb.connected.contains(id)) {
-            let tx = if wb.is_auto_commit(&conn_id) { "自动提交" } else { "手动事务（未提交）" };
+            let tx = if wb.is_auto_commit(&conn_id) { crate::i18n::tr("s0626") } else { crate::i18n::tr("s0627") };
             ui.text(tx).text_sm().muted();
         }
         ui.spacer();
         // Entry point for closing several tabs at once.
-        if ui.button(format!("标签页 {}", wb.tabs.len()))
+        if ui.button(crate::i18n::tr_args("s0908", &[("arg0", &wb.tabs.len())]))
             .icon(IconName::Layers)
             .ghost()
             .small()
-            .tooltip("批量关闭标签页")
+            .tooltip(crate::i18n::tr("s0628"))
             .clicked()
         {
             wb.open_tab_manager();
         }
-        ui.text(format!(
-            "Java {} · {} 驱动 · {} 连接",
-            wb.info.java_version,
-            wb.drivers.len(),
-            wb.connected.len()
-        ))
+        ui.text(crate::i18n::tr_args("s0909", &[("arg0", &wb.info.java_version), ("arg1", &wb.drivers.len()), ("arg2", &wb.connected.len())]))
         .text_sm()
         .muted();
     });

@@ -10,7 +10,7 @@ use crate::explain::{self, PlanNode};
 pub fn render_plan(ui: &mut Ui<'_>, result: &QueryResult, filter: &str, zoom: &mut f32) {
     let nodes = explain::parse_plan(result);
     if nodes.is_empty() {
-        ui.empty("无法解析执行计划").description("可切换到「文本计划」查看原始输出");
+        ui.empty(crate::i18n::tr("s0538")).description(crate::i18n::tr("s0539"));
         return;
     }
     let shown: BTreeSet<usize> = explain::matching_nodes(&nodes, filter);

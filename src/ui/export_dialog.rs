@@ -20,62 +20,62 @@ pub fn export_sql_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
         .schema
         .clone()
         .or_else(|| dialog.catalog.clone())
-        .unwrap_or_else(|| "当前连接".into());
+        .unwrap_or_else(|| crate::i18n::tr("s0453").into());
     let tables = dialog.tables.clone();
-    ui.dialog("export-sql").title("导出数据 / 备份").children(|ui| {
+    ui.dialog("export-sql").title(crate::i18n::tr("s0454")).children(|ui| {
         ui.column().w_fill().gap(10).children(|ui| {
-            ui.text(format!("导出对象：{target}"))
+            ui.text(crate::i18n::tr_args("s0970", &[("target", &(target))]))
                 .text_sm()
                 .muted();
             let mut fmt_idx = match dialog.format { ExportFormat::Sql => 0, ExportFormat::Csv => 1 };
             ui.row().gap(12).items_center().children(|ui| {
-                ui.text("导出格式").w(70);
-                if ui.select(&mut fmt_idx, &[(0, "SQL 备份脚本"), (1, "CSV 数据")]).changed() {
+                ui.text(crate::i18n::tr("s0455")).w(70);
+                if ui.select(&mut fmt_idx, &[(0, crate::i18n::tr("s0456")), (1, crate::i18n::tr("s0457"))]).changed() {
                     dialog.format = if fmt_idx == 0 { ExportFormat::Sql } else { ExportFormat::Csv };
                     if dialog.format == ExportFormat::Csv {
                         dialog.include_schema = false;
                         dialog.include_data = true;
                     }
                 }
-                ui.checkbox(&mut dialog.gzip, "Gzip 压缩");
+                ui.checkbox(&mut dialog.gzip, crate::i18n::tr("s0458"));
             });
             ui.row().gap(16).children(|ui| {
-                ui.checkbox(&mut dialog.include_schema, "表结构")
+                ui.checkbox(&mut dialog.include_schema, crate::i18n::tr("s0459"))
                     .disabled(dialog.format == ExportFormat::Csv);
-                ui.checkbox(&mut dialog.include_data, "数据");
+                ui.checkbox(&mut dialog.include_data, crate::i18n::tr("s0460"));
             });
             if dialog.format == ExportFormat::Sql {
                 let mut batch_idx = match dialog.insert_batch {
                     1 => 0, 100 => 1, 500 => 2, _ => 3,
                 };
                 ui.row().gap(8).items_center().children(|ui| {
-                    ui.text("INSERT 批大小").w(110);
+                    ui.text(crate::i18n::tr("s0461")).w(110);
                     if ui.select(&mut batch_idx, &[
-                        (0usize, "逐行 INSERT"), (1, "100 行/句"), (2, "500 行/句"), (3, "1000 行/句"),
+                        (0usize, crate::i18n::tr("s0462")), (1, crate::i18n::tr("s0463")), (2, crate::i18n::tr("s0464")), (3, crate::i18n::tr("s0465")),
                     ]).changed() {
                         dialog.insert_batch = match batch_idx { 0 => 1, 1 => 100, 2 => 500, _ => 1000 };
                     }
                 });
-                ui.text("表结构使用 CREATE TABLE IF NOT EXISTS；Oracle / SQL Server / DB2 保留原生 CREATE。")
+                ui.text(crate::i18n::tr("s0466"))
                     .text_sm().muted();
             } else {
-                ui.text("CSV 使用 UTF-8 BOM，每张表生成一个文件；多表导出时按表名添加后缀。")
+                ui.text(crate::i18n::tr("s0467"))
                     .text_sm().muted();
             }
             if dialog.loading && tables.is_empty() {
-                ui.text("正在读取表列表…").text_sm().muted();
+                ui.text(crate::i18n::tr("s0468")).text_sm().muted();
             } else if tables.is_empty() {
-                ui.empty("没有可导出的表").description("请先展开并加载该库的对象");
+                ui.empty(crate::i18n::tr("s0469")).description(crate::i18n::tr("s0470"));
             } else {
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.text(format!("已选 {} / {} 个对象", dialog.selected.len(), tables.len()))
+                    ui.text(crate::i18n::tr_args("s0892", &[("arg0", &dialog.selected.len()), ("arg1", &tables.len())]))
                         .text_sm()
                         .muted();
                     ui.spacer();
-                    if ui.button("全选").small().clicked() {
+                    if ui.button(crate::i18n::tr("s0311")).small().clicked() {
                         dialog.selected = tables.iter().map(|(name, _)| name.clone()).collect();
                     }
-                    if ui.button("全不选").small().clicked() {
+                    if ui.button(crate::i18n::tr("s0312")).small().clicked() {
                         dialog.selected.clear();
                     }
                 });
@@ -85,7 +85,7 @@ pub fn export_sql_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                             let label = if kind.eq_ignore_ascii_case("VIEW")
                                 || kind.eq_ignore_ascii_case("SYSTEM VIEW")
                             {
-                                format!("{name}（视图）")
+                                crate::i18n::tr_args("s0971", &[("name", &(name))])
                             } else {
                                 name.clone()
                             };
@@ -105,10 +105,10 @@ pub fn export_sql_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
             ui.separator();
             ui.row().w_fill().gap(8).children(|ui| {
                 ui.spacer();
-                if ui.button("取消").small().clicked() {
+                if ui.button(crate::i18n::tr("s0302")).small().clicked() {
                     cancel = true;
                 }
-                if ui.button("选择文件并导出")
+                if ui.button(crate::i18n::tr("s0471"))
                     .primary()
                     .small()
                     .disabled(dialog.selected.is_empty())

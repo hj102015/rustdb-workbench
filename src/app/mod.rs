@@ -201,6 +201,8 @@ pub struct Workbench {
     pub last_session_save: Option<std::time::Instant>,
     /// 0 = 对象浏览器, 1 = SQL 文件库。
     pub sidebar_tab: usize,
+    /// Language tag already applied to the UI (reset when the setting changes).
+    pub applied_language: String,
     pub selected_nodes: BTreeSet<String>,
     pub move_group_conn: Option<String>,
     pub move_group_text: String,
@@ -366,6 +368,7 @@ impl Workbench {
             last_session_snapshot: String::new(),
             last_session_save: None,
             sidebar_tab: 0,
+            applied_language: String::new(),
             selected_nodes: BTreeSet::new(),
             move_group_conn: None,
             move_group_text: String::new(),
@@ -544,6 +547,17 @@ impl App for Workbench {
             crate::shortcuts::dispatch(self, ui);
         }
 
+        let language = self.config.settings.language.clone();
+        if self.applied_language != language {
+            if language == "system" {
+                crate::i18n::install();
+                let active = cpui::i18n::language().unwrap_or_else(|| crate::i18n::SOURCE_LANGUAGE.into());
+                ui.set_language(&active);
+            } else {
+                ui.set_language(&language);
+            }
+            self.applied_language = language;
+        }
         crate::palette::apply_to_ui(&self.config.settings, ui);
 
         if let Some((text, danger)) = self.toast.take() {

@@ -19,12 +19,9 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 ui.open_dialog("ssh-trust");
             }
             let confirmed = ui
-                .alert_dialog("ssh-trust", "确认 SSH 主机密钥")
-                .description(format!(
-                    "首次连接 {}，尚未信任其主机密钥：\n\n{}\n\n请与服务器管理员核对指纹；指纹不符说明可能存在中间人攻击。",
-                    prompt.host_key, prompt.fingerprint
-                ))
-                .confirm("信任并连接")
+                .alert_dialog("ssh-trust", crate::i18n::tr("s0404"))
+                .description(crate::i18n::tr_args("s0886", &[("arg0", &prompt.host_key), ("arg1", &prompt.fingerprint)]))
+                .confirm(crate::i18n::tr("s0405"))
                 .confirmed();
             if confirmed {
                 wb.trust_ssh_host();
@@ -41,7 +38,7 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
         wb.transfer.import = None;
         if running {
             wb.toast = Some((
-                "已关闭导入窗口：当前批次仍会在数据库执行完，后续批次不再发送".into(),
+                crate::i18n::tr("s0406").into(),
                 false,
             ));
         }
@@ -60,12 +57,9 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
             ui.open_dialog("confirm-sql-file");
         }
         let confirmed = ui
-            .alert_dialog("confirm-sql-file", "执行 SQL 文件？")
-            .description(format!(
-                "将按分号逐条执行文件 {}，不会开启事务。\n遇错即停；生产库请务必先核对脚本内容。",
-                file
-            ))
-            .confirm("开始执行")
+            .alert_dialog("confirm-sql-file", crate::i18n::tr("s0407"))
+            .description(crate::i18n::tr_args("s0887", &[("arg0", &file)]))
+            .confirm(crate::i18n::tr("s0408"))
             .confirmed();
         if confirmed {
             wb.confirm_sql_file = None;
@@ -81,11 +75,11 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
             wb.pending_data_reload = None;
         }
         let confirmed = ui
-            .alert_dialog("discard-data", "放弃未保存的数据修改？")
+            .alert_dialog("discard-data", crate::i18n::tr("s0409"))
             .description(
-                "当前数据页有未保存的单元格修改、新增行或删除行。\n继续刷新 / 翻页 / 更改筛选会丢弃这些修改。",
+                crate::i18n::tr("s0410"),
             )
-            .confirm("放弃并继续")
+            .confirm(crate::i18n::tr("s0411"))
             .danger()
             .confirmed();
         if confirmed {
@@ -105,11 +99,9 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
         let count = wb.pending_close_tabs.as_ref().map(Vec::len).unwrap_or(0);
         if count > 0
             && ui
-                .alert_dialog("discard-tabs", "关闭标签页并放弃未保存的修改？")
-                .description(format!(
-                    "有 {count} 个标签页包含未保存的单元格修改、新增行或删除行。\n关闭后这些修改会丢失。"
-                ))
-                .confirm("放弃并关闭")
+                .alert_dialog("discard-tabs", crate::i18n::tr("s0412"))
+                .description(crate::i18n::tr_args("s0961", &[("count", &(count))]))
+                .confirm(crate::i18n::tr("s0413"))
                 .danger()
                 .confirmed()
         {
@@ -126,13 +118,9 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
             wb.confirm_sql = None;
         }
         let confirmed = ui
-            .alert_dialog("confirm-sql", "确认执行写入语句？")
-            .description(format!(
-                "即将在连接 {} 上执行写入或高风险 SQL：\n{}\n\n请确认已核对语句。",
-                confirm.conn_id,
-                truncate(&confirm.sql, 260)
-            ))
-            .confirm("继续执行")
+            .alert_dialog("confirm-sql", crate::i18n::tr("s0414"))
+            .description(crate::i18n::tr_args("s0888", &[("arg0", &confirm.conn_id), ("arg1", &truncate(&confirm.sql, 260))]))
+            .confirm(crate::i18n::tr("s0415"))
             .danger()
             .confirmed();
         if confirmed {
@@ -153,9 +141,9 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
             wb.delete_connection_id = None;
         }
         let confirmed = ui
-            .alert_dialog("delete-connection", "删除连接？")
-            .description("该连接配置将从本地配置文件中移除。")
-            .confirm("删除")
+            .alert_dialog("delete-connection", crate::i18n::tr("s0416"))
+            .description(crate::i18n::tr("s0417"))
+            .confirm(crate::i18n::tr("s0261"))
             .danger()
             .confirmed();
         if confirmed {
@@ -172,12 +160,9 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
             wb.delete_group_path = None;
         }
         let confirmed = ui
-            .alert_dialog("delete-group", "删除分组？")
-            .description(format!(
-                "将删除分组「{}」及其子分组；其中的连接会移动到上级分组，不会被删除。",
-                crate::config::join_group_path(&path)
-            ))
-            .confirm("删除")
+            .alert_dialog("delete-group", crate::i18n::tr("s0418"))
+            .description(crate::i18n::tr_args("s0889", &[("arg0", &crate::config::join_group_path(&path))]))
+            .confirm(crate::i18n::tr("s0261"))
             .danger()
             .confirmed();
         if confirmed {
@@ -196,24 +181,24 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
         let mut submit = false;
         let mut delete = false;
         let mut cancelled = false;
-        ui.dialog("snippet").title("编辑 SQL 片段").children(|ui| {
+        ui.dialog("snippet").title(crate::i18n::tr("s0419")).children(|ui| {
             ui.column().w_fill().gap(10).children(|ui| {
-                ui.field("名称").children(|ui| {
-                    ui.text_input(&mut dialog.title).placeholder("例如：分页查询").w_fill();
+                ui.field(crate::i18n::tr("s0245")).children(|ui| {
+                    ui.text_input(&mut dialog.title).placeholder(crate::i18n::tr("s0420")).w_fill();
                 });
-                ui.field("触发前缀").children(|ui| {
-                    ui.text_input(&mut dialog.prefix).placeholder("例如：sel").w_fill();
+                ui.field(crate::i18n::tr("s0421")).children(|ui| {
+                    ui.text_input(&mut dialog.prefix).placeholder(crate::i18n::tr("s0422")).w_fill();
                 });
-                ui.field("SQL 模板（支持 ${1:列名} 占位符）").children(|ui| {
+                ui.field(crate::i18n::tr("s0423")).children(|ui| {
                     ui.textarea(&mut dialog.body).mono().w_fill().h(150);
                 });
                 ui.row().w_fill().gap(8).children(|ui| {
-                    if dialog.editing.is_some() && ui.button("删除片段").danger().small().clicked() {
+                    if dialog.editing.is_some() && ui.button(crate::i18n::tr("s0424")).danger().small().clicked() {
                         delete = true;
                     }
                     ui.spacer();
-                    if ui.button("取消").small().clicked() { cancelled = true; }
-                    if ui.button("保存片段").primary().small().clicked() { submit = true; }
+                    if ui.button(crate::i18n::tr("s0302")).small().clicked() { cancelled = true; }
+                    if ui.button(crate::i18n::tr("s0425")).primary().small().clicked() { submit = true; }
                 });
             });
         });
@@ -240,27 +225,27 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
             wb.group_dialog = None;
         }
         let title = match dialog.mode {
-            crate::app::GroupDialogMode::Create => "新建分组",
-            crate::app::GroupDialogMode::Rename => "重命名分组",
+            crate::app::GroupDialogMode::Create => crate::i18n::tr("s0250"),
+            crate::app::GroupDialogMode::Rename => crate::i18n::tr("s0426"),
         };
         let mut submit = false;
         ui.dialog("group").title(title).children(|ui| {
             ui.column().w_fill().gap(10).children(|ui| {
-                ui.field("分组路径").children(|ui| {
+                ui.field(crate::i18n::tr("s0427")).children(|ui| {
                     ui.text_input(&mut dialog.path)
-                        .placeholder("例如 生产 / 华东 / 核心")
+                        .placeholder(crate::i18n::tr("s0428"))
                         .autofocus();
                 });
-                ui.text("使用 / 分隔可创建任意层级分组。")
+                ui.text(crate::i18n::tr("s0429"))
                     .text_sm()
                     .muted();
                 ui.row().w_fill().gap(8).children(|ui| {
                     ui.spacer();
-                    if ui.button("取消").small().clicked() {
+                    if ui.button(crate::i18n::tr("s0302")).small().clicked() {
                         wb.group_dialog = None;
                         ui.close_dialog("group");
                     }
-                    if ui.button("确定").primary().small().clicked() {
+                    if ui.button(crate::i18n::tr("s0430")).primary().small().clicked() {
                         submit = true;
                     }
                 });
@@ -307,11 +292,9 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
             "DROP TABLE"
         };
         let confirmed = ui
-            .alert_dialog("delete-table", "删除表 / 视图？")
-            .description(format!(
-                "即将执行：\n{verb} {target};\n\n表结构与数据将被数据库删除，且不可撤销。相关的打开标签页会被关闭。"
-            ))
-            .confirm("删除")
+            .alert_dialog("delete-table", crate::i18n::tr("s0431"))
+            .description(crate::i18n::tr_args("s0962", &[("verb", &(verb)), ("target", &(target))]))
+            .confirm(crate::i18n::tr("s0261"))
             .danger()
             .confirmed();
         if confirmed {
@@ -336,15 +319,15 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
             .cloned()
             .unwrap_or_else(|| "\"".into());
         let dialect = wb.dialect_of(&dialog.conn_id);
-        ui.dialog("create-table").title("新建表").children(|ui| {
+        ui.dialog("create-table").title(crate::i18n::tr("s0432")).children(|ui| {
             ui.column().w_fill().gap(10).children(|ui| {
-                ui.field("表名").children(|ui| {
-                    ui.text_input(&mut dialog.name).placeholder("例如 sys_user").mono().autofocus();
+                ui.field(crate::i18n::tr("s0433")).children(|ui| {
+                    ui.text_input(&mut dialog.name).placeholder(crate::i18n::tr("s0434")).mono().autofocus();
                 });
                 ui.row().w_fill().items_center().children(|ui| {
-                    ui.text("列定义").text_sm().muted();
+                    ui.text(crate::i18n::tr("s0435")).text_sm().muted();
                     ui.spacer();
-                    if ui.button("添加列").icon(IconName::Plus).small().clicked() {
+                    if ui.button(crate::i18n::tr("s0436")).icon(IconName::Plus).small().clicked() {
                         dialog.columns.push(crate::model::ColumnEditor {
                             mode: crate::model::ColumnEditMode::Add,
                             name: String::new(),
@@ -356,7 +339,7 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
                             remark: String::new(),
                         });
                     }
-                    if ui.button("重新生成 SQL").icon(IconName::Refresh).small().clicked() {
+                    if ui.button(crate::i18n::tr("s0437")).icon(IconName::Refresh).small().clicked() {
                         Workbench::regenerate_create_sql(&mut dialog, &quote, dialect);
                     }
                 });
@@ -365,10 +348,10 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         for i in 0..dialog.columns.len() {
                             let col = &mut dialog.columns[i];
                             ui.row().w_fill().gap(4).items_center().children(|ui| {
-                                ui.text_input(&mut col.name).placeholder("列名").mono().w(120);
+                                ui.text_input(&mut col.name).placeholder(crate::i18n::tr("s0438")).mono().w(120);
                                 ui.text_input(&mut col.type_name).mono().w(110);
                                 ui.checkbox(&mut col.primary_key, "PK");
-                                ui.checkbox(&mut col.nullable, "空");
+                                ui.checkbox(&mut col.nullable, crate::i18n::tr("s0439"));
                                 if ui.button("").icon(IconName::Trash).ghost().small().clicked() {
                                     remove_column = Some(i);
                                 }
@@ -376,7 +359,7 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         }
                     });
                 });
-                ui.field("CREATE TABLE 语句（可直接编辑）").children(|ui| {
+                ui.field(crate::i18n::tr("s0440")).children(|ui| {
                     let spans = crate::ui::sql_assist::highlight_sql(ui, &dialog.sql);
                     let mut element = ui.textarea(&mut dialog.sql).mono().h(140);
                     for (range, color) in spans {
@@ -389,10 +372,10 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 });
                 ui.row().w_fill().gap(8).children(|ui| {
                     ui.spacer();
-                    if ui.button("取消").small().clicked() {
+                    if ui.button(crate::i18n::tr("s0302")).small().clicked() {
                         cancel = true;
                     }
-                    if ui.button("创建表").primary().small().clicked() {
+                    if ui.button(crate::i18n::tr("s0441")).primary().small().clicked() {
                         submit = true;
                     }
                 });
@@ -423,18 +406,18 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
         let mut pass = wb.conn_io.import_passphrase.clone();
         let mut cancel = false;
         let mut submit = false;
-        ui.dialog("import-passphrase").title("输入解密口令").children(|ui| {
+        ui.dialog("import-passphrase").title(crate::i18n::tr("s0442")).children(|ui| {
             ui.column().w_fill().gap(10).children(|ui| {
-                ui.text(format!("文件 {} 已加密，请输入导出时设置的口令。", path.display()))
+                ui.text(crate::i18n::tr_args("s0890", &[("arg0", &path.display())]))
                     .text_sm()
                     .muted();
-                ui.field("解密口令").children(|ui| {
+                ui.field(crate::i18n::tr("s0443")).children(|ui| {
                     ui.text_input(&mut pass).password().autofocus().w_fill();
                 });
                 ui.row().w_fill().gap(8).children(|ui| {
                     ui.spacer();
-                    if ui.button("取消").small().clicked() { cancel = true; }
-                    if ui.button("解密并导入").primary().small().clicked() { submit = true; }
+                    if ui.button(crate::i18n::tr("s0302")).small().clicked() { cancel = true; }
+                    if ui.button(crate::i18n::tr("s0444")).primary().small().clicked() { submit = true; }
                 });
             });
         });

@@ -49,7 +49,7 @@ impl Workbench {
                     error: None,
                     passphrase: String::new(),
                 });
-                self.status = format!("从 {} 识别出 {count} 个连接，请核对后导入", path.display());
+                self.status = crate::i18n::tr_args("s0953", &[("path", &(path.display())), ("count", &(count))]);
             }
             Err(e) => {
                 self.status = e.clone();
@@ -70,7 +70,7 @@ impl Workbench {
         match config::load_connection_bundle(path, passphrase) {
             Ok(bundle) => {
                 if bundle.connections.is_empty() {
-                    self.toast = Some(("该文件不包含任何连接".into(), true));
+                    self.toast = Some((crate::i18n::tr("s0063").into(), true));
                     return;
                 }
                 let selected = bundle.connections.iter().map(|c| c.id.clone()).collect();
@@ -83,14 +83,14 @@ impl Workbench {
                     passphrase: String::new(),
                 });
                 self.conn_io.pending_import_passphrase = None;
-                self.status = format!("已读取 {count} 个连接，请选择要导入的项");
+                self.status = crate::i18n::tr_args("s0954", &[("count", &(count))]);
             }
-            Err(e) if e.contains("请输入解密口令") => {
+            Err(e) if e.contains(&crate::i18n::tr("s0064")) => {
                 self.conn_io.pending_import_passphrase = Some(path.to_path_buf());
-                self.status = "该连接配置文件已加密，请输入解密口令".into();
+                self.status = crate::i18n::tr("s0065").into();
             }
             Err(e) => {
-                if e.contains("解密失败") {
+                if e.contains(&crate::i18n::tr("s0066")) {
                     // Keep the prompt open so the user can retry with the right passphrase.
                     self.status = e.clone();
                     self.toast = Some((e, true));
@@ -117,7 +117,7 @@ impl Workbench {
             .cloned()
             .collect();
         if conns.is_empty() {
-            self.toast = Some(("请至少选择一个连接".into(), true));
+            self.toast = Some((crate::i18n::tr("s0067").into(), true));
             return;
         }
         let encrypted = !io.passphrase.trim().is_empty();
@@ -128,16 +128,17 @@ impl Workbench {
         };
         match result {
             Ok(count) => {
-                let msg = format!(
-                    "已{}导出 {count} 个连接配置到 {}",
-                    if encrypted { "加密" } else { "" }, path.display()
-                );
+                let msg = if encrypted {
+                    crate::i18n::tr_args("s0956", &[("count", &(count)), ("path", &(path.display()))])
+                } else {
+                    crate::i18n::tr_args("s0955", &[("count", &(count)), ("path", &(path.display()))])
+                };
                 self.status = msg.clone();
                 self.toast = Some((msg, false));
                 self.conn_io.dialog = None;
             }
             Err(e) => {
-                let msg = format!("导出失败: {e}");
+                let msg = crate::i18n::tr_args("s0999", &[("e", &(e))]);
                 self.status = msg.clone();
                 self.toast = Some((msg, true));
             }
@@ -182,7 +183,7 @@ impl Workbench {
         self.rebuild_tree();
         self.persist();
         self.conn_io.dialog = None;
-        let msg = format!("导入完成：新增 {added} 个，覆盖 {updated} 个连接");
+        let msg = crate::i18n::tr_args("s0957", &[("added", &(added)), ("updated", &(updated))]);
         self.status = msg.clone();
         self.toast = Some((msg, false));
     }
@@ -217,7 +218,7 @@ impl Workbench {
     pub fn send_export_sql(&mut self, file: String) {
         let Some(dialog) = self.transfer.export.clone() else { return };
         if !dialog.include_schema && !dialog.include_data {
-            self.toast = Some(("请至少选择“表结构”或“数据”".into(), true));
+            self.toast = Some((crate::i18n::tr("s0069").into(), true));
             return;
         }
         let mut tables = Vec::new();
@@ -229,7 +230,7 @@ impl Workbench {
             }
         }
         if tables.is_empty() {
-            self.toast = Some(("请至少选择一张表".into(), true));
+            self.toast = Some((crate::i18n::tr("s0070").into(), true));
             return;
         }
         let count = tables.len();
@@ -255,16 +256,16 @@ impl Workbench {
             }),
             PendingAction::ExportSql(dialog.conn_id.clone()),
         );
-        self.status = format!("正在导出 {count} 个对象…（可点状态栏「停止」中断）");
+        self.status = crate::i18n::tr_args("s0958", &[("count", &(count))]);
     }
 
     pub fn begin_execute_file(&mut self) {
         let Some(conn_id) = self.active_conn_id() else {
-            self.toast = Some(("请先选择一个连接".into(), true));
+            self.toast = Some((crate::i18n::tr("s0071").into(), true));
             return;
         };
         if !self.connected.contains(&conn_id) {
-            self.toast = Some(("当前连接尚未建立，请先连接".into(), true));
+            self.toast = Some((crate::i18n::tr("s0020").into(), true));
             return;
         }
         self.execute_file_pending = true;
@@ -274,7 +275,7 @@ impl Workbench {
         let Some(conn_id) = self.active_conn_id() else { return };
         if let Some(profile) = self.config.connections.iter().find(|c| c.id == conn_id) {
             if profile.read_only {
-                self.toast = Some(("只读连接禁止执行写入脚本".into(), true));
+                self.toast = Some((crate::i18n::tr("s0072").into(), true));
                 return;
             }
         }
@@ -292,17 +293,17 @@ impl Workbench {
             }),
             PendingAction::ExecuteFile(conn_id),
         );
-        self.status = "正在执行 SQL 文件…（可点状态栏「停止」中断）".into();
+        self.status = crate::i18n::tr("s0073").into();
     }
 
     pub fn begin_import(&mut self, node: Option<&DbNode>) {
         let conn_id = node.map(|n| n.conn_id.clone()).or_else(|| self.active_conn_id());
         let Some(conn_id) = conn_id else {
-            self.toast = Some(("请先选择一个连接".into(), true));
+            self.toast = Some((crate::i18n::tr("s0071").into(), true));
             return;
         };
         if !self.connected.contains(&conn_id) {
-            self.toast = Some(("当前连接尚未建立，请先连接".into(), true));
+            self.toast = Some((crate::i18n::tr("s0020").into(), true));
             return;
         }
         let (catalog, schema, table) = match node {
@@ -371,15 +372,15 @@ impl Workbench {
     pub fn start_import(&mut self) {
         let Some(dlg) = self.transfer.import.as_ref() else { return };
         if dlg.table.trim().is_empty() {
-            self.toast = Some(("请填写目标表名".into(), true));
+            self.toast = Some((crate::i18n::tr("s0074").into(), true));
             return;
         }
         if dlg.source.is_none() {
-            self.toast = Some(("请先选择 CSV 或 Excel 文件".into(), true));
+            self.toast = Some((crate::i18n::tr("s0075").into(), true));
             return;
         }
         if !dlg.mapping.iter().any(|&m| m != usize::MAX) {
-            self.toast = Some(("请至少映射一列".into(), true));
+            self.toast = Some((crate::i18n::tr("s0076").into(), true));
             return;
         }
         if let Some(dlg) = self.transfer.import.as_mut() {
@@ -389,7 +390,7 @@ impl Workbench {
             dlg.failed = 0;
             dlg.errors.clear();
             dlg.cancel_requested = false;
-            dlg.message = "正在导入…".into();
+            dlg.message = crate::i18n::tr("s0077").into();
         }
         self.send_import_batch();
     }
@@ -403,9 +404,9 @@ impl Workbench {
         if dlg.cancel_requested || dlg.source.as_ref().is_none_or(|s| s.is_done()) {
             dlg.stage = ImportStage::Done;
             dlg.message = if dlg.cancel_requested {
-                "已停止导入（当前批次执行完后不再继续）".into()
+                crate::i18n::tr("s0078").into()
             } else {
-                format!("导入完成：成功 {} 行，失败 {} 行", dlg.inserted, dlg.failed)
+                crate::i18n::tr_args("s0844", &[("arg0", &dlg.inserted), ("arg1", &dlg.failed)])
             };
             self.status = dlg.message.clone();
             return;
@@ -417,10 +418,7 @@ impl Workbench {
                 // A broken CSV row stops the run explicitly instead of looking like a
                 // completed import.
                 dlg.stage = ImportStage::Done;
-                dlg.message = format!(
-                    "导入中止（已成功 {} 行，失败 {} 行）：{e}",
-                    dlg.inserted, dlg.failed
-                );
+                dlg.message = crate::i18n::tr_args("s0959", &[("arg0", &(dlg.inserted)), ("arg1", &(dlg.failed)), ("e", &(e))]);
                 let msg = dlg.message.clone();
                 self.status = msg.clone();
                 self.toast = Some((msg, true));
@@ -429,7 +427,7 @@ impl Workbench {
         };
         if raw.is_empty() {
             dlg.stage = ImportStage::Done;
-            dlg.message = format!("导入完成：成功 {} 行，失败 {} 行", dlg.inserted, dlg.failed);
+            dlg.message = crate::i18n::tr_args("s0844", &[("arg0", &dlg.inserted), ("arg1", &dlg.failed)]);
             self.status = dlg.message.clone();
             return;
         }
@@ -459,11 +457,11 @@ impl Workbench {
             "stopOnError": dlg.stop_on_error,
         });
         dlg.sent_rows += rows.len();
-        self.status = format!("正在导入 {}（已发送 {} 行）…", dlg.table, dlg.sent_rows);
+        self.status = crate::i18n::tr_args("s0850", &[("arg0", &dlg.table), ("arg1", &dlg.sent_rows)]);
         if !self.send("import_rows", params, PendingAction::ImportBatch) {
             // No response will ever arrive for this batch, so the wizard must not stay
             // in `Running` with no way to close it.
-            self.abort_import("发送导入批次失败");
+            self.abort_import(&crate::i18n::tr("s0079"));
         }
     }
 
@@ -476,10 +474,7 @@ impl Workbench {
         }
         dlg.stage = ImportStage::Done;
         dlg.cancel_requested = true;
-        dlg.message = format!(
-            "导入中止（已成功 {} 行，失败 {} 行）：{reason}",
-            dlg.inserted, dlg.failed
-        );
+        dlg.message = crate::i18n::tr_args("s0960", &[("arg0", &(dlg.inserted)), ("arg1", &(dlg.failed)), ("reason", &(reason))]);
         let msg = dlg.message.clone();
         self.status = msg.clone();
         self.toast = Some((msg, true));

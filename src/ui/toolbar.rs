@@ -10,7 +10,7 @@ use crate::model::TabKind;
 pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
     if wb.pending_sql_open {
         wb.pending_sql_open = false;
-        ui.show_file_dialog("open_sql", FileDialog::open_file().filter("SQL 脚本", &["sql"]));
+        ui.show_file_dialog("open_sql", FileDialog::open_file().filter(crate::i18n::tr("s0812"), &["sql"]));
     }
     if wb.pending_sql_save {
         wb.pending_sql_save = false;
@@ -24,7 +24,7 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
         }).unwrap_or_else(|| "source".into());
         ui.show_file_dialog(
             "save_source",
-            FileDialog::save_file().file_name(&format!("{name}.sql")).filter("SQL 脚本", &["sql"]),
+            FileDialog::save_file().file_name(&format!("{name}.sql")).filter(crate::i18n::tr("s0812"), &["sql"]),
         );
     }
     if let Some(paths) = ui.file_dialog_result("save_source") {
@@ -35,9 +35,9 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             });
             if let Some(sql) = sql {
                 if let Err(e) = std::fs::write(path, sql) {
-                    wb.toast = Some((format!("保存失败: {e}"), true));
+                    wb.toast = Some((crate::i18n::tr_args("s0981", &[("e", &(e))]), true));
                 } else {
-                    wb.status = format!("已保存 {}", path.display());
+                    wb.status = crate::i18n::tr_args("s0867", &[("arg0", &path.display())]);
                 }
             }
         }
@@ -46,7 +46,7 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
         if let Some(path) = paths.first() {
             if let Ok(text) = std::fs::read_to_string(path) {
                 wb.open_sql_tab(wb.active_conn_id(), text);
-                wb.status = format!("已打开 {}", path.display());
+                wb.status = crate::i18n::tr_args("s0936", &[("arg0", &path.display())]);
             }
         }
     }
@@ -58,9 +58,9 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             });
             if let Some(sql) = sql {
                 if let Err(e) = std::fs::write(path, sql) {
-                    wb.toast = Some((format!("保存失败: {e}"), true));
+                    wb.toast = Some((crate::i18n::tr_args("s0981", &[("e", &(e))]), true));
                 } else {
-                    wb.status = format!("已保存 {}", path.display());
+                    wb.status = crate::i18n::tr_args("s0867", &[("arg0", &path.display())]);
                 }
             }
         }
@@ -77,7 +77,7 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
         wb.conn_io.pending_open = false;
         ui.show_file_dialog(
             "import_connections",
-            FileDialog::open_file().filter("连接配置", &["json"]),
+            FileDialog::open_file().filter(crate::i18n::tr("s0813"), &["json"]),
         );
     }
     if wb.conn_io.external_open {
@@ -139,8 +139,8 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             })
             .unwrap_or_else(|| "export.sql".into());
         let filter = match wb.transfer.export.as_ref().map(|d| d.format) {
-            Some(ExportFormat::Csv) => FileDialog::save_file().file_name(&name).filter("CSV 数据", &["csv", "gz"]),
-            _ => FileDialog::save_file().file_name(&name).filter("SQL 脚本", &["sql", "gz"]),
+            Some(ExportFormat::Csv) => FileDialog::save_file().file_name(&name).filter(crate::i18n::tr("s0457"), &["csv", "gz"]),
+            _ => FileDialog::save_file().file_name(&name).filter(crate::i18n::tr("s0812"), &["sql", "gz"]),
         };
         ui.show_file_dialog("export_sql", filter);
     }
@@ -148,7 +148,7 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
         wb.execute_file_pending = false;
         ui.show_file_dialog(
             "execute_file",
-            FileDialog::open_file().filter("SQL 脚本 / 备份", &["sql", "gz"]),
+            FileDialog::open_file().filter(crate::i18n::tr("s0814"), &["sql", "gz"]),
         );
     }
     if let Some(paths) = ui.file_dialog_result("execute_file") {
@@ -163,8 +163,8 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
     }
 
     ui.row().w_fill().gap(8).px(10).py(6).children(|ui| {
-        if ui.button("新建连接").icon(IconName::Plus)
-            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::NewConnection, "新建连接"))
+        if ui.button(crate::i18n::tr("s0171")).icon(IconName::Plus)
+            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::NewConnection, &crate::i18n::tr("s0171")))
             .clicked()
         {
             wb.begin_new_connection(Vec::new());
@@ -196,24 +196,24 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 wb.connect_if_needed(&conn_choice);
             }
         } else {
-            ui.text("尚未配置连接").muted();
+            ui.text(crate::i18n::tr("s0815")).muted();
         }
 
-        if ui.button("新建查询").icon(IconName::FileCode)
-            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::NewQuery, "新建查询"))
+        if ui.button(crate::i18n::tr("s0259")).icon(IconName::FileCode)
+            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::NewQuery, &crate::i18n::tr("s0259")))
             .clicked()
         {
             wb.open_sql_tab(wb.active_conn_id(), String::new());
         }
-        if ui.button("执行").icon(IconName::Play).primary()
-            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::RunSql, "执行 SQL"))
+        if ui.button(crate::i18n::tr("s0674")).icon(IconName::Play).primary()
+            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::RunSql, &crate::i18n::tr("s0175")))
             .disabled(!is_active_sql_tab(wb)).clicked()
         {
             run_active_sql(wb);
         }
         let active_conn = wb.active_conn_id().filter(|id| wb.connected.contains(id));
         let auto_commit = active_conn.as_deref().map(|id| wb.is_auto_commit(id)).unwrap_or(true);
-        if ui.button(if auto_commit { "自动提交" } else { "手动事务" })
+        if ui.button(if auto_commit { crate::i18n::tr("s0626") } else { crate::i18n::tr("s0816") })
             .small()
             .disabled(active_conn.is_none())
             .clicked()
@@ -222,28 +222,28 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 wb.set_auto_commit(id, !auto_commit);
             }
         }
-        if ui.button("提交").small()
-            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::CommitTx, "提交事务"))
+        if ui.button(crate::i18n::tr("s0817")).small()
+            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::CommitTx, &crate::i18n::tr("s0182")))
             .disabled(active_conn.is_none() || auto_commit).clicked()
         {
             if let Some(id) = &active_conn {
                 wb.commit_tx(id);
             }
         }
-        if ui.button("回滚").small()
-            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::RollbackTx, "回滚事务"))
+        if ui.button(crate::i18n::tr("s0818")).small()
+            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::RollbackTx, &crate::i18n::tr("s0183")))
             .disabled(active_conn.is_none() || auto_commit).clicked()
         {
             if let Some(id) = &active_conn {
                 wb.rollback_tx(id);
             }
         }
-        if ui.button("连接管理").icon(IconName::Plug).clicked() {
+        if ui.button(crate::i18n::tr("s0052")).icon(IconName::Plug).clicked() {
             wb.open_connections_tab();
         }
         ui.spacer();
-        if ui.button("设置").icon(IconName::Settings)
-            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::Settings, "设置 / JDBC 驱动"))
+        if ui.button(crate::i18n::tr("s0051")).icon(IconName::Settings)
+            .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::Settings, &crate::i18n::tr("s0186")))
             .clicked()
         {
             wb.open_settings_tab();

@@ -25,7 +25,7 @@ fn decode<T: serde::de::DeserializeOwned>(data: Value, what: &str) -> Option<T> 
     match serde_json::from_value::<T>(data) {
         Ok(value) => Some(value),
         Err(e) => {
-            crate::logging::error(&format!("解析 {what} 响应失败: {e}"));
+            crate::logging::error(&crate::i18n::tr_args("s0983", &[("what", &(what)), ("e", &(e))]));
             None
         }
     }
@@ -34,7 +34,7 @@ fn decode<T: serde::de::DeserializeOwned>(data: Value, what: &str) -> Option<T> 
 impl Workbench {
     pub(super) fn handle_response(&mut self, resp: crate::bridge::protocol::Response, action: PendingAction) {
         if !resp.ok {
-            let msg = resp.error.as_deref().unwrap_or("未知错误").to_string();
+            let msg = resp.error.as_deref().unwrap_or(&crate::i18n::tr("s0025")).to_string();
             let full = match (&resp.sql_state, resp.vendor_code) {
                 (Some(state), Some(code)) => format!("[{state}/{code}] {msg}"),
                 (Some(state), None) => format!("[{state}] {msg}"),
@@ -43,10 +43,7 @@ impl Workbench {
             };
             self.status = full.clone();
             self.toast = Some((full.clone(), true));
-            crate::logging::error(&format!(
-                "请求 #{} 失败 ({:?}): {full}",
-                resp.id, action
-            ));
+            crate::logging::error(&format!("请求 #{} 失败 ({:?}): {full}", resp.id, action, full = full));
             self.maybe_auto_reconnect(&resp, &action, &full);
             if matches!(action, PendingAction::ImportBatch) {
                 if let Some(dlg) = self.transfer.import.as_mut() {
@@ -62,7 +59,7 @@ impl Workbench {
                 PendingAction::SchemaMutation(ref ctx) => ctx.structure_tab_id,
                 _ => None,
             } {
-                self.set_tab_status(tab_id, "执行失败");
+                self.set_tab_status(tab_id, &crate::i18n::tr("s0026"));
             }
             match action {
                 PendingAction::UseDatabase(conn_id, _, Some(previous)) => {
@@ -80,26 +77,22 @@ impl Workbench {
         match action {
             PendingAction::Configure => {
                 self.drivers = parse_list(&resp.data.get("drivers").unwrap_or(&Value::Null));
-                self.status = format!("已加载 {} 个 JDBC 驱动", self.drivers.len());
+                self.status = crate::i18n::tr_args("s0830", &[("arg0", &self.drivers.len())]);
             }
             PendingAction::BridgeInfo => {
                 let Some(info) = decode::<BridgeInfo>(resp.data, "bridge info") else {
-                    self.status = "JDBC 桥接信息无法解析，请查看运行日志".into();
+                    self.status = crate::i18n::tr("s0027").into();
                     self.toast = Some((self.status.clone(), true));
                     return;
                 };
                 self.info = info;
-                self.status = format!(
-                    "Java {} · {} 个 JDBC 驱动就绪",
-                    self.info.java_version,
-                    self.drivers.len()
-                );
+                self.status = crate::i18n::tr_args("s0831", &[("arg0", &self.info.java_version), ("arg1", &self.drivers.len())]);
             }
             PendingAction::Connect(conn_id) => {
                 let Some(info) = decode::<ConnectInfo>(resp.data, "connect") else {
                     // 不能把解析失败当成连接成功：否则后续 SQL 会用空的引用符生成错误语句。
                     self.connected.remove(&conn_id);
-                    self.status = "连接成功但返回的信息无法解析，请查看运行日志".into();
+                    self.status = crate::i18n::tr("s0028").into();
                     self.toast = Some((self.status.clone(), true));
                     self.send("disconnect", json!({ "session": conn_id }), PendingAction::Disconnect(conn_id));
                     return;
@@ -120,11 +113,8 @@ impl Workbench {
                     self.conn_database.insert(conn_id.clone(), current_db);
                 }
                 self.expanded.insert(format!("conn:{conn_id}"));
-                self.status = format!(
-                    "已连接 {} ({})",
-                    info.db_product, info.db_version
-                );
-                self.toast = Some((format!("已连接 {}", info.db_product), false));
+                self.status = crate::i18n::tr_args("s0832", &[("arg0", &info.db_product), ("arg1", &info.db_version)]);
+                self.toast = Some((crate::i18n::tr_args("s0833", &[("arg0", &info.db_product)]), false));
                 let node_id = format!("conn:{conn_id}");
                 if let Some(node) = self.find_node_mut(&node_id) {
                     // `catalogs` is already in flight; avoid a duplicate request from the tree loop.
@@ -135,12 +125,12 @@ impl Workbench {
             }
             PendingAction::TestConnect => {
                 let Some(info) = decode::<ConnectInfo>(resp.data, "test connect") else {
-                    self.status = "连接测试返回的信息无法解析，请查看运行日志".into();
+                    self.status = crate::i18n::tr("s0029").into();
                     self.toast = Some((self.status.clone(), true));
                     self.send("disconnect", json!({ "session": "__test__" }), PendingAction::Disconnect("__test__".into()));
                     return;
                 };
-                self.toast = Some((format!("连接测试成功: {} {}", info.db_product, info.db_version), false));
+                self.toast = Some((crate::i18n::tr_args("s0834", &[("arg0", &info.db_product), ("arg1", &info.db_version)]), false));
                 self.send("disconnect", json!({ "session": "__test__" }), PendingAction::Disconnect("__test__".into()));
                 // The tunnel is keyed by the connection id now, so it is intentionally kept
                 // alive: connecting right after a successful test reuses it.
@@ -159,7 +149,7 @@ impl Workbench {
                     node.children_loaded = false;
                     node.children.clear();
                 }
-                self.status = "已断开连接".into();
+                self.status = crate::i18n::tr("s0030").into();
             }
             PendingAction::Catalogs(conn_id) => {
                 let catalogs = parse_list::<String>(&resp.data);
@@ -254,7 +244,7 @@ impl Workbench {
                 if objects.is_empty() {
                     node.children.push(DbNode {
                         id: format!("{parent}/empty"),
-                        label: "（无对象）".into(),
+                        label: crate::i18n::tr("s0031").into(),
                         kind: NodeKind::Placeholder,
                         conn_id: conn_id.clone(),
                         catalog: node.catalog.clone(),
@@ -322,7 +312,7 @@ impl Workbench {
                             ));
                         }
                         grid.result = Some(result);
-                        grid.status = format!("已加载 {} 行", grid.result.as_ref().map(|r| r.first_grid().map(|b| b.rows.len()).unwrap_or(0)).unwrap_or(0));
+                        grid.status = crate::i18n::tr_args("s0835", &[("arg0", &grid.result.as_ref().map(|r| r.first_grid().map(|b| b.rows.len()).unwrap_or(0)).unwrap_or(0))]);
                     }
                 }
                 if let Some((table, cols)) = cache_entry {
@@ -358,13 +348,7 @@ impl Workbench {
             PendingAction::Query(tab_id) | PendingAction::Execute(tab_id) | PendingAction::Explain(tab_id) => {
                 let result = parse_query(&resp.data);
                 let secs = result.elapsed_ms as f64 / 1000.0;
-                let status = format!(
-                    "{} 条语句 · {} ms · 影响 {} 行{}",
-                    result.statements.len(),
-                    result.elapsed_ms,
-                    result.update_count,
-                    if result.truncated { "（结果已截断）" } else { "" }
-                );
+                let status = crate::i18n::tr_args("s0836", &[("arg0", &result.statements.len()), ("arg1", &result.elapsed_ms), ("arg2", &result.update_count), ("arg3", &if result.truncated { crate::i18n::tr("s0032") } else { String::new() })]);
                 let sql = if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                     if let TabKind::SqlEditor(ref mut editor) = tab.kind {
                         editor.result = Some(result);
@@ -385,7 +369,7 @@ impl Workbench {
                     });
                     self.record_history(&sql, conn_id.as_deref());
                 }
-                self.status = format!("SQL 执行完成（{secs:.2}s）");
+                self.status = crate::i18n::tr_args("s0837", &[("secs", &format!("{secs:.2}"))]);
             }
             PendingAction::StructureColumns(tab_id) => {
                 let cols = parse_list::<ColumnInfo>(&resp.data);
@@ -400,7 +384,7 @@ impl Workbench {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                     if let TabKind::Structure(ref mut s) = tab.kind {
                         s.columns = cols;
-                        s.status = format!("{} 个字段", s.columns.len());
+                        s.status = crate::i18n::tr_args("s0838", &[("arg0", &s.columns.len())]);
                         cache_entry = Some((s.table.to_ascii_lowercase(), s.columns.clone()));
                         if s.pending_design {
                             s.pending_design = false;
@@ -416,7 +400,7 @@ impl Workbench {
                             s.design_original = original;
                             s.design_mode = true;
                             s.sub_tab = 0;
-                            s.status = "设计态：可编辑列定义与类型，Ctrl+S 保存".into();
+                            s.status = crate::i18n::tr("s0033").into();
                         }
                     }
                 }
@@ -464,8 +448,8 @@ impl Workbench {
                         b.loading = false;
                         b.selected = None;
                         b.status = match estimate_error {
-                            Some(err) => format!("{tables} 个表 · {views} 个视图 · 估算不可用: {err}"),
-                            None => format!("{tables} 个表 · {views} 个视图 · 行数与大小为元数据估算"),
+                            Some(err) => crate::i18n::tr_args("s0941", &[("tables", &(tables)), ("views", &(views)), ("err", &(err))]),
+                            None => crate::i18n::tr_args("s0942", &[("tables", &(tables)), ("views", &(views))]),
                         };
                     }
                 }
@@ -488,7 +472,7 @@ impl Workbench {
                     }
                 }
                 self.conn_database.insert(conn_id, label.clone());
-                let status = format!("已切换数据库 {label}");
+                let status = crate::i18n::tr_args("s0943", &[("label", &(label))]);
                 self.status = status.clone();
                 self.toast = Some((status, false));
             }
@@ -508,18 +492,18 @@ impl Workbench {
                         .unwrap_or_default();
                     view.loading = false;
                     view.status = if view.binary {
-                        format!("二进制字段 · {} 字节", view.length)
+                        crate::i18n::tr_args("s0839", &[("arg0", &view.length)])
                     } else {
-                        format!("完整内容 · {} 字符", view.length)
+                        crate::i18n::tr_args("s0840", &[("arg0", &view.length)])
                     };
                 }
-                self.status = "已读取完整单元格内容".into();
+                self.status = crate::i18n::tr("s0034").into();
             }
             PendingAction::Source(tab_id) => {
                 let sql = resp.data.get("sql").and_then(Value::as_str).unwrap_or("").to_string();
                 let note = resp.data.get("note").and_then(Value::as_str).unwrap_or("").to_string();
                 let available = resp.data.get("available").and_then(Value::as_bool).unwrap_or(true);
-                let status = if available { "已读取源码".to_string() } else { "源码不可用".to_string() };
+                let status = if available { crate::i18n::tr("s0035").to_string() } else { crate::i18n::tr("s0036").to_string() };
                 let mut for_editor = None;
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                     if let TabKind::Source(ref mut s) = tab.kind {
@@ -546,10 +530,7 @@ impl Workbench {
                     relations: parse_list(&resp.data.get("relations").unwrap_or(&Value::Null)),
                 };
                 let positions = crate::ui::er_diagram::layout_positions(&model);
-                let status = format!(
-                    "{} 个表 · {} 条外键关系",
-                    model.tables.len(), model.relations.len()
-                );
+                let status = crate::i18n::tr_args("s0841", &[("arg0", &model.tables.len()), ("arg1", &model.relations.len())]);
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                     if let TabKind::ErDiagram(ref mut d) = tab.kind {
                         d.tables = model.tables;
@@ -562,14 +543,14 @@ impl Workbench {
                 self.status = status;
             }
             PendingAction::Ping(conn_id) => {
-                self.status = format!("连接 {conn_id} 健康检查完成");
+                self.status = crate::i18n::tr_args("s0944", &[("conn_id", &(conn_id))]);
             }
             PendingAction::Cancel(_) => {
                 let cancelled = resp.data.get("cancelled").and_then(Value::as_bool).unwrap_or(false);
                 let (msg, danger) = if cancelled {
-                    ("已发送取消请求".to_string(), false)
+                    (crate::i18n::tr("s0037").to_string(), false)
                 } else {
-                    ("没有正在执行的语句可取消".to_string(), true)
+                    (crate::i18n::tr("s0038").to_string(), true)
                 };
                 self.status = msg.clone();
                 self.toast = Some((msg, danger));
@@ -578,18 +559,18 @@ impl Workbench {
                 let auto = resp.data.get("autoCommit").and_then(Value::as_bool).unwrap_or(true);
                 self.conn_tx.insert(conn_id, auto);
                 self.status = if auto {
-                    "已切换为自动提交（如有未提交事务已隐式提交）".into()
+                    crate::i18n::tr("s0039").into()
                 } else {
-                    "已开启手动事务：后续语句需点「提交」才会生效".into()
+                    crate::i18n::tr("s0040").into()
                 };
             }
             PendingAction::Commit(_) => {
-                self.status = "事务已提交".into();
-                self.toast = Some(("事务已提交".into(), false));
+                self.status = crate::i18n::tr("s0041").into();
+                self.toast = Some((crate::i18n::tr("s0041").into(), false));
             }
             PendingAction::Rollback(_) => {
-                self.status = "事务已回滚".into();
-                self.toast = Some(("事务已回滚".into(), false));
+                self.status = crate::i18n::tr("s0042").into();
+                self.toast = Some((crate::i18n::tr("s0042").into(), false));
             }
             PendingAction::ImportColumns => {
                 self.handle_import_columns(&resp.data);
@@ -604,8 +585,9 @@ impl Workbench {
                     if let Some(errs) = resp.data.get("errors").and_then(Value::as_array) {
                         for e in errs.iter().take(200) {
                             let row = e.get("row").and_then(Value::as_u64).unwrap_or(0);
-                            let msg = e.get("message").and_then(Value::as_str).unwrap_or("未知错误");
-                            dlg.errors.push(format!("第 {row} 行: {msg}"));
+                            let default_msg = crate::i18n::tr("s0025");
+                            let msg = e.get("message").and_then(Value::as_str).unwrap_or(&default_msg);
+                            dlg.errors.push(crate::i18n::tr_args("s0978", &[("row", &(row)), ("msg", &(msg))]));
                         }
                     }
                     let stop = dlg.cancel_requested
@@ -614,14 +596,14 @@ impl Workbench {
                     if stop {
                         dlg.stage = ImportStage::Done;
                         dlg.message = if dlg.cancel_requested {
-                            format!("已停止导入：成功 {} 行，失败 {} 行", dlg.inserted, dlg.failed)
+                            crate::i18n::tr_args("s0842", &[("arg0", &dlg.inserted), ("arg1", &dlg.failed)])
                         } else if failed > 0 {
-                            format!("导入结束：成功 {} 行，失败 {} 行（请查看错误明细）", dlg.inserted, dlg.failed)
+                            crate::i18n::tr_args("s0843", &[("arg0", &dlg.inserted), ("arg1", &dlg.failed)])
                         } else {
-                            format!("导入完成：成功 {} 行，失败 {} 行", dlg.inserted, dlg.failed)
+                            crate::i18n::tr_args("s0844", &[("arg0", &dlg.inserted), ("arg1", &dlg.failed)])
                         };
                     } else {
-                        dlg.message = format!("已导入 {} 行…", dlg.inserted);
+                        dlg.message = crate::i18n::tr_args("s0845", &[("arg0", &dlg.inserted)]);
                     }
                     (stop, dlg.message.clone())
                 };
@@ -643,7 +625,7 @@ impl Workbench {
                     .and_then(Value::as_array)
                     .map(|a| a.len())
                     .unwrap_or(0);
-                let mut msg = format!("已导出 {tables} 个对象、{rows} 行数据到 {file}（{} KB）", bytes / 1024);
+                let mut msg = crate::i18n::tr_args("s0945", &[("tables", &(tables)), ("rows", &(rows)), ("file", &(file)), ("kb", &(bytes / 1024))]);
                 if failed > 0 {
                     let names = resp
                         .data
@@ -657,7 +639,7 @@ impl Workbench {
                                 .join("；")
                         })
                         .unwrap_or_default();
-                    msg.push_str(&format!("；{failed} 个对象失败：{names}"));
+                    msg.push_str(&crate::i18n::tr_args("s0946", &[("failed", &(failed)), ("names", &(names))]));
                 }
                 self.status = msg.clone();
                 self.toast = Some((msg, failed > 0));
@@ -666,14 +648,14 @@ impl Workbench {
                 let statements = resp.data.get("statements").and_then(Value::as_u64).unwrap_or(0);
                 let update_count = resp.data.get("updateCount").and_then(Value::as_u64).unwrap_or(0);
                 let errors = resp.data.get("errors").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
-                let mut msg = format!("SQL 文件已执行 {statements} 条语句，影响 {update_count} 行");
+                let mut msg = crate::i18n::tr_args("s0947", &[("statements", &(statements)), ("update_count", &(update_count))]);
                 if errors > 0 {
                     let first = resp.data.get("errors").and_then(Value::as_array)
                         .and_then(|a| a.first())
                         .and_then(|e| e.get("message"))
                         .and_then(Value::as_str)
                         .unwrap_or("");
-                    msg.push_str(&format!("；{errors} 条失败：{first}"));
+                    msg.push_str(&crate::i18n::tr_args("s0948", &[("errors", &(errors)), ("first", &(first))]));
                 }
                 self.status = msg.clone();
                 self.toast = Some((msg, errors > 0));
@@ -688,7 +670,7 @@ impl Workbench {
                             s.design_mode = false;
                             s.design_columns.clear();
                             s.design_original.clear();
-                            s.status = "结构已更新".into();
+                            s.status = crate::i18n::tr("s0043").into();
                         }
                     }
                     self.send_structure_requests(tab_id);
@@ -701,7 +683,7 @@ impl Workbench {
                             g.insert_drafts.clear();
                             g.deleted_rows.clear();
                             g.edit_cell = None;
-                            g.status = "保存成功".into();
+                            g.status = crate::i18n::tr("s0044").into();
                         }
                     }
                     self.refresh_data_tab(data_tab);
@@ -718,7 +700,7 @@ impl Workbench {
                         _ => true,
                     });
                     if self.tabs.is_empty() {
-                        self.tabs.push(Tab::new(self.next_tab_id, "SQL 编辑器", TabKind::SqlEditor(SqlTab::default())));
+                        self.tabs.push(Tab::new(self.next_tab_id, crate::i18n::tr("s0016"), TabKind::SqlEditor(SqlTab::default())));
                         self.next_tab_id += 1;
                         self.active_tab = 0;
                     } else {

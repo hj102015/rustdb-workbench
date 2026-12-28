@@ -54,6 +54,9 @@ pub struct Settings {
     /// Optional local directory of `.sql` scripts shown in the SQL library sidebar.
     #[serde(default)]
     pub sql_library_dir: String,
+    /// UI language tag (`system`, `zh-CN`, `en-US`).
+    #[serde(default = "default_language")]
+    pub language: String,
     /// Encrypt stored passwords with a local machine key instead of plain text.
     #[serde(default)]
     pub encrypt_passwords: bool,
@@ -72,6 +75,7 @@ pub struct Settings {
     pub http_proxy_port: u16,
 }
 
+fn default_language() -> String { "system".into() }
 fn default_socks_port() -> u16 { 1080 }
 
 fn default_appearance() -> String { "system".into() }
@@ -98,6 +102,7 @@ impl Default for Settings {
             keybindings: BTreeMap::new(),
             grid_layouts: BTreeMap::new(),
             sql_library_dir: String::new(),
+            language: default_language(),
             encrypt_passwords: false,
             auto_reconnect: true,
             socks_proxy_host: String::new(),
@@ -510,7 +515,7 @@ pub fn export_connections_encrypted(
 pub fn load_connection_bundle(path: &Path, passphrase: Option<&str>) -> Result<ConnectionBundle, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("无法读取文件: {e}"))?;
     let json = if text.trim().starts_with(crate::crypto::ENCRYPTED_HEADER) {
-        let pass = passphrase.ok_or_else(|| "这是加密配置文件，请输入解密口令".to_string())?;
+        let pass = passphrase.ok_or_else(|| crate::i18n::tr("s0099").to_string())?;
         crate::crypto::decrypt_with_passphrase(&text, pass)?
     } else {
         text

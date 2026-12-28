@@ -86,47 +86,47 @@ impl Action {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Action::NewConnection => "新建连接",
-            Action::NewQuery => "新建 SQL 查询",
-            Action::OpenSqlFile => "打开 SQL 文件",
-            Action::SaveSqlFile => "保存当前 SQL 为",
-            Action::RunSql => "执行 SQL",
-            Action::ExplainSql => "执行计划",
-            Action::FormatSql => "格式化 SQL",
-            Action::SqlCompletion => "SQL 代码补全",
-            Action::SqlLint => "SQL 静态检查",
-            Action::StopQuery => "停止执行",
-            Action::ToggleAutocommit => "切换自动提交 / 手动事务",
-            Action::CommitTx => "提交事务",
-            Action::RollbackTx => "回滚事务",
-            Action::RefreshTree => "刷新对象树",
-            Action::QueryHistory => "查询历史",
-            Action::Settings => "设置 / JDBC 驱动",
-            Action::ImportData => "导入 CSV / Excel 数据",
-            Action::ExecuteSqlFile => "执行 SQL 文件 / 恢复备份",
-            Action::CloseTab => "关闭当前标签页",
-            Action::CloseOtherTabs => "关闭其他标签页",
+            Action::NewConnection => crate::i18n::tr("s0171"),
+            Action::NewQuery => crate::i18n::tr("s0172"),
+            Action::OpenSqlFile => crate::i18n::tr("s0173"),
+            Action::SaveSqlFile => crate::i18n::tr("s0174"),
+            Action::RunSql => crate::i18n::tr("s0175"),
+            Action::ExplainSql => crate::i18n::tr("s0176"),
+            Action::FormatSql => crate::i18n::tr("s0177"),
+            Action::SqlCompletion => crate::i18n::tr("s0178"),
+            Action::SqlLint => crate::i18n::tr("s0179"),
+            Action::StopQuery => crate::i18n::tr("s0180"),
+            Action::ToggleAutocommit => crate::i18n::tr("s0181"),
+            Action::CommitTx => crate::i18n::tr("s0182"),
+            Action::RollbackTx => crate::i18n::tr("s0183"),
+            Action::RefreshTree => crate::i18n::tr("s0184"),
+            Action::QueryHistory => crate::i18n::tr("s0185"),
+            Action::Settings => crate::i18n::tr("s0186"),
+            Action::ImportData => crate::i18n::tr("s0187"),
+            Action::ExecuteSqlFile => crate::i18n::tr("s0188"),
+            Action::CloseTab => crate::i18n::tr("s0189"),
+            Action::CloseOtherTabs => crate::i18n::tr("s0190"),
         }
     }
 
-    pub fn group(self) -> &'static str {
+    pub fn group(self) -> String {
         match self {
-            Action::NewConnection => "连接",
-            Action::NewQuery | Action::OpenSqlFile | Action::SaveSqlFile => "文件",
+            Action::NewConnection => crate::i18n::tr("s0191"),
+            Action::NewQuery | Action::OpenSqlFile | Action::SaveSqlFile => crate::i18n::tr("s0192"),
             Action::RunSql
             | Action::ExplainSql
             | Action::FormatSql
             | Action::SqlCompletion
             | Action::SqlLint
-            | Action::StopQuery => "SQL 编辑器",
-            Action::ToggleAutocommit | Action::CommitTx | Action::RollbackTx => "事务",
-            Action::RefreshTree => "视图",
+            | Action::StopQuery => crate::i18n::tr("s0016"),
+            Action::ToggleAutocommit | Action::CommitTx | Action::RollbackTx => crate::i18n::tr("s0193"),
+            Action::RefreshTree => crate::i18n::tr("s0022"),
             Action::QueryHistory | Action::Settings | Action::ImportData | Action::ExecuteSqlFile => {
-                "工具"
+                crate::i18n::tr("s0194")
             }
-            Action::CloseTab | Action::CloseOtherTabs => "窗口",
+            Action::CloseTab | Action::CloseOtherTabs => crate::i18n::tr("s0195"),
         }
     }
 
@@ -181,7 +181,7 @@ pub fn shortcut(settings: &Settings, action: Action) -> Option<Shortcut> {
 pub fn display(settings: &Settings, action: Action) -> String {
     shortcut(settings, action)
         .map(|s| s.to_string())
-        .unwrap_or_else(|| "未设置".into())
+        .unwrap_or_else(|| crate::i18n::tr("s0196").into())
 }
 
 /// Whether `s` is one of the editing combinations a focused text input handles itself: select
@@ -219,11 +219,11 @@ pub fn is_bindable(s: Shortcut) -> bool {
 }
 
 /// Why `s` cannot be bound to an action, or `None` when it can.
-fn reject_reason(s: Shortcut) -> Option<&'static str> {
+fn reject_reason(s: Shortcut) -> Option<String> {
     if is_editing_reserved(s) {
-        Some("该组合键属于文本编辑（全选 / 复制 / 剪切 / 粘贴 / 撤销），绑定后会与输入框冲突；请换一个组合键")
+        Some(crate::i18n::tr("s0197"))
     } else if !is_bindable(s) {
-        Some("请按 Ctrl / Alt / Shift 组合键或 F1–F12，单独按键会与输入冲突；按 Esc 取消")
+        Some(crate::i18n::tr("s0198"))
     } else {
         None
     }
@@ -262,7 +262,7 @@ pub fn save_edits_key() -> Shortcut {
 /// Returns the toast text describing the result.
 pub fn assign_in(settings: &mut Settings, action: Action, key: Shortcut) -> String {
     let Some(text) = key.to_text() else {
-        return "该按键组合无法保存，请换一个组合键".into();
+        return crate::i18n::tr("s0199").into();
     };
     if let Some(reason) = reject_reason(key) {
         return reason.into();
@@ -270,7 +270,7 @@ pub fn assign_in(settings: &mut Settings, action: Action, key: Shortcut) -> Stri
     // 「保存当前 SQL 为」already defaults to this key and does nothing outside a SQL tab, so only
     // the other actions would collide with the data grid's and the structure designer's save.
     if action != Action::SaveSqlFile && key == save_edits_key() {
-        return format!("{key} 已被「保存数据 / 结构改动」占用，绑定后会与保存同时触发；请换一个组合键");
+        return crate::i18n::tr_args("s0975", &[("key", &(key))]);
     }
     let conflicts: Vec<Action> = Action::ALL
         .iter()
@@ -282,15 +282,10 @@ pub fn assign_in(settings: &mut Settings, action: Action, key: Shortcut) -> Stri
     }
     settings.keybindings.insert(action.id().into(), text);
     if conflicts.is_empty() {
-        format!("快捷键已设置：{} → {}", action.label(), key)
+        crate::i18n::tr_args("s0856", &[("arg0", &action.label()), ("arg1", &key)])
     } else {
-        let names: Vec<&str> = conflicts.iter().map(|a| a.label()).collect();
-        format!(
-            "快捷键已设置：{} → {}（已解除「{}」的绑定）",
-            action.label(),
-            key,
-            names.join("、")
-        )
+        let names: Vec<String> = conflicts.iter().map(|a| a.label()).collect();
+        crate::i18n::tr_args("s0857", &[("arg0", &action.label()), ("arg1", &key), ("arg2", &names.join("、"))])
     }
 }
 
@@ -326,14 +321,10 @@ pub fn reset_in(settings: &mut Settings, action: Action) -> String {
         settings.keybindings.insert(other.id().into(), String::new());
     }
     if conflicts.is_empty() {
-        format!("已恢复「{}」默认快捷键", action.label())
+        crate::i18n::tr_args("s0858", &[("arg0", &action.label())])
     } else {
-        let names: Vec<&str> = conflicts.iter().map(|a| a.label()).collect();
-        format!(
-            "已恢复「{}」默认快捷键（已解除「{}」的绑定）",
-            action.label(),
-            names.join("、")
-        )
+        let names: Vec<String> = conflicts.iter().map(|a| a.label()).collect();
+        crate::i18n::tr_args("s0859", &[("arg0", &action.label()), ("arg1", &names.join("、"))])
     }
 }
 
@@ -369,7 +360,7 @@ pub fn handle_capture(wb: &mut Workbench, ui: &Ui<'_>) -> bool {
     wb.shortcut_frame_guard = Some(first);
     wb.shortcut_capture = None;
     if first == Shortcut::new(Key::Escape) {
-        wb.toast = Some(("已取消快捷键录制".into(), false));
+        wb.toast = Some((crate::i18n::tr("s0200").into(), false));
         return true;
     }
     if let Some(reason) = reject_reason(first) {
@@ -435,7 +426,7 @@ fn execute(wb: &mut Workbench, ui: &mut Ui<'_>, action: Action) {
                 if let crate::model::TabKind::SqlEditor(editor) = &mut tab.kind {
                     editor.issues = crate::lint::lint_sql(&editor.sql);
                     editor.lint_open = true;
-                    wb.status = format!("SQL 静态检查：{} 个问题", editor.issues.len());
+                    wb.status = crate::i18n::tr_args("s0860", &[("arg0", &editor.issues.len())]);
                 }
             }
         }
@@ -472,7 +463,7 @@ fn execute(wb: &mut Workbench, ui: &mut Ui<'_>, action: Action) {
         Action::RefreshTree => wb.refresh_object_tree(),
         Action::QueryHistory => wb.open_or_focus_tab(
             |k| matches!(k, crate::model::TabKind::History),
-            |id| crate::model::Tab::new(id, "查询历史", crate::model::TabKind::History),
+            |id| crate::model::Tab::new(id, crate::i18n::tr("s0185"), crate::model::TabKind::History),
         ),
         Action::Settings => wb.open_settings_tab(),
         Action::ImportData => wb.begin_import(None),

@@ -138,7 +138,7 @@ pub fn lint_sql(sql: &str) -> Vec<SqlIssue> {
     if let Some((offset, quote)) = s.unclosed_quote {
         issues.push(SqlIssue {
             severity: Severity::Error,
-            message: format!("未闭合的引号 {quote}"),
+            message: crate::i18n::tr_args("s0996", &[("quote", &(quote))]),
             offset,
             len: 1,
         });
@@ -146,7 +146,7 @@ pub fn lint_sql(sql: &str) -> Vec<SqlIssue> {
     if let Some(offset) = s.unclosed_comment {
         issues.push(SqlIssue {
             severity: Severity::Error,
-            message: "未闭合的块注释 /* … */".into(),
+            message: crate::i18n::tr("s0147").into(),
             offset,
             len: 2,
         });
@@ -154,7 +154,7 @@ pub fn lint_sql(sql: &str) -> Vec<SqlIssue> {
     if let Some(offset) = s.extra_paren {
         issues.push(SqlIssue {
             severity: Severity::Error,
-            message: "多余的右括号 )".into(),
+            message: crate::i18n::tr("s0148").into(),
             offset,
             len: 1,
         });
@@ -162,7 +162,7 @@ pub fn lint_sql(sql: &str) -> Vec<SqlIssue> {
     if let Some(offset) = s.parens.last().copied() {
         issues.push(SqlIssue {
             severity: Severity::Error,
-            message: "未闭合的左括号 (".into(),
+            message: crate::i18n::tr("s0149").into(),
             offset,
             len: 1,
         });
@@ -170,7 +170,7 @@ pub fn lint_sql(sql: &str) -> Vec<SqlIssue> {
     if let Some(offset) = s.double_eq {
         issues.push(SqlIssue {
             severity: Severity::Error,
-            message: "SQL 中比较应使用单个 =，而不是 ==".into(),
+            message: crate::i18n::tr("s0150").into(),
             offset,
             len: 2,
         });
@@ -179,7 +179,7 @@ pub fn lint_sql(sql: &str) -> Vec<SqlIssue> {
         if let Some((_, fix)) = TYPOS.iter().find(|(typo, _)| *typo == w.text) {
             issues.push(SqlIssue {
                 severity: Severity::Warning,
-                message: format!("可能拼写错误：{}，是否为 {fix}？", w.text.to_uppercase()),
+                message: crate::i18n::tr_args("s0997", &[("arg0", &(w.text.to_uppercase())), ("fix", &(fix))]),
                 offset: w.offset,
                 len: w.len,
             });
@@ -221,7 +221,7 @@ pub fn lint_sql(sql: &str) -> Vec<SqlIssue> {
             if let Some(offset) = star {
                 issues.push(SqlIssue {
                     severity: Severity::Warning,
-                    message: "SELECT * 会返回所有列，建议显式列出字段以减少网络传输".into(),
+                    message: crate::i18n::tr("s0151").into(),
                     offset,
                     len: 1,
                 });
@@ -232,7 +232,7 @@ pub fn lint_sql(sql: &str) -> Vec<SqlIssue> {
         {
             issues.push(SqlIssue {
                 severity: Severity::Error,
-                message: format!("{} 缺少 WHERE 条件，可能影响全表", first.to_uppercase()),
+                message: crate::i18n::tr_args("s0853", &[("arg0", &first.to_uppercase())]),
                 offset: words[0].offset,
                 len: words[0].len,
             });
@@ -243,7 +243,7 @@ pub fn lint_sql(sql: &str) -> Vec<SqlIssue> {
             if let Some(pos) = stmt.to_ascii_lowercase().find("where 1 = 1") {
                 issues.push(SqlIssue {
                     severity: Severity::Warning,
-                    message: "WHERE 1 = 1 恒为真，可能导致全表扫描".into(),
+                    message: crate::i18n::tr("s0152").into(),
                     offset: from + pos,
                     len: 11,
                 });
@@ -252,7 +252,7 @@ pub fn lint_sql(sql: &str) -> Vec<SqlIssue> {
         if first == "drop" || first == "truncate" {
             issues.push(SqlIssue {
                 severity: Severity::Warning,
-                message: format!("{} 属于高风险的破坏性操作，请确认目标库", first.to_uppercase()),
+                message: crate::i18n::tr_args("s0854", &[("arg0", &first.to_uppercase())]),
                 offset: words[0].offset,
                 len: words[0].len,
             });

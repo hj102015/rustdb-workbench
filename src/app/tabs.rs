@@ -62,7 +62,7 @@ impl Workbench {
         }
         if targets.iter().any(|id| self.data_tab_has_unsaved(*id)) {
             self.pending_close_tabs = Some(targets);
-            self.status = "请确认是否放弃未保存的数据修改".into();
+            self.status = crate::i18n::tr("s0050").into();
             return 0;
         }
         self.close_tabs_now(&targets)
@@ -105,7 +105,7 @@ impl Workbench {
                 .and_then(|id| self.tabs.iter().position(|t| t.id == id))
                 .unwrap_or(0),
         };
-        self.status = format!("已关闭 {closed} 个标签页");
+        self.status = crate::i18n::tr_args("s0949", &[("closed", &(closed))]);
         closed
     }
 
@@ -160,14 +160,14 @@ impl Workbench {
         self.sync_settings_drafts();
         self.open_or_focus_tab(
             |k| matches!(k, TabKind::Settings),
-            |id| Tab::new(id, "设置", TabKind::Settings),
+            |id| Tab::new(id, crate::i18n::tr("s0051"), TabKind::Settings),
         );
     }
 
     pub fn open_connections_tab(&mut self) {
         self.open_or_focus_tab(
             |k| matches!(k, TabKind::Connections),
-            |id| Tab::new(id, "连接管理", TabKind::Connections),
+            |id| Tab::new(id, crate::i18n::tr("s0052"), TabKind::Connections),
         );
     }
 
@@ -178,8 +178,8 @@ impl Workbench {
             self.config.connections.iter().find(|c| c.id == cid).map(|c| c.name.as_str())
         });
         let title = match conn_name {
-            Some(name) => format!("查询 · {name}"),
-            None => format!("SQL 编辑器 {}", id),
+            Some(name) => crate::i18n::tr_args("s0950", &[("name", &(name))]),
+            None => crate::i18n::tr_args("s0846", &[("arg0", &id)]),
         };
         self.tabs.push(Tab::new(
             id,
@@ -194,7 +194,7 @@ impl Workbench {
     }
 
     pub fn open_data_tab(&mut self, node: &DbNode) {
-        let title = format!("数据 · {}", node.name);
+        let title = crate::i18n::tr_args("s0847", &[("arg0", &node.name)]);
         let key = crate::config::grid_layout_key(&node.conn_id, &node.catalog, &node.schema, &node.name);
         let layout = self.config.settings.grid_layouts.get(&key).cloned().unwrap_or_default();
         let grid = DataTab {
@@ -238,7 +238,7 @@ impl Workbench {
     }
 
     pub fn open_structure_tab(&mut self, node: &DbNode) {
-        let title = format!("结构 · {}", node.name);
+        let title = crate::i18n::tr_args("s0848", &[("arg0", &node.name)]);
         let structure = StructureTab {
             conn_id: node.conn_id.clone(),
             catalog: node.catalog.clone(),
@@ -279,17 +279,17 @@ impl Workbench {
     /// Opens (or focuses and refreshes) the read-only object browser for a catalog/schema.
     pub fn open_er_diagram(&mut self, node: &DbNode) {
         let scope = node.schema.clone().or_else(|| node.catalog.clone())
-            .unwrap_or_else(|| "当前库".into());
+            .unwrap_or_else(|| crate::i18n::tr("s0053").into());
         let tab = Tab::new(
             self.next_tab_id,
-            format!("ER 图: {scope}"),
+            crate::i18n::tr_args("s0951", &[("scope", &(scope))]),
             TabKind::ErDiagram(crate::model::ErDiagramTab {
                 conn_id: node.conn_id.clone(),
                 catalog: node.catalog.clone(),
                 schema: node.schema.clone(),
                 zoom: 1.0,
                 loading: true,
-                status: "正在读取表与外键元数据…".into(),
+                status: crate::i18n::tr("s0054").into(),
                 ..Default::default()
             }),
         );
@@ -315,14 +315,14 @@ impl Workbench {
     }
 
     pub fn open_source_tab(&mut self, node: &DbNode) {
-        let title = format!("源码 · {} {}", node.object_type, node.name);
+        let title = crate::i18n::tr_args("s0849", &[("arg0", &node.object_type), ("arg1", &node.name)]);
         let tab = Tab::new(self.next_tab_id, title, TabKind::Source(crate::model::SourceTab {
             conn_id: node.conn_id.clone(),
             catalog: node.catalog.clone(),
             schema: node.schema.clone(),
             name: node.name.clone(),
             object_type: node.object_type.clone(),
-            status: "正在读取源码…".into(),
+            status: crate::i18n::tr("s0055").into(),
             loading: true,
             ..Default::default()
         }));
@@ -383,7 +383,7 @@ impl Workbench {
             }
         }
         if pk.is_empty() {
-            self.toast = Some(("无法确定行定位条件，无法读取完整单元格".into(), true));
+            self.toast = Some((crate::i18n::tr("s0056").into(), true));
             return;
         }
         let view = crate::model::CellView {
@@ -394,7 +394,7 @@ impl Workbench {
             column: col.name.clone(),
             column_type: col.type_name.clone(),
             pk: pk.clone(),
-            status: "正在读取完整内容…".into(),
+            status: crate::i18n::tr("s0057").into(),
             loading: true,
             ..Default::default()
         };
@@ -416,9 +416,9 @@ impl Workbench {
     pub fn save_snippet_dialog(&mut self) -> Result<(), String> {
         let Some(dlg) = self.snippet_dialog.clone() else { return Ok(()) };
         let title = dlg.title.trim().to_string();
-        if title.is_empty() { return Err("片段名称不能为空".into()); }
+        if title.is_empty() { return Err(crate::i18n::tr("s0058").into()); }
         let body = dlg.body.trim().to_string();
-        if body.is_empty() { return Err("片段内容不能为空".into()); }
+        if body.is_empty() { return Err(crate::i18n::tr("s0059").into()); }
         let snippet = crate::snippets::Snippet {
             title,
             prefix: dlg.prefix.trim().to_ascii_lowercase(),
@@ -430,9 +430,9 @@ impl Workbench {
             self.snippets.push(snippet);
         }
         crate::snippets::save_snippets(&self.snippets)
-            .map_err(|e| format!("保存片段失败: {e}"))?;
+            .map_err(|e| crate::i18n::tr_args("s0998", &[("e", &(e))]))?;
         self.snippet_dialog = None;
-        self.status = "SQL 片段已保存".into();
+        self.status = crate::i18n::tr("s0060").into();
         Ok(())
     }
 
@@ -440,9 +440,9 @@ impl Workbench {
         if idx < self.snippets.len() {
             self.snippets.remove(idx);
             if let Err(e) = crate::snippets::save_snippets(&self.snippets) {
-                self.toast = Some((format!("保存片段失败: {e}"), true));
+                self.toast = Some((crate::i18n::tr_args("s0998", &[("e", &(e))]), true));
             } else {
-                self.status = "SQL 片段已删除".into();
+                self.status = crate::i18n::tr("s0061").into();
             }
         }
         self.snippet_dialog = None;
@@ -450,7 +450,7 @@ impl Workbench {
 
     pub fn open_object_browser(&mut self, node: &DbNode) {
         let scope = node.schema.as_deref().or(node.catalog.as_deref()).unwrap_or(&node.name);
-        let title = format!("浏览对象 · {scope}");
+        let title = crate::i18n::tr_args("s0952", &[("scope", &(scope))]);
         self.open_or_focus_tab(
             |k| matches!(k, TabKind::ObjectBrowser(b) if b.conn_id == node.conn_id
                 && b.catalog == node.catalog && b.schema == node.schema),
@@ -458,7 +458,7 @@ impl Workbench {
                 conn_id: node.conn_id.clone(),
                 catalog: node.catalog.clone(),
                 schema: node.schema.clone(),
-                status: "加载中…".into(),
+                status: crate::i18n::tr("s0062").into(),
                 loading: true,
                 ..ObjectBrowserTab::default()
             })),
@@ -477,7 +477,7 @@ impl Workbench {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             if let TabKind::ObjectBrowser(b) = &mut tab.kind {
                 b.loading = true;
-                b.status = "加载中…".into();
+                b.status = crate::i18n::tr("s0062").into();
             }
         }
         self.send("table_stats", json!({

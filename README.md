@@ -30,6 +30,7 @@ RustDB Workbench 是基于 **Rust + CPUI + Java JDBC** 的轻量级跨平台数�
   - **历史与结果对比**：查询历史页支持关键字搜索、按连接与时间筛选、单条复制/回到编辑器；编辑器可「固定本次结果」并打开「结果对比」标签页，逐行/逐列比较两次查询结果的差异。
   - **会话恢复与 SQL 文件库**：重启后自动恢复上次打开的标签页与连接选择；左侧「SQL 文件库」可浏览本地 `.sql` 脚本目录并直接打开到编辑器（目录在「设置 → 通用偏好」中配置）。
   - **主题色板**：除跟随系统 / 浅色 / 深色外，内置 8 套主题色板，可在菜单「视图」或「设置 → 通用偏好」即时切换。
+  - **多语种界面**：内置简体中文（`zh-CN`，源语言）与英文（`en-US`），支持「跟随系统」或手动指定；在菜单「视图 → 语言」或「设置 → 通用偏好 → 界面语言」即时切换，同时切换 CPUI 框架文案与应用文案并持久化到 `config.json`。Fluent 目录由 `locales/zh-CN.ftl` 与 `locales/en-US.ftl` 管理，单元测试校验两语种 key 与变量一致；连接预设标识、颜色标记键、分组/片段用户自定义名称等持久化数据不随界面语言变化，旧配置完全兼容。
 - **数据网格**：WHERE / ORDER BY / LIMIT 过滤、分页、排序、行选中、导出 CSV（带 UTF-8 BOM）。单元格编辑支持单击/双击进入，Enter / Shift+Enter 上下移动，Tab / Shift+Tab 左右移动，Esc 取消；右键菜单或工具栏可「查看完整内容」「恢复本格原值」「设为 NULL」「设为空字符串」；支持新增行、克隆行、TSV 批量粘贴、按 WHERE 批量更新与删除行。「列视图」提供列搜索、显隐、顺序调整、冻结置前、自动列宽、转置预览与隐藏全 NULL 列，布局按 `连接/表` 持久化；「本地筛选」提供全文搜索与逐列条件过滤、自动刷新；多选行显示计数/求和摘要，并支持 CSV / TSV / JSON / Markdown / INSERT / UPDATE 六种格式复制与导出；外键单元格可右键跳转到目标表并按值过滤。「查看完整内容」按主键从数据库重新读取该单元格全文（CLOB 不受 4096 字符预览限制、BLOB 不受 64 字节预览限制），可切换十六进制 / UTF-8 文本预览、JSON 格式化、PNG/JPEG/WebP 图像预览并另存为文件，同时展示字段类型与注释。保存时统一生成可审查的 `UPDATE` / `INSERT` / `DELETE`，不直接写库；刷新、翻页、修改筛选前若有未保存的修改会先确认，避免草稿错位到别的行。
 - **表结构与对象编辑**：字段、索引、外键与 DDL 视图；结构页支持新建/删除索引与外键、列与表注释、MySQL 字符集及列级设计器。库 / Schema、视图、存储过程 / 函数 / 触发器的新建、编辑、编译、启停与删除入口均生成可审查 SQL 或送入 SQL 编辑器执行，不直接隐式改库。
 - **显式事务控制**：工具栏可切换「自动提交 / 手动事务」，并提供「提交」「回滚」，状态栏显示当前连接事务状态；关闭自动提交后，SQL 编辑器、数据网格保存、CSV/Excel 导入与结构变更都处于同一事务中，直到提交或回滚（切回自动提交会隐式提交未提交事务）。
@@ -145,11 +146,11 @@ Release 只包含以下五个安装包，不再附加 zip 或 tar.gz：
 
 ```bash
 # Debian / Ubuntu / 统信 UOS / deb 版麒麟
-sudo apt install ./dist/rustdb-workbench_1.0.1_amd64.deb
+sudo apt install ./dist/rustdb-workbench_1.0.2_amd64.deb
 sudo apt remove rustdb-workbench
 
 # Fedora / RHEL / openEuler / rpm 版麒麟
-sudo dnf install ./dist/rustdb-workbench-1.0.1-1.x86_64.rpm   # 旧系统用 yum 亦可
+sudo dnf install ./dist/rustdb-workbench-1.0.2-1.x86_64.rpm   # 旧系统用 yum 亦可
 sudo dnf remove rustdb-workbench
 ```
 

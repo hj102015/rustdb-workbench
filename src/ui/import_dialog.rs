@@ -11,11 +11,8 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
     let mut close = false;
 
     let source_info = dlg.source.as_ref().map(|s| {
-        format!(
-            "{} · {} · {} · {} 列",
-            s.file_name, s.encoding_label, delimiter_label(s.delimiter), s.headers.len()
-        )
-    }).unwrap_or_else(|| "尚未选择文件".into());
+        crate::i18n::tr_args("s0897", &[("arg0", &s.file_name), ("arg1", &s.encoding_label), ("arg2", &delimiter_label(s.delimiter)), ("arg3", &s.headers.len())])
+    }).unwrap_or_else(|| crate::i18n::tr("s0481").into());
     let sheets = dlg.source.as_ref().map(|s| s.sheets.clone()).unwrap_or_default();
     let headers = dlg.source.as_ref().map(|s| s.headers.clone()).unwrap_or_default();
     let preview = dlg.source.as_ref().map(|s| s.preview.clone()).unwrap_or_default();
@@ -29,8 +26,8 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
         100 => 0, 500 => 1, 1000 => 2, 2000 => 3, _ => 4,
     };
     let batch_options = [
-        (0usize, "100 行/批"), (1, "500 行/批"), (2, "1000 行/批"),
-        (3, "2000 行/批"), (4, "5000 行/批"),
+        (0usize, crate::i18n::tr("s0482")), (1, crate::i18n::tr("s0483")), (2, crate::i18n::tr("s0484")),
+        (3, crate::i18n::tr("s0485")), (4, crate::i18n::tr("s0486")),
     ];
     let stage = dlg.stage;
     let message = dlg.message.clone();
@@ -44,18 +41,19 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
         .map(|c| c.name.clone())
         .unwrap_or_else(|| dlg.conn_id.clone());
 
-    ui.dialog("import-data").title("导入数据（CSV / Excel）").children(|ui| {
+    let scope_text = if scope.is_empty() { String::new() } else { format!(" · {scope}") };
+    ui.dialog("import-data").title(crate::i18n::tr("s0487")).children(|ui| {
         ui.column().w_fill().gap(10).children(|ui| {
-            ui.text(format!("连接：{conn_label}{}", if scope.is_empty() { String::new() } else { format!(" · {scope}") }))
+            ui.text(crate::i18n::tr_args("s0968", &[("conn_label", &conn_label), ("scope", &scope_text)]))
                 .text_sm().muted();
 
             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                ui.text("目标表").w(70);
-                ui.text_input(&mut dlg.table).placeholder("表名").w_fill();
+                ui.text(crate::i18n::tr("s0488")).w(70);
+                ui.text_input(&mut dlg.table).placeholder(crate::i18n::tr("s0433")).w_fill();
             });
 
             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                ui.button("选择文件…").icon(IconName::FolderOpen).small().clicked().then(|| choose_file = true);
+                ui.button(crate::i18n::tr("s0489")).icon(IconName::FolderOpen).small().clicked().then(|| choose_file = true);
                 ui.text(source_info).text_sm().muted();
             });
 
@@ -63,7 +61,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 let mut sheet_choice = sheet.clone();
                 let options: Vec<(String, String)> = sheets.iter().map(|s| (s.clone(), s.clone())).collect();
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.text("工作表").w(70);
+                    ui.text(crate::i18n::tr("s0490")).w(70);
                     if ui.select(&mut sheet_choice, &options).changed() {
                         dlg.sheet = sheet_choice;
                         reload = true;
@@ -73,36 +71,39 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
 
             ui.row().gap(14).children(|ui| {
                 let mut hdr = has_header;
-                if ui.checkbox(&mut hdr, "首行是表头").changed() {
+                if ui.checkbox(&mut hdr, crate::i18n::tr("s0491")).changed() {
                     dlg.has_header = hdr;
                     reload = true;
                 }
                 let mut empty = empty_as_null;
-                if ui.checkbox(&mut empty, "空单元格视为 NULL").changed() {
+                if ui.checkbox(&mut empty, crate::i18n::tr("s0492")).changed() {
                     dlg.empty_as_null = empty;
                 }
                 let mut stop_err = stop_on_error;
-                if ui.checkbox(&mut stop_err, "遇错停止").changed() {
+                if ui.checkbox(&mut stop_err, crate::i18n::tr("s0493")).changed() {
                     dlg.stop_on_error = stop_err;
                 }
             });
 
             let mut chosen_batch = batch_idx;
             ui.row().gap(8).items_center().children(|ui| {
-                ui.text("批次大小").w(70);
+                ui.text(crate::i18n::tr("s0494")).w(70);
                 if ui.select(&mut chosen_batch, &batch_options).changed() {
                     dlg.batch_size = match chosen_batch { 0 => 100, 1 => 500, 2 => 1000, 3 => 2000, _ => 5000 };
                 }
             });
 
             if !headers.is_empty() {
-                ui.text("列映射（源文件列 → 目标表列）").font_medium();
+                ui.text(crate::i18n::tr("s0495")).font_medium();
+                let i18n_col_s0496 = crate::i18n::tr("s0496");
+                let i18n_col_s0497 = crate::i18n::tr("s0497");
+                let i18n_col_s0498 = crate::i18n::tr("s0498");
                 let cols = [
-                    TableColumn::new("源文件列").w(160),
-                    TableColumn::new("示例值").w(160),
-                    TableColumn::new("映射到目标列").w_fill(),
+                    TableColumn::new(&i18n_col_s0496).w(160),
+                    TableColumn::new(&i18n_col_s0497).w(160),
+                    TableColumn::new(&i18n_col_s0498).w_fill(),
                 ];
-                let target_options: Vec<(usize, String)> = std::iter::once((usize::MAX, "（忽略）".to_string()))
+                let target_options: Vec<(usize, String)> = std::iter::once((usize::MAX, crate::i18n::tr("s0499").to_string()))
                     .chain(target_names.iter().enumerate().map(|(i, n)| (i, n.clone())))
                     .collect();
                 ui.table(&cols, headers.len()).h(150).show(|row, i| {
@@ -123,15 +124,13 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     });
                 });
             } else {
-                ui.text("选择 CSV / Excel 文件后将显示列映射与数据预览")
+                ui.text(crate::i18n::tr("s0500"))
                     .text_sm().muted();
             }
 
             if stage != ImportStage::Configure {
                 ui.separator();
-                ui.text(format!(
-                    "已发送 {sent_rows} 行 · 成功 {inserted} 行 · 失败 {failed} 行"
-                ));
+                ui.text(crate::i18n::tr_args("s0969", &[("sent_rows", &(sent_rows)), ("inserted", &(inserted)), ("failed", &(failed))]));
                 if !message.is_empty() {
                     ui.text(&message).text_sm();
                 }
@@ -149,20 +148,20 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 ui.spacer();
                 match stage {
                     ImportStage::Running => {
-                        if ui.button("停止后续批次").small().clicked() {
+                        if ui.button(crate::i18n::tr("s0501")).small().clicked() {
                             stop = true;
                         }
                         // Never trap the user: the wizard can always be closed, even if a
                         // batch is still running or no response will arrive any more.
-                        if ui.button("关闭").small().clicked() {
+                        if ui.button(crate::i18n::tr("s0235")).small().clicked() {
                             close = true;
                         }
                     }
                     _ => {
-                        if ui.button("取消").small().clicked() {
+                        if ui.button(crate::i18n::tr("s0302")).small().clicked() {
                             close = true;
                         }
-                        if ui.button("开始导入").primary().small().clicked() {
+                        if ui.button(crate::i18n::tr("s0502")).primary().small().clicked() {
                             start = true;
                         }
                     }
@@ -176,7 +175,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
         ui.close_dialog("import-data");
         if stage == ImportStage::Running {
             wb.toast = Some((
-                "已关闭导入窗口：当前批次仍会在数据库执行完，后续批次不再发送".into(),
+                crate::i18n::tr("s0406").into(),
                 false,
             ));
         }
@@ -193,10 +192,10 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
     }
 }
 
-fn delimiter_label(d: u8) -> &'static str {
+fn delimiter_label(d: u8) -> String {
     match d {
-        b';' => "分号分隔",
-        b'\t' => "制表符分隔",
-        _ => "逗号分隔",
+        b';' => crate::i18n::tr("s0503"),
+        b'\t' => crate::i18n::tr("s0504"),
+        _ => crate::i18n::tr("s0505"),
     }
 }

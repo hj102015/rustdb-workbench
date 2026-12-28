@@ -44,13 +44,13 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Kind::Keyword => "关键字",
-            Kind::Function => "函数",
-            Kind::Table => "表",
-            Kind::Column => "列",
-            Kind::Snippet => "片段",
+            Kind::Keyword => crate::i18n::tr("s0664"),
+            Kind::Function => crate::i18n::tr("s0665"),
+            Kind::Table => crate::i18n::tr("s0023"),
+            Kind::Column => crate::i18n::tr("s0546"),
+            Kind::Snippet => crate::i18n::tr("s0666"),
         }
     }
 }
@@ -457,7 +457,7 @@ pub fn suggestions(
                     text: keyword.to_uppercase(),
                     insert: keyword.to_uppercase(),
                     kind: Kind::Keyword,
-                    detail: "关键字".into(),
+                    detail: crate::i18n::tr("s0664").into(),
                     caret_from_end: 0,
                 },
             ));
@@ -469,7 +469,7 @@ pub fn suggestions(
                     text: format!("{}()", function.to_uppercase()),
                     insert: format!("{}(", function.to_uppercase()),
                     kind: Kind::Function,
-                    detail: "函数".into(),
+                    detail: crate::i18n::tr("s0665").into(),
                     caret_from_end: 0,
                 },
             ));
@@ -482,7 +482,7 @@ pub fn suggestions(
                         text: table.clone(),
                         insert: table.clone(),
                         kind: Kind::Table,
-                        detail: schema.clone().unwrap_or_else(|| "表 / 视图".into()),
+                        detail: schema.clone().unwrap_or_else(|| crate::i18n::tr("s0667").into()),
                         caret_from_end: 0,
                     },
                 ));
@@ -496,7 +496,7 @@ pub fn suggestions(
                             text: qualified.clone(),
                             insert: qualified,
                             kind: Kind::Table,
-                            detail: format!("限定表名 · {schema}"),
+                            detail: crate::i18n::tr_args("s0974", &[("schema", &(schema))]),
                             caret_from_end: 0,
                         },
                     ));
@@ -515,7 +515,7 @@ pub fn suggestions(
                         text: snippet.prefix.clone(),
                         insert: body,
                         kind: Kind::Snippet,
-                        detail: format!("片段 · {}", snippet.title),
+                        detail: crate::i18n::tr_args("s0912", &[("arg0", &snippet.title)]),
                         caret_from_end,
                     },
                 ));

@@ -83,22 +83,27 @@ pub fn default_port(preset_idx: usize) -> &'static str {
 }
 
 pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
+    let i18n_col_s0245 = crate::i18n::tr("s0245");
+    let i18n_col_s0246 = crate::i18n::tr("s0246");
+    let i18n_col_s0247 = crate::i18n::tr("s0247");
+    let i18n_col_s0248 = crate::i18n::tr("s0248");
+    let i18n_col_s0249 = crate::i18n::tr("s0249");
     let cols = [
-        TableColumn::new("名称").w(160),
-        TableColumn::new("分组").w(140),
-        TableColumn::new("驱动类").w(200),
+        TableColumn::new(&i18n_col_s0245).w(160),
+        TableColumn::new(&i18n_col_s0246).w(140),
+        TableColumn::new(&i18n_col_s0247).w(200),
         TableColumn::new("JDBC URL"),
-        TableColumn::new("只读").w(56),
-        TableColumn::new("状态").w(80),
+        TableColumn::new(&i18n_col_s0248).w(56),
+        TableColumn::new(&i18n_col_s0249).w(80),
     ];
     let items = wb.config.connections.clone();
     let mut selected = None;
 
     ui.column().w_fill().h_fill().gap(8).p(12).children(|ui| {
         ui.row().w_fill().gap(8).children(|ui| {
-            ui.heading("连接管理");
+            ui.heading(crate::i18n::tr("s0052"));
             ui.spacer();
-            if ui.button("新建分组").icon(IconName::FolderPlus).small().clicked() {
+            if ui.button(crate::i18n::tr("s0250")).icon(IconName::FolderPlus).small().clicked() {
                 wb.group_dialog = Some(crate::app::GroupDialog {
                     mode: crate::app::GroupDialogMode::Create,
                     path: String::new(),
@@ -106,18 +111,18 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 });
                 ui.open_dialog("group");
             }
-            if ui.button("新建连接").icon(IconName::Plus).primary().small().clicked() {
+            if ui.button(crate::i18n::tr("s0171")).icon(IconName::Plus).primary().small().clicked() {
                 wb.begin_new_connection(Vec::new());
                 ui.open_dialog("connection");
             }
-            if ui.button("导出配置").icon(IconName::Save).small().clicked() {
+            if ui.button(crate::i18n::tr("s0251")).icon(IconName::Save).small().clicked() {
                 wb.begin_connection_export();
                 ui.open_dialog("conn-io");
             }
-            if ui.button("导入配置").icon(IconName::FileOpen).small().clicked() {
+            if ui.button(crate::i18n::tr("s0252")).icon(IconName::FileOpen).small().clicked() {
                 wb.begin_connection_import();
             }
-            if ui.button("导入外部配置…").icon(IconName::FolderOpen).small().clicked() {
+            if ui.button(crate::i18n::tr("s0253")).icon(IconName::FolderOpen).small().clicked() {
                 wb.begin_external_connection_import();
             }
         });
@@ -127,32 +132,32 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
             row.text(join_group_path(&c.group)).muted();
             row.text(&c.driver).mono();
             row.text(&c.url).mono();
-            row.text(if c.read_only { "是" } else { "" });
-            row.text(if wb.connected.contains(&c.id) { "已连接" } else { "未连接" });
+            row.text(if c.read_only { crate::i18n::tr("s0254") } else { String::new() });
+            row.text(if wb.connected.contains(&c.id) { crate::i18n::tr("s0255") } else { crate::i18n::tr("s0256") });
         });
         if let Some(idx) = selected {
             let c = &items[idx];
             ui.row().w_fill().gap(8).children(|ui| {
-                if ui.button("连接").icon(IconName::Plug).small().clicked() {
+                if ui.button(crate::i18n::tr("s0191")).icon(IconName::Plug).small().clicked() {
                     wb.connect_profile(c);
                 }
                 if wb.connected.contains(&c.id) {
-                    if ui.button("断开").small().clicked() {
+                    if ui.button(crate::i18n::tr("s0257")).small().clicked() {
                         wb.disconnect_profile(&c.id);
                     }
                 }
-                if ui.button("测试连接").icon(IconName::Plug).small().clicked() {
+                if ui.button(crate::i18n::tr("s0258")).icon(IconName::Plug).small().clicked() {
                     wb.send("ping", json!({ "session": c.id, "timeout": 5 }),
                         crate::model::PendingAction::Ping(c.id.clone()));
                 }
-                if ui.button("新建查询").icon(IconName::FileCode).small().clicked() {
+                if ui.button(crate::i18n::tr("s0259")).icon(IconName::FileCode).small().clicked() {
                     wb.open_sql_tab(Some(c.id.clone()), String::new());
                 }
-                if ui.button("编辑").icon(IconName::Edit).small().clicked() {
+                if ui.button(crate::i18n::tr("s0260")).icon(IconName::Edit).small().clicked() {
                     wb.begin_connection_dialog(c.clone(), false);
                     ui.open_dialog("connection");
                 }
-                if ui.button("删除").icon(IconName::Trash).danger().small().clicked() {
+                if ui.button(crate::i18n::tr("s0261")).icon(IconName::Trash).danger().small().clicked() {
                     wb.delete_connection_id = Some(c.id.clone());
                 }
             });
@@ -228,7 +233,7 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
         return;
     }
 
-    let title = if wb.connection_is_new { "新建连接" } else { "编辑连接" };
+    let title = if wb.connection_is_new { crate::i18n::tr("s0171") } else { crate::i18n::tr("s0262") };
     let preset_labels: Vec<(usize, String)> = PRESETS
         .iter()
         .enumerate()
@@ -243,7 +248,7 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
     ui.dialog("connection").title(title).children(|ui| {
         ui.column().w_fill().gap(10).children(|ui| {
             // Database type selector
-            form_row(ui, "数据库类型", |ui| {
+            form_row(ui, &crate::i18n::tr("s0263"), |ui| {
                 let form = &mut wb.connection_form;
                 if ui.select(&mut form.preset_idx, &preset_labels).w_fill().changed() {
                     let (label, driver, template) = PRESETS[form.preset_idx];
@@ -272,16 +277,16 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 match wb.driver_status(&db_type) {
                     crate::app::DriverStatus::Ready => {
                         if custom {
-                            format!("「{db_type}」驱动已就绪，将使用自定义驱动类 {expected}")
+                            crate::i18n::tr_args("s0986", &[("db_type", &(db_type)), ("expected", &(expected))])
                         } else {
-                            format!("「{db_type}」驱动 JAR 已就绪，将自动使用对应类型的驱动")
+                            crate::i18n::tr_args("s0987", &[("db_type", &(db_type))])
                         }
                     }
-                    crate::app::DriverStatus::MissingJar => format!(
-                        "「{db_type}」尚未配置 JAR，请到「设置 / JDBC 驱动管理」添加"
-                    ),
+                    crate::app::DriverStatus::MissingJar => {
+                        crate::i18n::tr_args("s0988", &[("db_type", &(db_type))])
+                    }
                     crate::app::DriverStatus::MissingClass => {
-                        format!("「{db_type}」已关联路径但未发现驱动类 {}", expected)
+                        crate::i18n::tr_args("s0989", &[("db_type", &(db_type)), ("expected", &(expected))])
                     }
                 }
             };
@@ -289,32 +294,32 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
             let form = &mut wb.connection_form;
             let (_, _, template) = PRESETS[form.preset_idx.min(PRESETS.len() - 1)];
             let has_params = template.contains('{');
-            let tab_list = [(0usize, "常规"), (1usize, "高级"), (2usize, "SSH 隧道")];
+            let tab_list = [(0usize, crate::i18n::tr("s0264")), (1usize, crate::i18n::tr("s0265")), (2usize, crate::i18n::tr("s0266"))];
             ui.tabs(&mut form.tab, &tab_list);
 
             if form.tab == 0 {
                 if let Some(profile) = wb.connection_dialog.as_mut() {
-                    form_row(ui, "连接名称", |ui| {
-                        ui.text_input(&mut profile.name).placeholder("例如 本地开发 MySQL");
+                    form_row(ui, &crate::i18n::tr("s0267"), |ui| {
+                        ui.text_input(&mut profile.name).placeholder(crate::i18n::tr("s0268"));
                     });
-                    form_row(ui, "颜色 / 置顶", |ui| {
+                    form_row(ui, &crate::i18n::tr("s0269"), |ui| {
                         let mut color_idx = CONN_COLORS.iter()
                             .position(|(_, hex)| hex.eq_ignore_ascii_case(&profile.color))
                             .unwrap_or(0);
                         let opts: Vec<(usize, String)> = CONN_COLORS.iter()
-                            .enumerate().map(|(i, (name, _))| (i, (*name).to_string())).collect();
+                            .enumerate().map(|(i, _)| (i, crate::i18n::tr(["s0236", "s0237", "s0238", "s0239", "s0240", "s0241", "s0242", "s0243"][i]))).collect();
                         if ui.select(&mut color_idx, &opts).w(130).changed() {
                             profile.color = CONN_COLORS[color_idx].1.to_string();
                         }
-                        ui.checkbox(&mut profile.pinned, "置顶").tooltip("在分组内固定排在前面");
+                        ui.checkbox(&mut profile.pinned, crate::i18n::tr("s0270")).tooltip(crate::i18n::tr("s0271"));
                     });
-                    form_row(ui, "备注", |ui| {
-                        ui.text_input(&mut profile.remark).placeholder("用途、环境说明（可选）");
+                    form_row(ui, &crate::i18n::tr("s0272"), |ui| {
+                        ui.text_input(&mut profile.remark).placeholder(crate::i18n::tr("s0273"));
                     });
-                    form_row(ui, "分组", |ui| {
+                    form_row(ui, &crate::i18n::tr("s0246"), |ui| {
                         ui.text_input(&mut form.group_text)
-                            .placeholder("用 / 分隔层级，如 生产 / 华东 / 核心");
-                        let mut options: Vec<(Vec<String>, String)> = vec![(Vec::new(), "选择分组…".into())];
+                            .placeholder(crate::i18n::tr("s0274"));
+                        let mut options: Vec<(Vec<String>, String)> = vec![(Vec::new(), crate::i18n::tr("s0275").into())];
                         options.extend(group_options.clone());
                         let mut chosen: Vec<String> = Vec::new();
                         if ui.select(&mut chosen, &options).w(116).small().changed()
@@ -325,25 +330,25 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     });
                     if has_params {
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            ui.text("主机").w(96).text_sm().muted();
+                            ui.text(crate::i18n::tr("s0276")).w(96).text_sm().muted();
                             if ui.text_input(&mut form.host).w_fill().changed() {
                                 profile.url = build_url(template, form);
                             }
-                            ui.text("端口").w(36).text_sm().muted();
+                            ui.text(crate::i18n::tr("s0277")).w(36).text_sm().muted();
                             if ui.text_input(&mut form.port).w(84).changed() {
                                 profile.url = build_url(template, form);
                             }
                         });
-                        form_row(ui, "数据库", |ui| {
+                        form_row(ui, &crate::i18n::tr("s0278"), |ui| {
                             if ui.text_input(&mut form.database).w_fill().changed() {
                                 profile.url = build_url(template, form);
                             }
                         });
                     }
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        ui.text("用户名").w(96).text_sm().muted();
+                        ui.text(crate::i18n::tr("s0279")).w(96).text_sm().muted();
                         ui.text_input(&mut profile.user).w_fill();
-                        ui.text("密码").w(40).text_sm().muted();
+                        ui.text(crate::i18n::tr("s0280")).w(40).text_sm().muted();
                         ui.text_input(&mut profile.password)
                             .password().revealable().w_fill();
                     });
@@ -355,59 +360,57 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                             form.database = d;
                         }
                     });
-                    form_row(ui, "驱动类", |ui| {
+                    form_row(ui, &crate::i18n::tr("s0247"), |ui| {
                         ui.text_input(&mut profile.driver)
-                            .mono().placeholder("留空按 JDBC URL 自动匹配").w_fill();
+                            .mono().placeholder(crate::i18n::tr("s0281")).w_fill();
                     });
                     ui.row().w_fill().pl(104).children(|ui| {
                         ui.text(&driver_hint).text_sm();
                     });
                     ui.row().w_fill().gap(16).pl(104).children(|ui| {
-                        ui.checkbox(&mut profile.read_only, "只读连接");
-                        ui.checkbox(&mut profile.production, "生产环境");
-                        ui.checkbox(&mut profile.tls, "启用 TLS")
-                            .tooltip("按数据库类型自动附加 SSL JDBC 参数，可在「高级」页覆盖");
+                        ui.checkbox(&mut profile.read_only, crate::i18n::tr("s0282"));
+                        ui.checkbox(&mut profile.production, crate::i18n::tr("s0283"));
+                        ui.checkbox(&mut profile.tls, crate::i18n::tr("s0284"))
+                            .tooltip(crate::i18n::tr("s0285"));
                     });
                 }
             } else if form.tab == 1 {
                 ui.column().w_fill().gap(8).children(|ui| {
-                    ui.text("附加 JDBC 属性（每行 key=value，# 开头为注释）")
+                    ui.text(crate::i18n::tr("s0286"))
                         .text_sm().muted();
                     ui.textarea(&mut form.props_text).mono().h(140).w_fill();
-                    ui.text(format!(
-                        "已加载 {driver_count} 个 JDBC 驱动类；JAR 关联可在「设置 / JDBC 驱动管理」中配置"
-                    ))
+                    ui.text(crate::i18n::tr_args("s0990", &[("driver_count", &(driver_count))]))
                     .text_sm()
                     .muted();
                 });
             } else if let Some(profile) = wb.connection_dialog.as_mut() {
                 ui.column().w_fill().gap(8).children(|ui| {
-                    ui.text("填写 SSH 主机即启用隧道；连接时会自动把 JDBC URL 的主机/端口改写到本地隧道端口。")
+                    ui.text(crate::i18n::tr("s0287"))
                         .text_sm().muted();
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        ui.text("SSH 主机").w(96).text_sm().muted();
-                        ui.text_input(&mut profile.ssh_host).placeholder("留空表示直连").w_fill();
-                        ui.text("端口").w(36).text_sm().muted();
+                        ui.text(crate::i18n::tr("s0288")).w(96).text_sm().muted();
+                        ui.text_input(&mut profile.ssh_host).placeholder(crate::i18n::tr("s0289")).w_fill();
+                        ui.text(crate::i18n::tr("s0277")).w(36).text_sm().muted();
                         if ui.text_input(&mut ssh_port_text).w(70).changed() {
                             profile.ssh_port = ssh_port_text.parse().unwrap_or(22);
                         }
                     });
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        ui.text("SSH 用户").w(96).text_sm().muted();
+                        ui.text(crate::i18n::tr("s0290")).w(96).text_sm().muted();
                         ui.text_input(&mut profile.ssh_user).w_fill();
-                        ui.text("密码").w(40).text_sm().muted();
+                        ui.text(crate::i18n::tr("s0280")).w(40).text_sm().muted();
                         ui.text_input(&mut profile.ssh_password)
                             .password().revealable().w_fill();
                     });
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        ui.text("私钥文件").w(96).text_sm().muted();
-                        ui.text_input(&mut profile.ssh_key_path).placeholder("留空则使用密码认证").w_fill();
-                        if ui.button("浏览…").small().clicked() {
-                            ui.show_file_dialog("ssh_key", FileDialog::open_file().title("选择 SSH 私钥"));
+                        ui.text(crate::i18n::tr("s0291")).w(96).text_sm().muted();
+                        ui.text_input(&mut profile.ssh_key_path).placeholder(crate::i18n::tr("s0292")).w_fill();
+                        if ui.button(crate::i18n::tr("s0293")).small().clicked() {
+                            ui.show_file_dialog("ssh_key", FileDialog::open_file().title(crate::i18n::tr("s0294")));
                         }
                     });
                     if !profile.ssh_key_path.trim().is_empty() && !profile.ssh_password.is_empty() {
-                        ui.text("私钥与密码都填写时，先尝试私钥，失败后再用密码认证。")
+                        ui.text(crate::i18n::tr("s0295"))
                             .text_sm()
                             .muted();
                     }
@@ -417,34 +420,31 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         }
                     }
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        ui.text("本地端口").w(96).text_sm().muted();
+                        ui.text(crate::i18n::tr("s0296")).w(96).text_sm().muted();
                         if ui.text_input(&mut ssh_local_text)
-                            .placeholder("0 = 自动分配").w(120).changed()
+                            .placeholder(crate::i18n::tr("s0297")).w(120).changed()
                         {
                             profile.ssh_local_port = ssh_local_text.parse().unwrap_or(0);
                         }
-                        ui.text("远程数据库").w(80).text_sm().muted();
+                        ui.text(crate::i18n::tr("s0298")).w(80).text_sm().muted();
                         ui.text_input(&mut profile.ssh_remote_host)
-                            .placeholder("SSH 服务器可达的 DB 主机").w_fill();
-                        ui.text("端口").w(36).text_sm().muted();
+                            .placeholder(crate::i18n::tr("s0299")).w_fill();
+                        ui.text(crate::i18n::tr("s0277")).w(36).text_sm().muted();
                         if ui.text_input(&mut ssh_remote_text).w(70).changed() {
                             profile.ssh_remote_port = ssh_remote_text.parse().unwrap_or(0);
                         }
                     });
-                    ui.text("首次连接将记录 SSH 主机密钥指纹（信任首次），后续指纹变化会拒绝连接。")
+                    ui.text(crate::i18n::tr("s0300"))
                         .text_sm().muted();
                 });
             }
 
             ui.separator();
             ui.row().w_fill().gap(8).children(|ui| {
-                if ui.button("测试连接").icon(IconName::Plug).small().clicked() {
+                if ui.button(crate::i18n::tr("s0258")).icon(IconName::Plug).small().clicked() {
                     if let Some(profile) = wb.connection_dialog.clone() {
                         if wb.driver_status(&profile.db_type) != crate::app::DriverStatus::Ready {
-                            let msg = format!(
-                                "「{}」尚未配置可用的 JDBC 驱动 JAR，请先在「设置 / JDBC 驱动管理」中添加",
-                                profile.db_type
-                            );
+                            let msg = crate::i18n::tr_args("s0301", &[("arg0", &(profile.db_type))]);
                             wb.status = msg.clone();
                             wb.toast = Some((msg, true));
                         } else {
@@ -463,17 +463,17 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     }
                 }
                 ui.spacer();
-                if ui.button("取消").small().clicked() {
+                if ui.button(crate::i18n::tr("s0302")).small().clicked() {
                     wb.connection_dialog = None;
                     ui.close_dialog("connection");
                 }
-                if ui.button(if wb.connection_is_new { "创建" } else { "保存" })
+                if ui.button(if wb.connection_is_new { crate::i18n::tr("s0303") } else { crate::i18n::tr("s0140") })
                     .primary().small().clicked()
                 {
                     let mut saved = wb.connection_dialog.clone().unwrap();
                     saved.name = saved.name.trim().to_string();
                     if saved.name.is_empty() {
-                        wb.toast = Some(("请输入连接名称".into(), true));
+                        wb.toast = Some((crate::i18n::tr("s0304").into(), true));
                     } else {
                         saved.group = split_group_path(&wb.connection_form.group_text);
                         saved.properties = parse_props(&wb.connection_form.props_text);
@@ -488,9 +488,7 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         ui.close_dialog("connection");
                         if !driver_ready {
                             wb.toast = Some((
-                                format!(
-                                    "连接已保存，但尚未配置对应 JAR；请到「设置 / JDBC 驱动管理」添加"
-                                ),
+                                crate::i18n::tr("s0305"),
                                 true,
                             ));
                         }
@@ -540,30 +538,30 @@ pub fn connection_io_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
             .unwrap_or_default(),
     };
     let export = io.mode == crate::app::ConnIoMode::Export;
-    let title = if export { "导出连接配置" } else { "导入连接配置" };
+    let title = if export { crate::i18n::tr("s0306") } else { crate::i18n::tr("s0307") };
     let mut submit = false;
     let mut cancel = false;
     ui.dialog("conn-io").title(title).children(|ui| {
         ui.column().w_fill().gap(8).children(|ui| {
             ui.text(if export {
-                "选择要写入配置文件的连接（密码将以明文写入，文件权限 600）。"
+                crate::i18n::tr("s0308")
             } else {
-                "选择要导入的连接；ID 相同的连接会被覆盖，其余为新增。"
+                crate::i18n::tr("s0309")
             })
             .text_sm()
             .muted();
             if entries.is_empty() {
-                ui.empty("没有可选择的连接");
+                ui.empty(crate::i18n::tr("s0310"));
             } else {
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.text(format!("已选 {} / {} 个连接", io.selected.len(), entries.len()))
+                    ui.text(crate::i18n::tr_args("s0871", &[("arg0", &io.selected.len()), ("arg1", &entries.len())]))
                         .text_sm()
                         .muted();
                     ui.spacer();
-                    if ui.button("全选").small().clicked() {
+                    if ui.button(crate::i18n::tr("s0311")).small().clicked() {
                         io.selected = entries.iter().map(|(id, _)| id.clone()).collect();
                     }
-                    if ui.button("全不选").small().clicked() {
+                    if ui.button(crate::i18n::tr("s0312")).small().clicked() {
                         io.selected.clear();
                     }
                 });
@@ -585,20 +583,20 @@ pub fn connection_io_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
             }
             if export {
                 ui.separator();
-                ui.field("加密口令（可选）").children(|ui| {
+                ui.field(crate::i18n::tr("s0313")).children(|ui| {
                     ui.text_input(&mut io.passphrase)
                         .password()
-                        .placeholder("留空则明文导出；填写后使用 AES-256-GCM 加密");
+                        .placeholder(crate::i18n::tr("s0314"));
                 });
             }
             ui.separator();
             ui.row().w_fill().gap(8).children(|ui| {
                 ui.spacer();
-                if ui.button("取消").small().clicked() {
+                if ui.button(crate::i18n::tr("s0302")).small().clicked() {
                     cancel = true;
                 }
                 if ui
-                    .button(if export { "导出…" } else { "导入" })
+                    .button(if export { crate::i18n::tr("s0315") } else { crate::i18n::tr("s0316") })
                     .primary()
                     .small()
                     .disabled(io.selected.is_empty())

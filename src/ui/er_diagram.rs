@@ -100,16 +100,16 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
 
     ui.column().w_fill().h_fill().gap(6).children(|ui| {
         ui.row().w_fill().gap(8).px(8).py(4).items_center().children(|ui| {
-            ui.text(format!("ER 图: {scope}")).font_bold();
-            ui.text(format!("{} 表 · {} 关系", shown.len(), relations.iter()
+            ui.text(crate::i18n::tr_args("s0951", &[("scope", &(scope))])).font_bold();
+            ui.text(crate::i18n::tr_args("s0891", &[("arg0", &shown.len()), ("arg1", &relations.iter()
                 .filter(|r| shown_names.contains(&r.from_table) && shown_names.contains(&r.to_table))
-                .count())).text_sm().muted();
-            ui.text_input(&mut filter).placeholder("筛选表 / 字段…").w(180);
-            if ui.button("刷新").icon(IconName::Refresh).small().clicked() { refresh = true; }
-            if ui.button("重新布局").small().clicked() { relayout = true; }
-            if ui.button("缩小").small().clicked() { zoom = (zoom - 0.15).max(0.4); }
+                .count())])).text_sm().muted();
+            ui.text_input(&mut filter).placeholder(crate::i18n::tr("s0445")).w(180);
+            if ui.button(crate::i18n::tr("s0323")).icon(IconName::Refresh).small().clicked() { refresh = true; }
+            if ui.button(crate::i18n::tr("s0446")).small().clicked() { relayout = true; }
+            if ui.button(crate::i18n::tr("s0447")).small().clicked() { zoom = (zoom - 0.15).max(0.4); }
             ui.text(format!("{}%", (zoom * 100.0) as i32)).text_sm().muted();
-            if ui.button("放大").small().clicked() { zoom = (zoom + 0.15).min(2.0); }
+            if ui.button(crate::i18n::tr("s0448")).small().clicked() { zoom = (zoom + 0.15).min(2.0); }
             if let Some(name) = &selected {
                 if let Some(t) = by_name.get(name) {
                     let node = DbNode {
@@ -124,19 +124,19 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                         children_loaded: true,
                         children: Vec::new(),
                     };
-                    if ui.button("打开数据").icon(IconName::Table).small().clicked() {
+                    if ui.button(crate::i18n::tr("s0449")).icon(IconName::Table).small().clicked() {
                         open_data = Some(node.clone());
                     }
-                    if ui.button("查看结构").icon(IconName::Layers).small().clicked() {
+                    if ui.button(crate::i18n::tr("s0450")).icon(IconName::Layers).small().clicked() {
                         open_structure = Some(node);
                     }
                 }
             }
             ui.spacer();
-            ui.text("拖动表头可调整位置").text_sm().muted();
+            ui.text(crate::i18n::tr("s0451")).text_sm().muted();
         });
         ui.row().w_fill().gap(8).px(8).children(|ui| {
-            ui.text(if loading { "正在读取外键元数据…" } else { &status })
+            ui.text(if loading { crate::i18n::tr("s0452") } else { status.clone() })
                 .text_sm().muted();
         });
 

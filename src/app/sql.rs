@@ -55,12 +55,12 @@ impl Workbench {
         let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else { return false };
         let TabKind::SqlEditor(editor) = &tab.kind else { return false };
         let Some(conn_id) = editor.conn_id.clone() else {
-            self.toast = Some(("请先选择一个连接（工具栏下拉框）".into(), true));
+            self.toast = Some((crate::i18n::tr("s0045").into(), true));
             return false;
         };
         if !self.connected.contains(&conn_id) {
             self.toast = Some((
-                "当前连接尚未就绪（可能正在建立或连接失败），请稍候重试并检查连接配置与 JDBC 驱动".into(),
+                crate::i18n::tr("s0046").into(),
                 true,
             ));
             return false;
@@ -72,7 +72,7 @@ impl Workbench {
         // A read-only connection never runs a non-read-only statement, explain included:
         // `EXPLAIN ANALYZE` really executes it, and not every driver limits itself to a plan.
         if profile_readonly && !util::sql_is_readonly(&sql) {
-            self.toast = Some(("只读连接禁止执行写入语句".into(), true));
+            self.toast = Some((crate::i18n::tr("s0047").into(), true));
             return false;
         }
         if !allow_write && !explain && !util::sql_is_readonly(&sql) {
@@ -95,7 +95,7 @@ impl Workbench {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             if let TabKind::SqlEditor(editor) = &mut tab.kind {
                 editor.last_sql = sql.clone();
-                editor.status = "执行中…".into();
+                editor.status = crate::i18n::tr("s0048").into();
             }
         }
         let timeout = self.config.settings.query_timeout;
@@ -120,13 +120,13 @@ impl Workbench {
     /// Interrupts the statement running on `conn_id` (Java bridge `Statement.cancel`).
     pub fn cancel_query(&mut self, conn_id: &str) {
         let Some(bridge) = self.bridge.as_ref() else {
-            self.toast = Some(("Java JDBC 桥接未启动".into(), true));
+            self.toast = Some((crate::i18n::tr("s0007").into(), true));
             return;
         };
         match bridge.cancel(conn_id) {
             Ok(id) => {
                 self.pending.insert(id, PendingAction::Cancel(conn_id.to_string()));
-                self.status = "已请求取消当前语句…".into();
+                self.status = crate::i18n::tr("s0049").into();
             }
             Err(e) => {
                 self.status = e.clone();

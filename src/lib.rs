@@ -7,6 +7,7 @@ pub mod crypto;
 pub mod dialect;
 pub mod explain;
 pub mod import;
+pub mod i18n;
 pub mod lint;
 pub mod logging;
 pub mod model;

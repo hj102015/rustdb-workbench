@@ -18,42 +18,42 @@ pub fn snippets_path() -> std::path::PathBuf {
 pub fn default_snippets() -> Vec<Snippet> {
     vec![
         Snippet {
-            title: "查询前 N 行".into(),
+            title: crate::i18n::tr("s0204").into(),
             prefix: "sel".into(),
             body: "SELECT ${1:*} FROM ${2:table_name} LIMIT ${3:100};".into(),
         },
         Snippet {
-            title: "条件查询".into(),
+            title: crate::i18n::tr("s0205").into(),
             prefix: "whr".into(),
             body: "SELECT ${1:columns} FROM ${2:table_name}\nWHERE ${3:id} = ${4:1};".into(),
         },
         Snippet {
-            title: "左连接".into(),
+            title: crate::i18n::tr("s0206").into(),
             prefix: "lj".into(),
             body: "SELECT ${1:a.*}\nFROM ${2:left_table} a\nLEFT JOIN ${3:right_table} b ON a.${4:id} = b.${5:left_id};".into(),
         },
         Snippet {
-            title: "分组统计".into(),
+            title: crate::i18n::tr("s0207").into(),
             prefix: "grp".into(),
             body: "SELECT ${1:column}, COUNT(*) AS cnt\nFROM ${2:table_name}\nGROUP BY ${1:column}\nORDER BY cnt DESC;".into(),
         },
         Snippet {
-            title: "插入单行".into(),
+            title: crate::i18n::tr("s0208").into(),
             prefix: "ins".into(),
             body: "INSERT INTO ${1:table_name} (${2:col1}, ${3:col2})\nVALUES (${4:val1}, ${5:val2});".into(),
         },
         Snippet {
-            title: "更新记录".into(),
+            title: crate::i18n::tr("s0209").into(),
             prefix: "upd".into(),
             body: "UPDATE ${1:table_name}\nSET ${2:column} = ${3:value}\nWHERE ${4:id} = ${5:1};".into(),
         },
         Snippet {
-            title: "删除记录".into(),
+            title: crate::i18n::tr("s0210").into(),
             prefix: "del".into(),
             body: "DELETE FROM ${1:table_name}\nWHERE ${2:id} = ${3:1};".into(),
         },
         Snippet {
-            title: "公共 table 表达式".into(),
+            title: crate::i18n::tr("s0211").into(),
             prefix: "cte".into(),
             body: "WITH ${1:cte_name} AS (\n  SELECT ${2:columns} FROM ${3:table_name}\n)\nSELECT * FROM ${1:cte_name};".into(),
         },

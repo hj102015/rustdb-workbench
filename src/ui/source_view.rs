@@ -23,16 +23,16 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         ui.row().w_fill().gap(8).px(8).py(4).items_center().children(|ui| {
             ui.text(format!("{object_type} · {name}")).font_bold();
             ui.spacer();
-            if ui.button("刷新").icon(IconName::Refresh).small().clicked() { refresh = true; }
-            if ui.button("在 SQL 编辑器中编辑").icon(IconName::Code).small().clicked() {
+            if ui.button(crate::i18n::tr("s0323")).icon(IconName::Refresh).small().clicked() { refresh = true; }
+            if ui.button(crate::i18n::tr("s0649")).icon(IconName::Code).small().clicked() {
                 edit_sql = Some(sql.clone());
             }
-            if ui.button("另存 .sql").icon(IconName::Download).small().clicked() {
+            if ui.button(crate::i18n::tr("s0663")).icon(IconName::Download).small().clicked() {
                 save = true;
             }
         });
         ui.row().w_fill().gap(8).px(8).children(|ui| {
-            ui.text(if loading { "正在读取源码…" } else { &status })
+            ui.text(if loading { crate::i18n::tr("s0055") } else { status.clone() })
                 .text_sm().muted();
             if !note.is_empty() {
                 ui.text(&note).text_sm().muted();

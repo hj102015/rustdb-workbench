@@ -25,7 +25,7 @@ fn random_bytes<const N: usize>() -> [u8; N] {
 
 fn derive_key(passphrase: &str, salt: &[u8]) -> Result<[u8; 32], String> {
     if passphrase.is_empty() {
-        return Err("加密口令不能为空".into());
+        return Err(crate::i18n::tr("s0111").into());
     }
     let mut key = [0u8; 32];
     Argon2::default()
@@ -38,8 +38,8 @@ fn encrypt_raw(plaintext: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String> {
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| format!(" cipher 初始化失败: {e}"))?;
     let nonce_bytes = random_bytes::<NONCE_LEN>();
     let ciphertext = cipher
-        .encrypt(&Nonce::try_from(&nonce_bytes[..]).map_err(|_| "nonce 无效".to_string())?, plaintext)
-        .map_err(|_| "加密失败".to_string())?;
+        .encrypt(&Nonce::try_from(&nonce_bytes[..]).map_err(|_| crate::i18n::tr("s0112").to_string())?, plaintext)
+        .map_err(|_| crate::i18n::tr("s0113").to_string())?;
     let mut out = Vec::with_capacity(NONCE_LEN + ciphertext.len());
     out.extend_from_slice(&nonce_bytes);
     out.extend_from_slice(&ciphertext);
@@ -48,12 +48,12 @@ fn encrypt_raw(plaintext: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String> {
 
 fn decrypt_raw(blob: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String> {
     if blob.len() < NONCE_LEN {
-        return Err("加密数据不完整".into());
+        return Err(crate::i18n::tr("s0114").into());
     }
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| format!("cipher 初始化失败: {e}"))?;
     cipher
-        .decrypt(&Nonce::try_from(&blob[..NONCE_LEN]).map_err(|_| "nonce 无效".to_string())?, &blob[NONCE_LEN..])
-        .map_err(|_| "解密失败：口令错误或文件已损坏".into())
+        .decrypt(&Nonce::try_from(&blob[..NONCE_LEN]).map_err(|_| crate::i18n::tr("s0112").to_string())?, &blob[NONCE_LEN..])
+        .map_err(|_| crate::i18n::tr("s0115").into())
 }
 
 /// 用口令加密一段文本，输出带算法标识与随机盐的单行字符串（可直接保存为文件）。
@@ -71,14 +71,14 @@ pub fn encrypt_with_passphrase(plaintext: &str, passphrase: &str) -> Result<Stri
 /// 解密 `encrypt_with_passphrase` 的输出。
 pub fn decrypt_with_passphrase(text: &str, passphrase: &str) -> Result<String, String> {
     let body = text.trim().strip_prefix(ENCRYPTED_HEADER)
-        .ok_or_else(|| "不是加密配置文件（缺少标识头）".to_string())?;
+        .ok_or_else(|| crate::i18n::tr("s0116").to_string())?;
     let (salt_b64, blob_b64) = body.split_once(':')
-        .ok_or_else(|| "加密配置文件格式无效".to_string())?;
-    let salt = b64().decode(salt_b64).map_err(|_| "盐值格式无效".to_string())?;
-    let blob = b64().decode(blob_b64).map_err(|_| "密文格式无效".to_string())?;
+        .ok_or_else(|| crate::i18n::tr("s0117").to_string())?;
+    let salt = b64().decode(salt_b64).map_err(|_| crate::i18n::tr("s0118").to_string())?;
+    let blob = b64().decode(blob_b64).map_err(|_| crate::i18n::tr("s0119").to_string())?;
     let key = derive_key(passphrase, &salt)?;
     String::from_utf8(decrypt_raw(&blob, &key)?)
-        .map_err(|_| "解密结果不是有效文本".into())
+        .map_err(|_| crate::i18n::tr("s0120").into())
 }
 
 /// 读取或创建本机 32 字节密钥文件（权限 600）。
@@ -122,9 +122,9 @@ pub fn decrypt_local(value: &str) -> Result<String, String> {
         return Ok(value.to_string());
     };
     let key = load_or_create_local_key().map_err(|e| format!("读取本机密钥失败: {e}"))?;
-    let blob = b64().decode(blob_b64).map_err(|_| "凭据密文格式无效".to_string())?;
+    let blob = b64().decode(blob_b64).map_err(|_| crate::i18n::tr("s0121").to_string())?;
     String::from_utf8(decrypt_raw(&blob, &key)?)
-        .map_err(|_| "凭据解密失败：本机密钥不匹配".into())
+        .map_err(|_| crate::i18n::tr("s0122").into())
 }
 
 #[cfg(test)]

@@ -51,7 +51,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         // ── 工具栏：第一行是连接 / 数据库与执行，第二行是辅助工具 ──────────────
         ui.column().w_fill().bg_surface().bordered().rounded_md().children(|ui| {
             ui.row().w_fill().gap(8).px(10).py(7).items_center().children(|ui| {
-                ui.text("连接").text_sm().muted();
+                ui.text(crate::i18n::tr("s0191")).text_sm().muted();
                 if !connections.is_empty() {
                     let mut choice = conn_id.clone().unwrap_or_default();
                     ui.select(&mut choice, &connections).w(180);
@@ -60,23 +60,23 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                         wb.connect_if_needed(&choice);
                     }
                 } else {
-                    ui.text("未配置连接").text_sm().muted();
+                    ui.text(crate::i18n::tr("s0668")).text_sm().muted();
                 }
                 let connected = conn_id.as_deref()
                     .is_some_and(|cid| wb.connected.contains(cid));
                 ui.row().bg_muted().rounded_full().px(8).py(2).children(|ui| {
-                    ui.text(if connected { "● 已连接" } else { "○ 未连接" })
+                    ui.text(if connected { crate::i18n::tr("s0669") } else { crate::i18n::tr("s0670") })
                         .text_sm();
                 });
                 if !connected {
                     if let Some(cid) = conn_id.clone() {
-                        if ui.button("连接").small().primary().clicked() {
+                        if ui.button(crate::i18n::tr("s0191")).small().primary().clicked() {
                             wb.connect_if_needed(&cid);
                         }
                     }
                 }
                 ui.vertical_separator();
-                ui.text("数据库").text_sm().muted();
+                ui.text(crate::i18n::tr("s0278")).text_sm().muted();
                 let databases: Vec<(String, String)> = conn_id.as_deref()
                     .map(|cid| wb.database_options(cid))
                     .unwrap_or_default()
@@ -85,7 +85,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     .collect();
                 if databases.is_empty() {
                     let mut placeholder = String::new();
-                    ui.select(&mut placeholder, &[(String::new(), "（连接后可选）".to_string())])
+                    ui.select(&mut placeholder, &[(String::new(), crate::i18n::tr("s0671").to_string())])
                         .w(170);
                 } else {
                     let cid = conn_id.clone().unwrap_or_default();
@@ -102,31 +102,31 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                         .icon_only()
                         .ghost()
                         .small()
-                        .tooltip("刷新数据库列表")
+                        .tooltip(crate::i18n::tr("s0672"))
                         .clicked()
                     {
                         refresh_db = conn_id.clone();
                     }
                 }
                 ui.spacer();
-                let running = status.starts_with("执行中");
-                if ui.button("执行").icon(IconName::Play).primary().small()
-                    .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::RunSql, "执行 SQL"))
+                let running = status.starts_with(&crate::i18n::tr("s0673"));
+                if ui.button(crate::i18n::tr("s0674")).icon(IconName::Play).primary().small()
+                    .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::RunSql, &crate::i18n::tr("s0175")))
                     .clicked()
                 {
                     wb.send_sql(tab_id, sql.clone(), false, false);
                 }
-                if ui.button("执行计划").icon(IconName::Wrench).small()
-                    .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::ExplainSql, "执行计划"))
+                if ui.button(crate::i18n::tr("s0176")).icon(IconName::Wrench).small()
+                    .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::ExplainSql, &crate::i18n::tr("s0176")))
                     .clicked()
                 {
                     wb.send_sql(tab_id, sql.clone(), false, true);
                 }
-                if ui.button("停止")
+                if ui.button(crate::i18n::tr("s0625"))
                     .icon(IconName::Stop)
                     .small()
                     .danger()
-                    .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::StopQuery, "停止执行"))
+                    .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::StopQuery, &crate::i18n::tr("s0180")))
                     .disabled(!running)
                     .clicked()
                 {
@@ -137,42 +137,42 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
             });
             ui.separator();
             ui.row().w_fill().gap(6).px(10).py(5).items_center().children(|ui| {
-                if ui.button("补全").small().ghost()
-                    .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::SqlCompletion, "SQL 补全"))
+                if ui.button(crate::i18n::tr("s0675")).small().ghost()
+                    .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::SqlCompletion, &crate::i18n::tr("s0676")))
                     .clicked()
                 {
                     open_requested = true;
                 }
-                if ui.button("格式化").small().ghost()
-                    .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::FormatSql, "格式化 SQL"))
+                if ui.button(crate::i18n::tr("s0677")).small().ghost()
+                    .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::FormatSql, &crate::i18n::tr("s0177")))
                     .clicked()
                 {
                     sql = util::format_sql(&sql);
                 }
-                let mut snippets_btn = ui.button("片段").small().ghost();
+                let mut snippets_btn = ui.button(crate::i18n::tr("s0666")).small().ghost();
                 if snippets_open { snippets_btn = snippets_btn.primary(); }
                 if snippets_btn.clicked() {
                     snippets_open = !snippets_open;
                 }
-                let mut lint_btn = ui.button("静态检查").small().ghost()
-                    .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::SqlLint, "SQL 静态检查"));
+                let mut lint_btn = ui.button(crate::i18n::tr("s0678")).small().ghost()
+                    .tooltip(crate::shortcuts::tooltip(&wb.config.settings, crate::shortcuts::Action::SqlLint, &crate::i18n::tr("s0179")));
                 if lint_open { lint_btn = lint_btn.primary(); }
                 if lint_btn.clicked() {
                     issues = crate::lint::lint_sql(&sql);
                     lint_open = !lint_open;
-                    wb.status = format!("SQL 静态检查：{} 个问题", issues.len());
+                    wb.status = crate::i18n::tr_args("s0860", &[("arg0", &(issues.len()))]);
                 }
-                if ui.button("清空结果").small().ghost().clicked() {
+                if ui.button(crate::i18n::tr("s0510")).small().ghost().clicked() {
                     if let Some(t) = wb.tabs.iter_mut().find(|t| t.id == tab_id) {
                         if let TabKind::SqlEditor(e) = &mut t.kind {
                             e.result = None;
-                            e.status = "就绪".into();
+                            e.status = crate::i18n::tr("s0162").into();
                         }
                     }
                 }
                 if let Some(res) = result.as_ref() {
-                    if ui.button("固定结果").icon(IconName::Save).small().ghost().clicked() {
-                        let label = format!("运行 #{}", pinned_results.len() + 1);
+                    if ui.button(crate::i18n::tr("s0679")).icon(IconName::Save).small().ghost().clicked() {
+                        let label = crate::i18n::tr_args("s0913", &[("arg0", &(pinned_results.len() + 1))]);
                         pinned_results.push(crate::model::PinnedResult {
                             label,
                             sql: last_sql.clone(),
@@ -181,21 +181,21 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                         if pinned_results.len() > 10 {
                             pinned_results.remove(0);
                         }
-                        wb.toast = Some((format!("已固定结果（共 {} 条快照）", pinned_results.len()), false));
+                        wb.toast = Some((crate::i18n::tr_args("s0914", &[("arg0", &(pinned_results.len()))]), false));
                     }
-                    if pinned_results.len() >= 2 && ui.button("结果对比").small().ghost().clicked() {
+                    if pinned_results.len() >= 2 && ui.button(crate::i18n::tr("s0680")).small().ghost().clicked() {
                         compare_open = true;
                     }
                 }
                 ui.spacer();
                 if let Some(block) = result.as_ref().and_then(|r| r.first_grid()) {
-                    if ui.button("导出 CSV").icon(IconName::Download).small().ghost().clicked() {
+                    if ui.button(crate::i18n::tr("s0340")).icon(IconName::Download).small().ghost().clicked() {
                         let path = dirs::download_dir()
                             .unwrap_or_else(|| std::env::temp_dir())
                             .join("rustdb-workbench-result.csv");
                         match crate::util::export_csv(block, &path) {
-                            Ok(()) => wb.toast = Some((format!("已导出 {}", path.display()), false)),
-                            Err(e) => wb.toast = Some((format!("导出失败: {e}"), true)),
+                            Ok(()) => wb.toast = Some((crate::i18n::tr_args("s0875", &[("arg0", &(path.display()))]), false)),
+                            Err(e) => wb.toast = Some((crate::i18n::tr_args("s0999", &[("e", &(e))]), true)),
                         }
                     }
                 }
@@ -214,20 +214,20 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     || s.prefix.to_ascii_lowercase().contains(&key))
                 .collect();
             ui.row().w_fill().gap(6).px(8).py(3).items_center().children(|ui| {
-                ui.text("片段").text_sm().muted();
-                ui.text_input(&mut snippet_filter).placeholder("筛选片段…").w(140);
-                if ui.button("新建片段").small().clicked() {
+                ui.text(crate::i18n::tr("s0666")).text_sm().muted();
+                ui.text_input(&mut snippet_filter).placeholder(crate::i18n::tr("s0681")).w(140);
+                if ui.button(crate::i18n::tr("s0682")).small().clicked() {
                     wb.snippet_dialog = Some(crate::model::SnippetDialog::default());
                 }
                 ui.spacer();
-                ui.text(format!("{} 个片段", shown.len())).text_sm().muted();
+                ui.text(crate::i18n::tr_args("s0915", &[("arg0", &(shown.len()))])).text_sm().muted();
             });
             ui.row().w_fill().gap(4).px(8).py(3).items_center().children(|ui| {
                 for (idx, s) in shown.iter().take(10) {
                     if ui.button(format!("{} ({})", s.title, s.prefix)).small().clicked() {
                         pending_snippet = Some(*idx);
                     }
-                    if ui.button("编辑").small().clicked() {
+                    if ui.button(crate::i18n::tr("s0260")).small().clicked() {
                         wb.snippet_dialog = Some(crate::model::SnippetDialog {
                             editing: Some(*idx),
                             title: s.title.clone(),
@@ -245,8 +245,8 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
             .first(|ui| {
                 ui.column().w_fill().h_fill().gap(0).bg_surface().bordered().rounded_md().children(|ui| {
                     ui.row().w_fill().gap(8).px(10).py(5).items_center().children(|ui| {
-                        ui.text("SQL 编辑器").text_sm().muted();
-                        ui.text(format!("{} 行 · {} 字符", sql.lines().count(), sql.chars().count()))
+                        ui.text(crate::i18n::tr("s0016")).text_sm().muted();
+                        ui.text(crate::i18n::tr_args("s0916", &[("arg0", &sql.lines().count()), ("arg1", &sql.chars().count())]))
                             .text_sm().muted();
                         ui.spacer();
                         ui.text(&status).text_sm().muted();
@@ -351,7 +351,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                             .min(items.len().saturating_sub(shown));
                         let mut clicked = None;
                         ui.row().w_fill().gap(4).px(8).py(3).items_center().children(|ui| {
-                            ui.text(format!("补全 · {}", items[selected].detail))
+                            ui.text(crate::i18n::tr_args("s0917", &[("arg0", &(items[selected].detail))]))
                                 .text_sm()
                                 .muted();
                             for (offset, item) in items.iter().skip(start).take(shown).enumerate() {
@@ -365,7 +365,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                                 }
                             }
                             ui.spacer();
-                            ui.text("↑↓ 选择 · Tab/Enter 接受 · Esc 关闭")
+                            ui.text(crate::i18n::tr("s0683"))
                                 .text_sm()
                                 .muted();
                         });
@@ -387,7 +387,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     completion_count = items.len();
 
                     ui.row().w_fill().gap(8).px(8).py(2).items_center().children(|ui| {
-                        if ui.button("运行选中").small().ghost().clicked() {
+                        if ui.button(crate::i18n::tr("s0684")).small().ghost().clicked() {
                             let selection = ui.text_selection(&input);
                             let chosen = selection
                                 .map(|s| util::statement_at(&sql, s.range()))
@@ -395,10 +395,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                             wb.send_sql(tab_id, chosen, false, false);
                         }
                         ui.spacer();
-                        ui.text(format!(
-                            "{} 补全 · Tab/Enter 接受 · Esc 关闭",
-                            crate::shortcuts::display(&wb.config.settings, crate::shortcuts::Action::SqlCompletion)
-                        ))
+                        ui.text(crate::i18n::tr_args("s0918", &[("arg0", &(crate::shortcuts::display(&wb.config.settings, crate::shortcuts::Action::SqlCompletion)))]))
                             .text_sm()
                             .muted();
                     });
@@ -408,9 +405,9 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
             .second(|ui| {
                 ui.column().w_fill().h_fill().gap(0).bg_surface().bordered().rounded_md().children(|ui| {
                     ui.row().w_fill().gap(8).px(10).py(5).items_center().children(|ui| {
-                        ui.text("查询结果").text_sm().muted();
+                        ui.text(crate::i18n::tr("s0685")).text_sm().muted();
                         if let Some(res) = &result {
-                            ui.text(format!("{} ms · {} 条语句", res.elapsed_ms, res.statements.len()))
+                            ui.text(crate::i18n::tr_args("s0919", &[("arg0", &(res.elapsed_ms)), ("arg1", &(res.statements.len()))]))
                                 .text_sm().muted();
                         }
                         ui.spacer();
@@ -420,22 +417,22 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     ui.column().w_fill().h_fill().gap(4).px(8).py(6).children(|ui| {
                     if lint_open {
                         ui.row().w_fill().gap(8).px(8).py(3).items_center().children(|ui| {
-                            ui.text(format!("静态检查 · {} 个问题", issues.len())).text_sm().muted();
+                            ui.text(crate::i18n::tr_args("s0920", &[("arg0", &(issues.len()))])).text_sm().muted();
                             ui.spacer();
-                            if ui.button("关闭检查").small().clicked() { lint_open = false; }
+                            if ui.button(crate::i18n::tr("s0686")).small().clicked() { lint_open = false; }
                         });
                         if issues.is_empty() {
-                            ui.text("未发现语法风险").text_sm().muted();
+                            ui.text(crate::i18n::tr("s0687")).text_sm().muted();
                         } else {
                             for issue in issues.iter().take(8) {
                                 ui.row().w_fill().gap(6).px(8).py(2).items_center().children(|ui| {
                                     ui.text(match issue.severity {
-                                        crate::lint::Severity::Error => "错误",
-                                        crate::lint::Severity::Warning => "警告",
+                                        crate::lint::Severity::Error => crate::i18n::tr("s0688"),
+                                        crate::lint::Severity::Warning => crate::i18n::tr("s0689"),
                                     }).text_sm();
                                     ui.text(&issue.message).text_sm();
                                     ui.spacer();
-                                    ui.text(format!("位置 {}", issue.offset)).text_sm().muted();
+                                    ui.text(crate::i18n::tr_args("s0921", &[("arg0", &(issue.offset))])).text_sm().muted();
                                 });
                             }
                         }
@@ -443,20 +440,20 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     if let Some(res) = &result {
                         if is_explain {
                             ui.row().w_fill().gap(8).px(8).py(3).items_center().children(|ui| {
-                                let mut graph_btn = ui.button("图形计划").small();
+                                let mut graph_btn = ui.button(crate::i18n::tr("s0690")).small();
                                 if plan_graph { graph_btn = graph_btn.primary(); }
                                 if graph_btn.clicked() { plan_graph = true; }
-                                let mut text_btn = ui.button("文本计划").small();
+                                let mut text_btn = ui.button(crate::i18n::tr("s0691")).small();
                                 if !plan_graph { text_btn = text_btn.primary(); }
                                 if text_btn.clicked() { plan_graph = false; }
                                 if plan_graph {
-                                    ui.text_input(&mut plan_filter).placeholder("筛选节点…").w(160);
-                                    if ui.button("缩小").small().clicked() {
+                                    ui.text_input(&mut plan_filter).placeholder(crate::i18n::tr("s0692")).w(160);
+                                    if ui.button(crate::i18n::tr("s0447")).small().clicked() {
                                         plan_zoom = (plan_zoom - 0.15).max(0.4);
                                     }
                                     ui.text(format!("{}%", (plan_zoom * 100.0) as i32))
                                         .text_sm().muted();
-                                    if ui.button("放大").small().clicked() {
+                                    if ui.button(crate::i18n::tr("s0448")).small().clicked() {
                                         plan_zoom = (plan_zoom + 0.15).min(2.0);
                                     }
                                 }
@@ -479,8 +476,8 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                             .muted();
                     } else {
                         is_explain = false;
-                        ui.empty("暂无查询结果")
-                            .description("在上方编写 SQL，点击「执行」或选中语句后「运行选中」");
+                        ui.empty(crate::i18n::tr("s0693"))
+                            .description(crate::i18n::tr("s0694"));
                     }
                     });
                 });
@@ -521,30 +518,29 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         let mut right_idx = pinned_results.len().saturating_sub(1);
         let mut cancel = false;
         let opts: Vec<(usize, String)> = pinned_results.iter().enumerate()
-            .map(|(i, p)| (i, format!("{} · {} 行", p.label,
-                p.result.first_grid().map(|b| b.rows.len()).unwrap_or(0))))
+            .map(|(i, p)| (i, crate::i18n::tr_args("s0922", &[("arg0", &(p.label)), ("arg1", &p.result.first_grid().map(|b| b.rows.len()).unwrap_or(0))])))
             .collect();
-        ui.dialog("result-compare").title("选择两次运行结果进行对比").children(|ui| {
+        ui.dialog("result-compare").title(crate::i18n::tr("s0695")).children(|ui| {
             ui.column().w_fill().gap(10).children(|ui| {
                 ui.row().w_fill().gap(8).children(|ui| {
-                    ui.text("左侧（基准）").w(100);
+                    ui.text(crate::i18n::tr("s0696")).w(100);
                     ui.select(&mut left_idx, &opts).w_fill();
                 });
                 ui.row().w_fill().gap(8).children(|ui| {
-                    ui.text("右侧（对照）").w(100);
+                    ui.text(crate::i18n::tr("s0697")).w(100);
                     ui.select(&mut right_idx, &opts).w_fill();
                 });
                 ui.row().w_fill().gap(8).children(|ui| {
                     ui.spacer();
-                    if ui.button("取消").small().clicked() { cancel = true; }
-                    if ui.button("开始对比").primary().small().clicked() {
+                    if ui.button(crate::i18n::tr("s0302")).small().clicked() { cancel = true; }
+                    if ui.button(crate::i18n::tr("s0698")).primary().small().clicked() {
                         if let (Some(l), Some(r)) = (pinned_results.get(left_idx), pinned_results.get(right_idx)) {
                             let cmp = crate::model::ResultCompareTab {
                                 left: l.clone(), right: r.clone(), sub_tab: 0,
                             };
                             wb.open_or_focus_tab(
                                 |_k| false,
-                                |id| crate::model::Tab::new(id, format!("结果对比 · {} vs {}", l.label, r.label),
+                                |id| crate::model::Tab::new(id, crate::i18n::tr_args("s0923", &[("arg0", &(l.label)), ("arg1", &(r.label))]),
                                     crate::model::TabKind::ResultCompare(cmp)),
                             );
                             if let Some(t) = wb.tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -583,9 +579,9 @@ fn render_raw_result(
         .enumerate()
         .map(|(i, b)| {
             if b.columns.is_empty() {
-                (i, format!("语句 {} · {} 行受影响", i + 1, b.update_count))
+                (i, crate::i18n::tr_args("s0924", &[("arg0", &(i + 1)), ("arg1", &(b.update_count))]))
             } else {
-                (i, format!("语句 {} · {} 行", i + 1, b.rows.len()))
+                (i, crate::i18n::tr_args("s0925", &[("arg0", &(i + 1)), ("arg1", &(b.rows.len()))]))
             }
         })
         .collect();

@@ -36,7 +36,7 @@ impl Workbench {
     pub(super) fn loading_node(&self, parent: &str, catalog: Option<String>, schema: Option<String>, conn_id: String) -> DbNode {
         DbNode {
             id: format!("{parent}/loading"),
-            label: "加载对象…".into(),
+            label: crate::i18n::tr("s0080").into(),
             kind: NodeKind::Placeholder,
             conn_id,
             catalog,
@@ -294,7 +294,7 @@ impl Workbench {
         }
         self.rebuild_tree();
         self.persist();
-        self.status = "已删除分组（连接已移至上级）".into();
+        self.status = crate::i18n::tr("s0081").into();
     }
 }
 

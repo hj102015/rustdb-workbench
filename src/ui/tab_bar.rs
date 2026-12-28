@@ -72,35 +72,35 @@ pub fn tab_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         active_rect = Some(resp.rect());
                     }
                     ui.context_menu(&resp).children(|ui| {
-                        if ui.menu_item("关闭当前标签页").icon(IconName::Close).clicked() {
+                        if ui.menu_item(crate::i18n::tr("s0189")).icon(IconName::Close).clicked() {
                             actions.push(TabAction::Close(*id));
                         }
-                        if ui.menu_item("关闭非当前标签页")
+                        if ui.menu_item(crate::i18n::tr("s0805"))
                             .icon(IconName::Files)
                             .disabled(count < 2)
                             .clicked()
                         {
                             actions.push(TabAction::CloseOthers(*id));
                         }
-                        if ui.menu_item("关闭左侧全部")
+                        if ui.menu_item(crate::i18n::tr("s0806"))
                             .icon(IconName::ChevronsLeft)
                             .disabled(pos == 0)
                             .clicked()
                         {
                             actions.push(TabAction::CloseLeft(*id));
                         }
-                        if ui.menu_item("关闭右侧全部")
+                        if ui.menu_item(crate::i18n::tr("s0807"))
                             .icon(IconName::ChevronsRight)
                             .disabled(pos + 1 >= count)
                             .clicked()
                         {
                             actions.push(TabAction::CloseRight(*id));
                         }
-                        if ui.menu_item("全部关闭").icon(IconName::Trash).danger().clicked() {
+                        if ui.menu_item(crate::i18n::tr("s0808")).icon(IconName::Trash).danger().clicked() {
                             actions.push(TabAction::CloseAll);
                         }
                         ui.menu_separator();
-                        if ui.menu_item("标签页管理…").icon(IconName::List).clicked() {
+                        if ui.menu_item(crate::i18n::tr("s0516")).icon(IconName::List).clicked() {
                             actions.push(TabAction::OpenManager);
                         }
                     });
@@ -110,8 +110,8 @@ pub fn tab_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         .icon_only()
                         .ghost()
                         .small()
-                        .aria_label("关闭标签页")
-                        .tooltip("关闭")
+                        .aria_label(crate::i18n::tr("s0809"))
+                        .tooltip(crate::i18n::tr("s0235"))
                         .clicked()
                     {
                         actions.push(TabAction::Close(*id));

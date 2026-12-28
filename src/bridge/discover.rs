@@ -94,13 +94,13 @@ pub fn resolve_java(explicit: &str) -> Option<PathBuf> {
 
 pub fn java_version(java: &Path) -> String {
     let Ok(output) = Command::new(java).arg("-version").output() else {
-        return "无法读取 Java 版本".into();
+        return crate::i18n::tr("s0082").into();
     };
     let text = String::from_utf8_lossy(&output.stderr);
     text.lines()
         .next()
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|| "未知版本".into())
+        .unwrap_or_else(|| crate::i18n::tr("s0083").into())
 }
 
 /// Locate the compiled bridge jar or the Java source fallback.

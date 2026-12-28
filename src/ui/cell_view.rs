@@ -52,14 +52,14 @@ pub fn cell_view_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
             if let Some(view) = wb.cell_view.as_ref() {
                 let result = if view.binary && !view.hex_mode {
                     hex_decode(&view.value)
-                        .ok_or_else(|| "十六进制内容无效".to_string())
+                        .ok_or_else(|| crate::i18n::tr("s0229").to_string())
                         .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()))
                 } else {
                     std::fs::write(path, &view.value).map_err(|e| e.to_string())
                 };
                 match result {
-                    Ok(()) => wb.status = format!("已保存 {}", path.display()),
-                    Err(e) => wb.toast = Some((format!("保存失败: {e}"), true)),
+                    Ok(()) => wb.status = crate::i18n::tr_args("s0867", &[("arg0", &path.display())]),
+                    Err(e) => wb.toast = Some((crate::i18n::tr_args("s1000", &[("e", &(e))]), true)),
                 }
             }
         }
@@ -72,29 +72,29 @@ pub fn cell_view_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
     }
     let mut close = false;
     ui.dialog("cell-value")
-        .title(format!("{} · {} · 完整单元格", view.table, view.column))
+        .title(crate::i18n::tr_args("s0868", &[("arg0", &view.table), ("arg1", &view.column)]))
         .children(|ui| {
             ui.column().w_fill().gap(8).children(|ui| {
                 ui.text(&view.status).text_sm().muted();
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                     ui.text(format!("{} · {}", view.column, view.column_type)).text_sm().muted();
                     if !view.column_remark.is_empty() {
-                        ui.text(format!("注释：{}", view.column_remark)).text_sm().muted();
+                        ui.text(crate::i18n::tr_args("s0869", &[("arg0", &view.column_remark)])).text_sm().muted();
                     }
                     ui.spacer();
-                    ui.text(format!("{} 字符", view.length)).text_sm().muted();
+                    ui.text(crate::i18n::tr_args("s0870", &[("arg0", &view.length)])).text_sm().muted();
                 });
                 if view.binary {
                     ui.row().w_fill().gap(6).children(|ui| {
-                        if ui.button("十六进制").small().clicked() { view.hex_mode = true; }
-                        if ui.button("UTF-8 文本预览").small().clicked() { view.hex_mode = false; }
+                        if ui.button(crate::i18n::tr("s0230")).small().clicked() { view.hex_mode = true; }
+                        if ui.button(crate::i18n::tr("s0231")).small().clicked() { view.hex_mode = false; }
                         if let Some(kind) = view.image_kind {
-                            ui.text(format!("图像：{kind}")).text_sm().muted();
+                            ui.text(crate::i18n::tr_args("s0985", &[("kind", &(kind))])).text_sm().muted();
                         }
                     });
                 } else {
                     let mut fmt = view.format_json;
-                    if ui.checkbox(&mut fmt, "JSON 格式化").changed() {
+                    if ui.checkbox(&mut fmt, crate::i18n::tr("s0232")).changed() {
                         view.format_json = fmt;
                     }
                 }
@@ -111,13 +111,13 @@ pub fn cell_view_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 }
                 let mut shown: String = content.chars().take(200_000).collect();
                 if shown.len() < content.len() {
-                    ui.text("内容过长，仅预览前 200000 字符；另存文件会写出完整内容").text_sm().muted();
+                    ui.text(crate::i18n::tr("s0233")).text_sm().muted();
                 }
                 ui.textarea(&mut shown).mono().read_only().w_fill().h(300);
                 ui.row().w_fill().gap(8).children(|ui| {
                     ui.spacer();
-                    if ui.button("另存为文件").small().clicked() { wb.cell_save_pending = true; }
-                    if ui.button("关闭").small().clicked() { close = true; }
+                    if ui.button(crate::i18n::tr("s0234")).small().clicked() { wb.cell_save_pending = true; }
+                    if ui.button(crate::i18n::tr("s0235")).small().clicked() { close = true; }
                 });
             });
         });

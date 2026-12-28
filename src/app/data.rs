@@ -82,7 +82,7 @@ impl Workbench {
                 g.deleted_rows.clear();
                 g.edit_cell = None;
                 g.selected_row = None;
-                g.status = "查询中…".into();
+                g.status = crate::i18n::tr("s0015").into();
             }
         }
         self.send_open_table(req.tab_id);

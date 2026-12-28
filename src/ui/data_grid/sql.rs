@@ -82,7 +82,7 @@ pub(super) fn build_where(
         }
     }
     if conditions.is_empty() {
-        "-- 请补充 WHERE 条件".to_string()
+        crate::i18n::tr("s0398").to_string()
     } else {
         conditions.join(" AND ")
     }

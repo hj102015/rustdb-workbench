@@ -20,34 +20,30 @@ pub fn tab_manager_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
         mgr.selected.retain(|id| rows.iter().any(|(row_id, _, _)| row_id == id));
         let mut select_all = false;
         let mut select_none = false;
-        ui.dialog("tab-manager").title("标签页管理").children(|ui| {
+        ui.dialog("tab-manager").title(crate::i18n::tr("s0810")).children(|ui| {
             ui.column().w_fill().gap(10).children(|ui| {
-                ui.text(format!(
-                    "共 {} 个标签页，已选 {} 个",
-                    rows.len(),
-                    mgr.selected.len()
-                ))
+                ui.text(crate::i18n::tr_args("s0935", &[("arg0", &rows.len()), ("arg1", &mgr.selected.len())]))
                 .text_sm()
                 .muted();
                 ui.row().gap(8).children(|ui| {
-                    if ui.button("全选").icon(IconName::Check).small()
+                    if ui.button(crate::i18n::tr("s0311")).icon(IconName::Check).small()
                         .disabled(rows.is_empty()).clicked()
                     {
                         select_all = true;
                     }
-                    if ui.button("全不选").small().disabled(mgr.selected.is_empty()).clicked() {
+                    if ui.button(crate::i18n::tr("s0312")).small().disabled(mgr.selected.is_empty()).clicked() {
                         select_none = true;
                     }
                 });
                 if rows.is_empty() {
-                    ui.text("没有打开的标签页").text_sm().muted();
+                    ui.text(crate::i18n::tr("s0621")).text_sm().muted();
                 } else {
                     ui.scroll().h(260).w_fill().children(|ui| {
                         ui.column().w_fill().gap(2).children(|ui| {
                             for (id, title, is_active) in &rows {
                                 let mut checked = mgr.selected.contains(id);
                                 let label = if *is_active {
-                                    format!("{title}（当前）")
+                                    crate::i18n::tr_args("s0967", &[("title", &(title))])
                                 } else {
                                     title.clone()
                                 };
@@ -65,10 +61,10 @@ pub fn tab_manager_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 ui.separator();
                 ui.row().w_fill().gap(8).children(|ui| {
                     ui.spacer();
-                    if ui.button("取消").small().clicked() {
+                    if ui.button(crate::i18n::tr("s0302")).small().clicked() {
                         dismiss = true;
                     }
-                    if ui.button("关闭选中")
+                    if ui.button(crate::i18n::tr("s0811"))
                         .icon(IconName::Trash)
                         .danger()
                         .small()

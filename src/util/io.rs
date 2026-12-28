@@ -88,7 +88,7 @@ pub fn open_url(url: &str) -> Result<(), String> {
         || url.contains('\n')
         || url.contains('\r')
     {
-        return Err("无效的链接地址".into());
+        return Err(crate::i18n::tr("s0822").into());
     }
     let null = || std::process::Stdio::null();
     #[cfg(target_os = "windows")]

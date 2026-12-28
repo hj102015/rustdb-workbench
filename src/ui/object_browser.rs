@@ -106,20 +106,20 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
 
     ui.column().w_fill().h_fill().gap(6).children(|ui| {
         ui.row().w_fill().gap(8).px(8).py(4).items_center().children(|ui| {
-            ui.text(format!("库: {scope}")).font_bold();
+            ui.text(crate::i18n::tr_args("s0972", &[("scope", &(scope))])).font_bold();
             ui.spacer();
-            ui.text_input(&mut filter).placeholder("筛选表名 / 注释…").w(220);
-            if ui.button("ER 图").icon(IconName::Layers).small().clicked() {
+            ui.text_input(&mut filter).placeholder(crate::i18n::tr("s0525")).w(220);
+            if ui.button(crate::i18n::tr("s0526")).icon(IconName::Layers).small().clicked() {
                 open_er = Some(node_for_tab(b));
             }
-            if ui.button("刷新").icon(IconName::Refresh).small().clicked() {
+            if ui.button(crate::i18n::tr("s0323")).icon(IconName::Refresh).small().clicked() {
                 refresh = true;
             }
             if let Some(idx) = selected.and_then(|i| visible.get(i)) {
-                if ui.button("打开数据").icon(IconName::Table).small().clicked() {
+                if ui.button(crate::i18n::tr("s0449")).icon(IconName::Table).small().clicked() {
                     open_data = Some(node_for(idx, b));
                 }
-                if ui.button("查看结构").icon(IconName::Layers).small().clicked() {
+                if ui.button(crate::i18n::tr("s0450")).icon(IconName::Layers).small().clicked() {
                     open_structure = Some(node_for(idx, b));
                 }
             }
@@ -127,17 +127,22 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         ui.row().w_fill().gap(8).px(8).children(|ui| {
             ui.text(&status).text_sm().muted();
             ui.spacer();
-            ui.text("双击打开数据 · 右键修改 / 删除 · 行数与大小为估算值")
+            ui.text(crate::i18n::tr("s0527"))
                 .text_sm()
                 .muted();
         });
 
+        let i18n_col_s0245 = crate::i18n::tr("s0245");
+        let i18n_col_s0528 = crate::i18n::tr("s0528");
+        let i18n_col_s0529 = crate::i18n::tr("s0529");
+        let i18n_col_s0530 = crate::i18n::tr("s0530");
+        let i18n_col_s0531 = crate::i18n::tr("s0531");
         let cols = [
-            TableColumn::new("名称").sortable().resizable().w(220),
-            TableColumn::new("类型").sortable().w(110),
-            TableColumn::new("行数（估算）").sortable().w(120),
-            TableColumn::new("注释").sortable().resizable().w_fill(),
-            TableColumn::new("大小（估算）").sortable().w(120),
+            TableColumn::new(&i18n_col_s0245).sortable().resizable().w(220),
+            TableColumn::new(&i18n_col_s0528).sortable().w(110),
+            TableColumn::new(&i18n_col_s0529).sortable().w(120),
+            TableColumn::new(&i18n_col_s0530).sortable().resizable().w_fill(),
+            TableColumn::new(&i18n_col_s0531).sortable().w(120),
         ];
         let table = ui
             .table(&cols, visible.len())
@@ -151,7 +156,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 let Some(item) = visible.get(i) else { return };
                 let vals = [
                     item.name.clone(),
-                    if item.is_view() { "视图" } else { "表" }.to_string(),
+                    if item.is_view() { crate::i18n::tr("s0022") } else { crate::i18n::tr("s0023") }.to_string(),
                     format_rows(item.rows),
                     item.remark.replace('\n', " "),
                     format_size(item.size),
@@ -166,17 +171,17 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         ui.context_menu(&table.response()).children(|ui| {
             let Some(stat) = selected.and_then(|i| visible.get(i)) else { return };
             let node = node_for(stat, b);
-            if ui.menu_item("打开数据").icon(IconName::Table).clicked() {
+            if ui.menu_item(crate::i18n::tr("s0449")).icon(IconName::Table).clicked() {
                 open_data = Some(node.clone());
             }
             if stat.is_view() {
-                if ui.menu_item("查看结构 / DDL").icon(IconName::Layers).clicked() {
+                if ui.menu_item(crate::i18n::tr("s0532")).icon(IconName::Layers).clicked() {
                     open_structure = Some(node.clone());
                 }
-            } else if ui.menu_item("修改表结构").icon(IconName::Edit).clicked() {
+            } else if ui.menu_item(crate::i18n::tr("s0533")).icon(IconName::Edit).clicked() {
                 edit_structure = Some(node.clone());
             }
-            let label = if stat.is_view() { "删除视图…" } else { "删除表…" };
+            let label = if stat.is_view() { crate::i18n::tr("s0534") } else { crate::i18n::tr("s0535") };
             if ui.menu_item(label).icon(IconName::Trash).danger().clicked() {
                 delete_table = Some(node);
             }

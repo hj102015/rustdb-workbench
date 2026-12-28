@@ -59,7 +59,7 @@ impl Workbench {
             json!({ "session": conn_id, "catalog": catalog, "schema": schema }),
             PendingAction::UseDatabase(conn_id.to_string(), label.to_string(), previous),
         );
-        self.status = format!("正在切换数据库 {label}…");
+        self.status = crate::i18n::tr_args("s0939", &[("label", &(label))]);
     }
 
     pub fn connect_profile(&mut self, profile: &ConnectionProfile) {
@@ -120,7 +120,7 @@ impl Workbench {
                 test,
             ) {
                 Ok(host_key) => {
-                    self.status = format!("正在建立 SSH 隧道 {host_key}…（界面可继续操作）");
+                    self.status = crate::i18n::tr_args("s0940", &[("host_key", &(host_key))]);
                 }
                 Err(e) => {
                     self.status = e.clone();
@@ -189,13 +189,13 @@ impl Workbench {
                     session,
                     test,
                 } => {
-                    self.status = "SSH 隧道已就绪，正在连接数据库…".into();
+                    self.status = crate::i18n::tr("s0013").into();
                     if let Some(profile) = self.profile_by_id(&conn_id) {
                         self.start_connection(&profile, &session, test);
                     }
                 }
                 crate::ssh_controller::Event::NeedsTrust(prompt) => {
-                    self.status = format!("SSH 主机 {} 的密钥需要确认", prompt.host_key);
+                    self.status = crate::i18n::tr_args("s0824", &[("arg0", &prompt.host_key)]);
                 }
                 crate::ssh_controller::Event::Failed { message } => {
                     self.status = message.clone();
@@ -232,7 +232,7 @@ impl Workbench {
             .insert(prompt.host_key.clone(), prompt.fingerprint.clone());
         self.persist();
         self.toast = Some((
-            format!("已信任 SSH 主机 {} 的密钥指纹", prompt.host_key),
+            crate::i18n::tr_args("s0825", &[("arg0", &prompt.host_key)]),
             false,
         ));
         if let Some(profile) = self.profile_by_id(&prompt.conn_id) {
@@ -242,7 +242,7 @@ impl Workbench {
 
     pub fn cancel_ssh_trust(&mut self) {
         if let Some(prompt) = self.ssh.cancel_trust() {
-            self.status = format!("已取消连接：未信任 SSH 主机 {}", prompt.host_key);
+            self.status = crate::i18n::tr_args("s0826", &[("arg0", &prompt.host_key)]);
         }
     }
 
@@ -308,7 +308,7 @@ impl Workbench {
         self.expanded.remove(&format!("conn:{id}"));
         self.rebuild_tree();
         self.persist();
-        self.status = "已删除连接".into();
+        self.status = crate::i18n::tr("s0014").into();
     }
 
     pub fn new_connection_profile(&self, group: Vec<String>) -> ConnectionProfile {

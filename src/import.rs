@@ -118,7 +118,7 @@ impl ImportSource {
             .filter(|s| sheets.iter().any(|name| name == s))
             .map(|s| s.to_string())
             .or_else(|| sheets.first().cloned())
-            .ok_or_else(|| "Excel 文件中没有工作表".to_string())?;
+            .ok_or_else(|| crate::i18n::tr("s0141").to_string())?;
         let range = workbook
             .worksheet_range(&selected)
             .map_err(|e| format!("读取工作表 {selected} 失败: {e}"))?;
@@ -152,7 +152,7 @@ impl ImportSource {
             None => Vec::new(),
         };
         if headers.is_empty() {
-            headers.push("列1".into());
+            headers.push(crate::i18n::tr("s0142").into());
         }
         self.preview = Vec::new();
         while self.preview.len() < 8 {
@@ -165,7 +165,7 @@ impl ImportSource {
         }
         let width = self.preview.iter().map(|r| r.len()).max().unwrap_or(0);
         while headers.len() < width {
-            headers.push(format!("列{}", headers.len() + 1));
+            headers.push(crate::i18n::tr_args("s0852", &[("arg0", &(headers.len() + 1))]));
         }
         self.headers = headers;
         Ok(())

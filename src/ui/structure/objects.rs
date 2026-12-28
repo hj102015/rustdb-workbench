@@ -25,14 +25,14 @@ impl ObjectKind {
         ObjectKind::Trigger,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            ObjectKind::Database => "数据库 / Catalog",
-            ObjectKind::Schema => "Schema",
-            ObjectKind::View => "视图",
-            ObjectKind::Procedure => "存储过程",
-            ObjectKind::Function => "函数",
-            ObjectKind::Trigger => "触发器",
+            ObjectKind::Database => crate::i18n::tr("s0713"),
+            ObjectKind::Schema => "Schema".to_string(),
+            ObjectKind::View => crate::i18n::tr("s0022"),
+            ObjectKind::Procedure => crate::i18n::tr("s0714"),
+            ObjectKind::Function => crate::i18n::tr("s0665"),
+            ObjectKind::Trigger => crate::i18n::tr("s0715"),
         }
     }
 }
@@ -93,10 +93,7 @@ pub fn create_object_template(
             ),
         },
         ObjectKind::Trigger => match dialect {
-            Dialect::Mysql => format!(
-                "DELIMITER $$\nCREATE TRIGGER {} BEFORE INSERT ON `table_name` FOR EACH ROW\nBEGIN\n  -- 在此编写触发器逻辑\nEND$$\nDELIMITER ;",
-                q(name)
-            ),
+            Dialect::Mysql => crate::i18n::tr_args("s0926", &[("arg0", &q(name))]),
             Dialect::Postgres => format!(
                 "CREATE OR REPLACE FUNCTION {}() RETURNS trigger AS $$\nBEGIN\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql;\nCREATE TRIGGER {} BEFORE INSERT ON table_name FOR EACH ROW EXECUTE FUNCTION {}();",
                 q(&format!("{name}_fn")), q(name), q(&format!("{name}_fn"))
@@ -160,7 +157,7 @@ pub fn create_index_sql(
         .map(|c| quote_ident(c, quote))
         .collect();
     if cols.is_empty() || name.trim().is_empty() {
-        return Err("请填写索引名和至少一个索引列".into());
+        return Err(crate::i18n::tr("s0716").into());
     }
     let full = qualified_ident(dialect, catalog, schema, table, quote);
     // MySQL 的索引名在表内唯一，不能带库名；标准 SQL 允许 schema.index_name。
@@ -213,7 +210,7 @@ pub fn add_foreign_key_sql(
     quote: &str,
 ) -> Result<String, String> {
     if name.trim().is_empty() || fk_column.trim().is_empty() || pk_table.trim().is_empty() || pk_column.trim().is_empty() {
-        return Err("请填写外键名、本表列、引用表与引用列".into());
+        return Err(crate::i18n::tr("s0717").into());
     }
     let target = qualified_ident(dialect, catalog, pk_schema, pk_table, quote);
     Ok(format!(
@@ -322,8 +319,8 @@ pub fn trigger_control_sql(
             _ => None,
         },
         Dialect::Postgres => match action {
-            "enable" => Some(format!("ALTER TABLE ... ENABLE TRIGGER {q}; -- 请补齐表名")),
-            "disable" => Some(format!("ALTER TABLE ... DISABLE TRIGGER {q}; -- 请补齐表名")),
+            "enable" => Some(crate::i18n::tr_args("s0976", &[("q", &(q))])),
+            "disable" => Some(crate::i18n::tr_args("s0977", &[("q", &(q))])),
             _ => None,
         },
         _ => None,

@@ -105,13 +105,13 @@ impl SshController {
             self.manager = Some(Arc::new(SshManager::new()?));
         }
         let Some(manager) = self.manager.as_ref().cloned() else {
-            return Err("SSH 隧道管理器不可用".into());
+            return Err(crate::i18n::tr("s0221").into());
         };
         if self.jobs.is_none() {
             self.jobs = Some(mpsc::channel());
         }
         let Some((sender, _)) = self.jobs.as_ref() else {
-            return Err("SSH 隧道任务通道不可用".into());
+            return Err(crate::i18n::tr("s0222").into());
         };
         let tx = sender.clone();
         let conn_id = profile.id.clone();
@@ -225,7 +225,7 @@ fn tunnel_options(
         profile.ssh_remote_port
     };
     if remote_port == 0 {
-        return Err("请在「SSH 隧道」标签填写远程数据库端口（或让 JDBC URL 包含端口）".into());
+        return Err(crate::i18n::tr("s0223").into());
     }
     let options = SshOptions {
         host,

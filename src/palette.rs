@@ -24,6 +24,15 @@ pub const PALETTES: [Palette; 8] = [
     Palette { id: "teal", name: "松石绿", light_accent: 0x0d9488, dark_accent: 0x2dd4bf },
 ];
 
+/// Localized palette name for display; `id` remains the stable persisted key.
+pub fn display_name(id: &str) -> String {
+    let keys = [
+        "s0163", "s0164", "s0165", "s0166", "s0167", "s0168", "s0169", "s0170",
+    ];
+    let idx = PALETTES.iter().position(|p| p.id == id).unwrap_or(0);
+    crate::i18n::tr(keys[idx])
+}
+
 pub fn palette_by_id(id: &str) -> Palette {
     PALETTES
         .iter()

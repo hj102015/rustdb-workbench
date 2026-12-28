@@ -54,11 +54,11 @@ pub fn init() {
             .downcast_ref::<&str>()
             .map(|s| (*s).to_string())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "未知 panic".into());
+            .unwrap_or_else(|| crate::i18n::tr("s0157").into());
         let location = info
             .location()
             .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-            .unwrap_or_else(|| "位置未知".into());
+            .unwrap_or_else(|| crate::i18n::tr("s0158").into());
         let backtrace = std::backtrace::Backtrace::force_capture();
         let text = format!(
             "[{}] PANIC {location}: {payload}\n版本: {}\n{backtrace}\n",

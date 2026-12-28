@@ -44,7 +44,7 @@ impl std::fmt::Display for TunnelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             TunnelError::NeedsTrust { fingerprint } => {
-                write!(f, "SSH 主机密钥尚未信任：{fingerprint}")
+                write!(f, "{}", crate::i18n::tr_args("s0212", &[("fingerprint", fingerprint)]))
             }
             TunnelError::Failed(message) => f.write_str(message),
         }
@@ -116,8 +116,8 @@ impl SshManager {
             .block_on(async {
                 tokio::time::timeout(Duration::from_secs(20), rx).await
             })
-            .map_err(|_| TunnelError::Failed("SSH 隧道连接超时（20 秒）".to_string()))?
-            .map_err(|_| TunnelError::Failed("SSH 隧道任务已退出".to_string()))??;
+            .map_err(|_| TunnelError::Failed(crate::i18n::tr("s0213").to_string()))?
+            .map_err(|_| TunnelError::Failed(crate::i18n::tr("s0214").to_string()))??;
         if let Ok(mut map) = self.tunnels.lock() {
             map.insert(key.to_string(), Tunnel {
                 local_port,
@@ -229,7 +229,7 @@ async fn run_tunnel(
         observed: Arc::clone(&observed),
         mismatch: Arc::clone(&mismatch),
     };
-    let mismatch_msg = "SSH 主机密钥指纹与已记录值不匹配，已拒绝连接（请核对服务器是否更换）";
+    let mismatch_msg = crate::i18n::tr("s0215");
     let mut session = match client::connect(Arc::new(config), (host.as_str(), port), handler).await {
         Ok(session) => session,
         Err(e) => {
@@ -247,7 +247,7 @@ async fn run_tunnel(
     };
     let fingerprint = observed.lock().ok().and_then(|o| o.clone()).unwrap_or_default();
     if opts.known_fingerprint.is_some() && fingerprint.is_empty() {
-        return Err(TunnelError::Failed("SSH 服务器未返回主机密钥指纹".into()));
+        return Err(TunnelError::Failed(crate::i18n::tr("s0216").into()));
     }
 
     // Try the key first, then fall back to the password when both are configured:
@@ -266,7 +266,7 @@ async fn run_tunnel(
                     .await
                 {
                     Ok(res) if res.success() => authed = true,
-                    Ok(_) => failures.push("私钥认证被服务器拒绝".to_string()),
+                    Ok(_) => failures.push(crate::i18n::tr("s0217").to_string()),
                     Err(e) => failures.push(format!("私钥认证失败: {e}")),
                 }
             }
@@ -279,7 +279,7 @@ async fn run_tunnel(
             .await
         {
             Ok(res) if res.success() => authed = true,
-            Ok(_) => failures.push("密码认证被服务器拒绝".to_string()),
+            Ok(_) => failures.push(crate::i18n::tr("s0218").to_string()),
             Err(e) => failures.push(format!("密码认证失败: {e}")),
         }
     }
@@ -288,12 +288,9 @@ async fn run_tunnel(
             return Err(TunnelError::Failed(mismatch_msg.to_string()));
         }
         if failures.is_empty() {
-            return Err(TunnelError::Failed("请配置 SSH 私钥或密码".into()));
+            return Err(TunnelError::Failed(crate::i18n::tr("s0219").into()));
         }
-        return Err(TunnelError::Failed(format!(
-            "SSH 认证失败：{}",
-            failures.join("；")
-        )));
+        return Err(TunnelError::Failed(crate::i18n::tr_args("s0861", &[("arg0", &failures.join("；"))])));
     }
 
     let bind = format!("127.0.0.1:{}", opts.local_port);
@@ -405,7 +402,7 @@ pub fn rewrite_jdbc_url(url: &str, local_port: u16) -> Result<String, String> {
         };
         return Ok(format!("{head}127.0.0.1:{local_port}{}", &after_host[port_len..]));
     }
-    Err("使用 SSH 隧道时 JDBC URL 需包含 host:port（jdbc:xxx://host:port/... 或 @host:port）".into())
+    Err(crate::i18n::tr("s0220").into())
 }
 
 /// Extracts the database port from a JDBC URL so an empty "remote port" setting

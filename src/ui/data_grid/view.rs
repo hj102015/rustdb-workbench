@@ -362,7 +362,7 @@ pub fn selection_summary(block: &ResultSetBlock, selected: &BTreeSet<usize>) -> 
     if selected.is_empty() {
         return String::new();
     }
-    let mut parts = vec![format!("已选 {} 行", selected.len())];
+    let mut parts = vec![crate::i18n::tr_args("s0885", &[("arg0", &selected.len())])];
     for (c, meta) in block.columns.iter().enumerate() {
         let mut count = 0usize;
         let mut sum = 0.0f64;
@@ -376,7 +376,7 @@ pub fn selection_summary(block: &ResultSetBlock, selected: &BTreeSet<usize>) -> 
         }
         if count > 0 && count == selected.len() {
             let name = if meta.label.is_empty() { meta.name.as_str() } else { meta.label.as_str() };
-            parts.push(format!("{name} 求和 {}", format_number(sum)));
+            parts.push(crate::i18n::tr_args("s0964", &[("name", &(name)), ("sum", &(format_number(sum)))]));
         }
     }
     parts.join(" · ")
@@ -417,7 +417,7 @@ pub fn build_where_update_sql(
 ) -> Result<String, String> {
     let where_clause = where_clause.trim();
     if where_clause.is_empty() {
-        return Err("请先输入 WHERE 条件，避免无条件更新整表".into());
+        return Err(crate::i18n::tr("s0399").into());
     }
     let mysql = dialect == Dialect::Mysql || quote == "`";
     let lit = match value {

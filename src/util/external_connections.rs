@@ -28,7 +28,7 @@ pub fn parse_external(path: &Path) -> Result<ConnectionBundle, String> {
         parse_dotenv(&text).unwrap_or_else(|| parse_compose_yaml(&text).unwrap_or_default())
     };
     if bundle.connections.is_empty() {
-        return Err("未从该文件中识别出任何数据库连接".into());
+        return Err(crate::i18n::tr("s0819").into());
     }
     Ok(bundle)
 }
@@ -145,7 +145,7 @@ pub fn parse_dbeaver_json(text: &str) -> Result<ConnectionBundle, String> {
         .get("data-sources")
         .or_else(|| root.get("dataSources"))
         .and_then(|v| v.as_array())
-        .ok_or_else(|| "DBeaver JSON 中没有 data-sources 数组".to_string())?;
+        .ok_or_else(|| crate::i18n::tr("s0820").to_string())?;
     let mut out = ConnectionBundle::default();
     for (i, ds) in sources.iter().enumerate() {
         let name = ds.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -167,7 +167,7 @@ pub fn parse_dbeaver_json(text: &str) -> Result<ConnectionBundle, String> {
         let id = format!("ext-dbeaver-{i}-{}", hex_of(name));
         out.connections.push(make_profile(
             id,
-            if name.is_empty() { format!("DBeaver 连接 {}", i + 1) } else { name.to_string() },
+            if name.is_empty() { crate::i18n::tr_args("s0937", &[("arg0", &(i + 1))]) } else { name.to_string() },
             db_type,
             if url.is_empty() { build_jdbc_url(db_type, "127.0.0.1", 0, "") } else { url.to_string() },
             user,
@@ -279,7 +279,7 @@ pub fn parse_navicat_xml(text: &str) -> Result<ConnectionBundle, String> {
         idx += 1;
         out.connections.push(make_profile(
             format!("ext-navicat-{idx}-{}", hex_of(&name)),
-            if name.is_empty() { format!("Navicat 连接 {idx}") } else { name },
+            if name.is_empty() { crate::i18n::tr_args("s1001", &[("idx", &(idx))]) } else { name },
             db_type,
             final_url,
             user,

@@ -89,22 +89,17 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         // Toolbar
         ui.row().w_fill().gap(6).px(8).py(4).items_center().children(|ui| {
             ui.text(&full_name).font_bold();
-            ui.text(format!(
-                "{} 行 · {} ms{}",
-                row_count,
-                elapsed_ms,
-                if truncated { " · 已截断" } else { "" }
-            ))
+            ui.text(crate::i18n::tr_args("s0872", &[("arg0", &(row_count)), ("arg1", &(elapsed_ms)), ("arg2", &if truncated { crate::i18n::tr("s0322") } else { String::new() })]))
             .text_sm()
             .muted();
             ui.spacer();
-            if ui.button("刷新").icon(IconName::Refresh).small().tooltip("重新加载当前页").clicked() {
+            if ui.button(crate::i18n::tr("s0323")).icon(IconName::Refresh).small().tooltip(crate::i18n::tr("s0324")).clicked() {
                 if request_reload(wb, tab_id, &mut where_clause, &mut order_by, &mut limit, offset) {
                     selected = None;
                     edit_cell = None;
                 }
             }
-            if ui.button("结构").icon(IconName::Layers).small().tooltip("打开表设计器").clicked() {
+            if ui.button(crate::i18n::tr("s0325")).icon(IconName::Layers).small().tooltip(crate::i18n::tr("s0326")).clicked() {
                 let node = DbNode {
                     id: format!("conn:{conn_id}/data:{table}"),
                     label: table.clone(),
@@ -119,17 +114,17 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 };
                 wb.open_structure_tab(&node);
             }
-            if ui.button("筛选").icon(IconName::Filter).small().clicked() {
+            if ui.button(crate::i18n::tr("s0327")).icon(IconName::Filter).small().clicked() {
                 filter_open = !filter_open;
             }
-            if ui.button("列视图").icon(IconName::Layers).small().clicked() {
+            if ui.button(crate::i18n::tr("s0328")).icon(IconName::Layers).small().clicked() {
                 view_options_open = !view_options_open;
             }
-            if ui.button(if layout.transposed { "标准视图" } else { "转置视图" }).small().clicked() {
+            if ui.button(if layout.transposed { crate::i18n::tr("s0329") } else { crate::i18n::tr("s0330") }).small().clicked() {
                 layout.transposed = !layout.transposed;
                 layout_changed = true;
             }
-            if ui.button("复制").icon(IconName::Copy).small().clicked() {
+            if ui.button(crate::i18n::tr("s0331")).icon(IconName::Copy).small().clicked() {
                 if let Some(b) = block.as_ref() {
                     let sel: std::collections::BTreeSet<usize> = selected_rows
                         .iter()
@@ -141,10 +136,10 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     let fmt = CopyFormat::ALL[copy_format_idx.min(CopyFormat::ALL.len() - 1)];
                     let text = format_selection(b, &order, &sel, &visible_cols, fmt, &table);
                     ui.copy_text(text);
-                    wb.toast = Some((format!("已按 {} 复制 {} 行", fmt.label(), if sel.is_empty() { order.len() } else { sel.len() }), false));
+                    wb.toast = Some((crate::i18n::tr_args("s0873", &[("arg0", &(fmt.label())), ("arg1", &if sel.is_empty() { order.len() } else { sel.len() })]), false));
                 }
             }
-            if ui.button(if editing { "退出编辑" } else { "编辑表格" })
+            if ui.button(if editing { crate::i18n::tr("s0332") } else { crate::i18n::tr("s0333") })
                 .icon(IconName::Edit).small().clicked()
             {
                 editing = !editing;
@@ -153,7 +148,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 }
             }
             if editing {
-                if ui.button("新增行").icon(IconName::Plus).small()
+                if ui.button(crate::i18n::tr("s0334")).icon(IconName::Plus).small()
                     .disabled(columns.is_empty()).clicked()
                 {
                     new_rows.push(vec![None; columns.len()]);
@@ -168,7 +163,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 }
                 let rows_now = visible_rows(&order, &deleted_rows, new_rows.len());
                 let target_row = selected.and_then(|pos| rows_now.get(pos).copied());
-                if ui.button("删除行").icon(IconName::Trash).small()
+                if ui.button(crate::i18n::tr("s0335")).icon(IconName::Trash).small()
                     .disabled(target_row.is_none()).clicked()
                 {
                     match target_row.unwrap() {
@@ -195,37 +190,37 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     edit_cell = None;
                 }
                 if !deleted_rows.is_empty() {
-                    ui.text(format!("待删除 {} 行", deleted_rows.len())).text_sm().muted();
-                    if ui.button("恢复删除").small().clicked() {
+                    ui.text(crate::i18n::tr_args("s0874", &[("arg0", &(deleted_rows.len()))])).text_sm().muted();
+                    if ui.button(crate::i18n::tr("s0336")).small().clicked() {
                         deleted_rows.clear();
                     }
                 }
-            } else if ui.button("编辑行").icon(IconName::FileCode).small().clicked() {
+            } else if ui.button(crate::i18n::tr("s0337")).icon(IconName::FileCode).small().clicked() {
                 editor_open = !editor_open;
             }
             // Pending edits stay savable after leaving edit mode, so they are never stranded.
             if has_changes {
-                if ui.button("撤销更改").small().clicked() {
+                if ui.button(crate::i18n::tr("s0338")).small().clicked() {
                     drafts.clear();
                     insert_drafts.clear();
                     new_rows.clear();
                     deleted_rows.clear();
                     edit_cell = None;
                 }
-                if ui.button("保存 (Ctrl+S)").icon(IconName::Save).primary().small().clicked() {
+                if ui.button(crate::i18n::tr("s0339")).icon(IconName::Save).primary().small().clicked() {
                     save_data = true;
                 }
             }
             if block.is_some()
-                && ui.button("导出 CSV").icon(IconName::Download).small().clicked()
+                && ui.button(crate::i18n::tr("s0340")).icon(IconName::Download).small().clicked()
             {
                 let path = dirs::download_dir()
                     .unwrap_or_else(|| std::env::temp_dir())
                     .join(format!("{}.csv", safe_filename(&table)));
                 if let Some(b) = &block {
                     match crate::util::export_csv(b, &path) {
-                        Ok(()) => wb.toast = Some((format!("已导出 {}", path.display()), false)),
-                        Err(e) => wb.toast = Some((format!("导出失败: {e}"), true)),
+                        Ok(()) => wb.toast = Some((crate::i18n::tr_args("s0875", &[("arg0", &(path.display()))]), false)),
+                        Err(e) => wb.toast = Some((crate::i18n::tr_args("s0999", &[("e", &(e))]), true)),
                     }
                 }
             }
@@ -234,42 +229,42 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         if view_options_open {
             ui.column().w_fill().gap(6).px(8).py(6).children(|ui| {
                 ui.row().w_fill().gap(10).items_center().children(|ui| {
-                    ui.text("列视图").font_bold();
-                    if ui.checkbox(&mut layout.hide_empty_columns, "隐藏全 NULL / 空串列").changed() {
+                    ui.text(crate::i18n::tr("s0328")).font_bold();
+                    if ui.checkbox(&mut layout.hide_empty_columns, crate::i18n::tr("s0341")).changed() {
                         layout_changed = true;
                     }
-                    if ui.checkbox(&mut layout.transposed, "转置视图").changed() {
+                    if ui.checkbox(&mut layout.transposed, crate::i18n::tr("s0330")).changed() {
                         layout_changed = true;
                     }
                     let mut refresh_idx = match layout.auto_refresh_secs {
                         0 => 0, 5 => 1, 15 => 2, 30 => 3, 60 => 4, _ => 5,
                     };
-                    ui.text("自动刷新").text_sm().muted();
+                    ui.text(crate::i18n::tr("s0342")).text_sm().muted();
                     if ui.select(&mut refresh_idx, &[
-                        (0usize, "关闭"), (1, "5 秒"), (2, "15 秒"), (3, "30 秒"), (4, "60 秒"), (5, "300 秒"),
+                        (0usize, crate::i18n::tr("s0235")), (1, crate::i18n::tr("s0343")), (2, crate::i18n::tr("s0344")), (3, crate::i18n::tr("s0345")), (4, crate::i18n::tr("s0346")), (5, crate::i18n::tr("s0347")),
                     ]).changed() {
                         layout.auto_refresh_secs = match refresh_idx { 0 => 0, 1 => 5, 2 => 15, 3 => 30, 4 => 60, _ => 300 };
                         layout_changed = true;
                     }
                     ui.spacer();
-                    if ui.button("自动列宽").small().clicked() {
+                    if ui.button(crate::i18n::tr("s0348")).small().clicked() {
                         if let Some(b) = block.as_ref() {
                             column_widths = layout.auto_fit_widths(b, &visible_cols);
                         }
                     }
-                    if ui.button("重置布局").small().clicked() {
+                    if ui.button(crate::i18n::tr("s0349")).small().clicked() {
                         layout = GridLayout::default();
                         column_widths.clear();
                         layout_changed = true;
                     }
-                    if ui.button("关闭").small().clicked() {
+                    if ui.button(crate::i18n::tr("s0235")).small().clicked() {
                         view_options_open = false;
                     }
                 });
                 ui.row().w_fill().gap(6).items_center().children(|ui| {
-                    ui.text("搜索列").text_sm().muted().w(56);
-                    ui.text_input(&mut column_search).placeholder("按列名 / 注释过滤").w(220);
-                    ui.text(format!("可见 {} / {} 列", visible_cols.len(), columns.len())).text_sm().muted();
+                    ui.text(crate::i18n::tr("s0350")).text_sm().muted().w(56);
+                    ui.text_input(&mut column_search).placeholder(crate::i18n::tr("s0351")).w(220);
+                    ui.text(crate::i18n::tr_args("s0876", &[("arg0", &(visible_cols.len())), ("arg1", &(columns.len()))])).text_sm().muted();
                 });
                 let needle = column_search.trim().to_ascii_lowercase();
                 let order = layout.display_order(columns.len());
@@ -290,20 +285,20 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                                 layout_changed = true;
                             }
                             if pos < layout.frozen {
-                                ui.text("已固定").text_sm();
-                                if ui.button("取消固定").small().clicked() {
+                                ui.text(crate::i18n::tr("s0352")).text_sm();
+                                if ui.button(crate::i18n::tr("s0353")).small().clicked() {
                                     layout.frozen = layout.frozen.saturating_sub(1);
                                     layout_changed = true;
                                 }
-                            } else if ui.button("固定").small().clicked() {
+                            } else if ui.button(crate::i18n::tr("s0354")).small().clicked() {
                                 layout.pin_column(columns.len(), col_idx);
                                 layout_changed = true;
                             }
-                            if ui.button("左移").small().clicked() {
+                            if ui.button(crate::i18n::tr("s0355")).small().clicked() {
                                 layout.move_column(columns.len(), col_idx, true);
                                 layout_changed = true;
                             }
-                            if ui.button("右移").small().clicked() {
+                            if ui.button(crate::i18n::tr("s0356")).small().clicked() {
                                 layout.move_column(columns.len(), col_idx, false);
                                 layout_changed = true;
                             }
@@ -323,17 +318,17 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 })
             });
             ui.row().w_fill().gap(6).px(8).py(2).items_center().children(|ui| {
-                ui.text("单击或双击单元格编辑 · Enter/Shift+Enter 上下移动 · Tab/Shift+Tab 左右移动 · Esc 取消 · Ctrl+S 保存")
+                ui.text(crate::i18n::tr("s0357"))
                     .text_sm()
                     .muted();
                 ui.spacer();
-                if ui.button("查看完整内容").small().disabled(target_key.is_none()).clicked() {
+                if ui.button(crate::i18n::tr("s0318")).small().disabled(target_key.is_none()).clicked() {
                     if let (Some(key), Some(block)) = (target_key, block.as_ref()) {
                         wb.open_cell_value(&conn_id, catalog.clone(), schema.clone(), &table,
                             &pk_columns, block, key.1, key.0);
                     }
                 }
-                if ui.button("恢复本格").small().disabled(target_key.is_none()).clicked() {
+                if ui.button(crate::i18n::tr("s0358")).small().disabled(target_key.is_none()).clicked() {
                     if let (Some(key), Some(block)) = (target_key, block.as_ref()) {
                         apply_cell_action(CellAction::Revert, key, block, &mut drafts, &mut insert_drafts);
                         if edit_cell == Some(key) {
@@ -341,7 +336,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                         }
                     }
                 }
-                if ui.button("设为 NULL").small().disabled(target_key.is_none()).clicked() {
+                if ui.button(crate::i18n::tr("s0320")).small().disabled(target_key.is_none()).clicked() {
                     if let (Some(key), Some(block)) = (target_key, block.as_ref()) {
                         apply_cell_action(CellAction::Null, key, block, &mut drafts, &mut insert_drafts);
                         if edit_cell == Some(key) {
@@ -360,7 +355,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 let spans = crate::ui::sql_assist::highlight_sql(ui, &where_clause);
                 let mut element = ui
                     .text_input(&mut where_clause)
-                    .placeholder("例如 id > 100")
+                    .placeholder(crate::i18n::tr("s0359"))
                     .mono()
                     .w_fill();
                 for (range, color) in spans {
@@ -371,13 +366,13 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     apply = true;
                 }
                 ui.text("ORDER BY").text_sm().muted().w(68);
-                ui.text_input(&mut order_by).placeholder("例如 id DESC").mono().w(160);
+                ui.text_input(&mut order_by).placeholder(crate::i18n::tr("s0360")).mono().w(160);
                 ui.text("LIMIT").text_sm().muted().w(40);
                 ui.text_input(&mut limit).mono().w(72);
-                if ui.button("应用").icon(IconName::Search).primary().small().clicked() {
+                if ui.button(crate::i18n::tr("s0361")).icon(IconName::Search).primary().small().clicked() {
                     apply = true;
                 }
-                if ui.button("重置").small().clicked() {
+                if ui.button(crate::i18n::tr("s0362")).small().clicked() {
                     where_clause.clear();
                     order_by.clear();
                     limit = wb.config.settings.page_size.to_string();
@@ -396,33 +391,33 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 edit_cell = None;
             }
             ui.row().w_fill().gap(6).px(8).py(2).items_center().children(|ui| {
-                ui.text("本地搜索").text_sm().muted().w(68);
-                ui.text_input(&mut filters.search).placeholder("在当前页所有列中查找…").w(220);
-                ui.text("复制格式").text_sm().muted().w(64);
+                ui.text(crate::i18n::tr("s0363")).text_sm().muted().w(68);
+                ui.text_input(&mut filters.search).placeholder(crate::i18n::tr("s0364")).w(220);
+                ui.text(crate::i18n::tr("s0365")).text_sm().muted().w(64);
                 let formats: Vec<(usize, String)> = CopyFormat::ALL
                     .iter()
                     .enumerate()
                     .map(|(i, f)| (i, f.label().to_string()))
                     .collect();
                 ui.select(&mut copy_format_idx, &formats).w(100);
-                if ui.button(if column_filter_open { "收起列筛选" } else { "列筛选" }).small().clicked() {
+                if ui.button(if column_filter_open { crate::i18n::tr("s0366") } else { crate::i18n::tr("s0367") }).small().clicked() {
                     column_filter_open = !column_filter_open;
                 }
                 if !filters.columns.is_empty() {
-                    ui.button("清空列筛选").small().clicked().then(|| filters.columns.clear());
+                    ui.button(crate::i18n::tr("s0368")).small().clicked().then(|| filters.columns.clear());
                 }
                 ui.spacer();
-                ui.text(format!("筛选后 {} / {} 行", order.len(), row_count)).text_sm().muted();
+                ui.text(crate::i18n::tr_args("s0877", &[("arg0", &(order.len())), ("arg1", &(row_count))])).text_sm().muted();
             });
             if column_filter_open {
                 ui.row().w_fill().gap(6).px(8).py(2).children(|ui| {
-                    ui.text("列条件").text_sm().muted().w(68);
+                    ui.text(crate::i18n::tr("s0369")).text_sm().muted().w(68);
                     for &col in &visible_cols {
                         if let Some(c) = columns.get(col) {
                             let name = if c.label.is_empty() { c.name.clone() } else { c.label.clone() };
                             let entry = filters.columns.entry(col).or_default();
                             ui.text(name).text_sm().muted().w(80);
-                            ui.text_input(entry).placeholder("包含 / =精确 / !排除 / >数值").mono().w(150);
+                            ui.text_input(entry).placeholder(crate::i18n::tr("s0370")).mono().w(150);
                         }
                     }
                 });
@@ -456,8 +451,9 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                         // 转置视图：行=字段，列=当前页数据行（最多 50 行）。
                         let preview: Vec<usize> = order.iter().copied().take(50).collect();
                         let t_headers: Vec<String> = preview.iter().enumerate()
-                            .map(|(i, _)| format!("行{}", i + 1)).collect();
-                        let t_cols: Vec<TableColumn<'_>> = std::iter::once(TableColumn::new("字段").w(160))
+                            .map(|(i, _)| crate::i18n::tr_args("s0878", &[("arg0", &(i + 1))])).collect();
+                        let i18n_col_s0371 = crate::i18n::tr("s0371");
+                        let t_cols: Vec<TableColumn<'_>> = std::iter::once(TableColumn::new(&i18n_col_s0371).w(160))
                             .chain(t_headers.iter().map(|h| TableColumn::new(h).w(160)))
                             .collect();
                         let t_labels: Vec<String> = visible_cols.iter().map(|&c| {
@@ -511,11 +507,11 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                         .second(|ui| {
                             ui.column().w_fill().h_fill().gap(6).px(8).py(4).children(|ui| {
                                 ui.row().w_fill().gap(6).items_center().children(|ui| {
-                                    ui.text("行编辑 · 生成可审查的 UPDATE SQL（不直接写库）")
+                                    ui.text(crate::i18n::tr("s0372"))
                                         .text_sm()
                                         .muted();
                                     ui.spacer();
-                                    if ui.button("收起").small().clicked() {
+                                    if ui.button(crate::i18n::tr("s0373")).small().clicked() {
                                         editor_open = false;
                                     }
                                 });
@@ -534,26 +530,26 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                                                 let old = row.get(col_idx).cloned().unwrap_or(None);
                                                 let old_text = old.as_deref().unwrap_or("NULL");
                                                 ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                                    ui.text(format!("第 {} 行 · 列", actual + 1))
+                                                    ui.text(crate::i18n::tr_args("s0879", &[("arg0", &(actual + 1))]))
                                                         .text_sm()
                                                         .muted()
                                                         .w(100);
                                                     if !col_options.is_empty() {
                                                         ui.select(&mut edit_column, &col_options).w(200);
                                                     }
-                                                    ui.text("原值").text_sm().muted().w(40);
+                                                    ui.text(crate::i18n::tr("s0374")).text_sm().muted().w(40);
                                                     ui.text(old_text).mono().w_fill();
-                                                    if ui.button("复制原值").icon(IconName::Copy).small().clicked() {
+                                                    if ui.button(crate::i18n::tr("s0375")).icon(IconName::Copy).small().clicked() {
                                                         ui.copy_text(old_text);
                                                     }
                                                 });
                                                 ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                                    ui.text("新值").text_sm().muted().w(100);
+                                                    ui.text(crate::i18n::tr("s0376")).text_sm().muted().w(100);
                                                     ui.text_input(&mut edit_value)
-                                                        .placeholder("输入新值…")
+                                                        .placeholder(crate::i18n::tr("s0377"))
                                                         .mono()
                                                         .w_fill();
-                                                    if ui.button("生成 UPDATE SQL")
+                                                    if ui.button(crate::i18n::tr("s0378"))
                                                         .icon(IconName::Edit)
                                                         .primary()
                                                         .small()
@@ -571,16 +567,16 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                                             }
                                         }
                                         Some(GridRow::New(_)) => {
-                                            ui.text("新增行：「编辑表格」中填写单元格后保存即可生成 INSERT")
+                                            ui.text(crate::i18n::tr("s0379"))
                                                 .text_sm()
                                                 .muted();
                                         }
                                         None => {
-                                            ui.text("在上方选中或双击一行以编辑").text_sm().muted();
+                                            ui.text(crate::i18n::tr("s0380")).text_sm().muted();
                                         }
                                     }
                                 } else {
-                                    ui.text("在上方选中或双击一行以编辑").text_sm().muted();
+                                    ui.text(crate::i18n::tr("s0380")).text_sm().muted();
                                 }
                             });
                         });
@@ -686,7 +682,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                         ui.text(summary.clone()).text_sm();
                     }
                     if !sel_existing.is_empty() {
-                        if ui.button("克隆选中行").small().clicked() {
+                        if ui.button(crate::i18n::tr("s0381")).small().clicked() {
                             for &actual in &sel_existing {
                                 if let Some(src) = block.rows.get(actual) {
                                     let mut row: Vec<Option<String>> = src.clone();
@@ -705,17 +701,17 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                                 }
                             }
                             editing = true;
-                            wb.toast = Some((format!("已克隆 {} 行（主键已清空，待保存）", sel_existing.len()), false));
+                            wb.toast = Some((crate::i18n::tr_args("s0880", &[("arg0", &(sel_existing.len()))]), false));
                         }
-                        if ui.button("外键跳转").small().clicked() {
+                        if ui.button(crate::i18n::tr("s0382")).small().clicked() {
                             fk_jump_open = !fk_jump_open;
                         }
-                        if ui.button("按 WHERE 更新").small().clicked() {
+                        if ui.button(crate::i18n::tr("s0383")).small().clicked() {
                             mass_update_open = !mass_update_open;
                             mass_update_column = edit_column.min(columns.len().saturating_sub(1));
                         }
                     }
-                    if editing && ui.clipboard_text().is_some() && ui.button("粘贴 TSV 新增行").small().clicked() {
+                    if editing && ui.clipboard_text().is_some() && ui.button(crate::i18n::tr("s0384")).small().clicked() {
                         if let Some(text) = ui.clipboard_text() {
                             let pasted = parse_tsv_paste(&text);
                             let added = pasted.len();
@@ -730,7 +726,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                                 }
                                 new_rows.push(normalized);
                             }
-                            wb.toast = Some((format!("已粘贴 {added} 行，请核对后保存"), false));
+                            wb.toast = Some((crate::i18n::tr_args("s0991", &[("added", &(added))]), false));
                         }
                     }
                     ui.spacer();
@@ -745,14 +741,14 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     .collect();
                 ui.column().w_fill().gap(4).px(8).py(4).children(|ui| {
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        ui.text("外键跳转").font_bold();
+                        ui.text(crate::i18n::tr("s0382")).font_bold();
                         ui.text(if fks_for_col.is_empty() {
-                            format!("当前列 {} 没有外键元数据", columns.get(edit_column).map(|c| c.name.as_str()).unwrap_or(""))
+                            crate::i18n::tr_args("s0881", &[("arg0", &columns.get(edit_column).map(|c| c.name.as_str()).unwrap_or(""))])
                         } else {
-                            format!("当前列有 {} 条外键关系", fks_for_col.len())
+                            crate::i18n::tr_args("s0882", &[("arg0", &(fks_for_col.len()))])
                         }).text_sm().muted();
                         ui.spacer();
-                        if ui.button("关闭").small().clicked() { fk_jump_open = false; }
+                        if ui.button(crate::i18n::tr("s0235")).small().clicked() { fk_jump_open = false; }
                     });
                     let pos = selected.or_else(|| selected_rows.iter().next().copied());
                     if let Some(Some(GridRow::Existing(actual))) = pos.map(|p| rows.get(p).copied()) {
@@ -760,7 +756,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                             let value = block.rows.get(actual)
                                 .and_then(|r| r.get(edit_column)).and_then(|v| v.as_deref())
                                 .unwrap_or("NULL");
-                            let label = format!("{} → {}.{}（当前值：{value}）", fk.name, fk.pk_table, fk.pk_column);
+                            let label = crate::i18n::tr_args("s0992", &[("name", &(fk.name)), ("pk_table", &(fk.pk_table)), ("pk_column", &(fk.pk_column)), ("value", &(value))]);
                             if ui.button(label).small().clicked() {
                                 let target_col = fk.pk_column.clone();
                                 let pred = if value.eq_ignore_ascii_case("NULL") {
@@ -790,11 +786,11 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                                     }
                                 }
                                 wb.refresh_data_tab(wb.active_tab_id().unwrap_or(0));
-                                wb.status = format!("已按外键 {}.{target_col} 过滤目标表", fk.name);
+                                wb.status = crate::i18n::tr_args("s0993", &[("name", &(fk.name)), ("target_col", &(target_col))]);
                             }
                         }
                     } else {
-                        ui.text("请先选中一行以跳转").text_sm().muted();
+                        ui.text(crate::i18n::tr("s0385")).text_sm().muted();
                     }
                 });
             }
@@ -803,21 +799,21 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
             if mass_update_open {
                 ui.column().w_fill().gap(6).px(8).py(4).children(|ui| {
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        ui.text("按 WHERE 批量更新").font_bold();
-                        ui.text("影响所有匹配行，包括未加载到本页的数据").text_sm().muted();
+                        ui.text(crate::i18n::tr("s0386")).font_bold();
+                        ui.text(crate::i18n::tr("s0387")).text_sm().muted();
                         ui.spacer();
-                        if ui.button("关闭").small().clicked() { mass_update_open = false; }
+                        if ui.button(crate::i18n::tr("s0235")).small().clicked() { mass_update_open = false; }
                     });
                     let col_opts: Vec<(usize, String)> = columns.iter().enumerate()
                         .map(|(i, c)| (i, if c.label.is_empty() { c.name.clone() } else { c.label.clone() }))
                         .collect();
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        ui.text("更新列").text_sm().muted().w(56);
+                        ui.text(crate::i18n::tr("s0388")).text_sm().muted().w(56);
                         if !col_opts.is_empty() {
                             ui.select(&mut mass_update_column, &col_opts).w(180);
                         }
-                        ui.text("新值").text_sm().muted().w(40);
-                        ui.text_input(&mut mass_update_value).placeholder("留空按 NULL 处理").mono().w_fill();
+                        ui.text(crate::i18n::tr("s0376")).text_sm().muted().w(40);
+                        ui.text_input(&mut mass_update_value).placeholder(crate::i18n::tr("s0389")).mono().w_fill();
                     });
                     let preview = build_where_update_sql(
                         dialect, &quote, &crate::util::qualified_ident(dialect, &catalog, &schema, &table, &quote),
@@ -828,7 +824,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     match preview {
                         Ok(sql) => {
                             ui.text(&sql).mono().selectable();
-                            if ui.button("在 SQL 编辑器中打开并审查").primary().small().clicked() {
+                            if ui.button(crate::i18n::tr("s0390")).primary().small().clicked() {
                                 wb.open_sql_tab(Some(conn_id.clone()), sql);
                                 mass_update_open = false;
                             }
@@ -840,7 +836,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
 
             // Pagination and status
             ui.row().w_fill().gap(8).px(8).py(3).items_center().children(|ui| {
-                ui.text(format!("偏移 {} · 每页 {}", offset, page_size))
+                ui.text(crate::i18n::tr_args("s0883", &[("arg0", &(offset)), ("arg1", &(page_size))]))
                     .text_sm()
                     .muted();
                 ui.text(&status).text_sm().muted();
@@ -850,24 +846,24 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                         .map(|(row, _)| *row)
                         .collect::<BTreeSet<_>>()
                         .len();
-                    let mut parts = vec![format!("已改 {changed_cells} 格")];
+                    let mut parts = vec![crate::i18n::tr_args("s0994", &[("changed_cells", &(changed_cells))])];
                     if inserted > 0 {
-                        parts.push(format!("新增 {inserted} 行"));
+                        parts.push(crate::i18n::tr_args("s0995", &[("inserted", &(inserted))]));
                     }
                     if !deleted_rows.is_empty() {
-                        parts.push(format!("删除 {} 行", deleted_rows.len()));
+                        parts.push(crate::i18n::tr_args("s0884", &[("arg0", &(deleted_rows.len()))]));
                     }
                     ui.text(parts.join(" · ")).text_sm();
                 }
                 ui.spacer();
-                if ui.button("首页").small().disabled(offset == 0).clicked() {
+                if ui.button(crate::i18n::tr("s0391")).small().disabled(offset == 0).clicked() {
                     if request_reload(wb, tab_id, &mut where_clause, &mut order_by, &mut limit, 0) {
                         offset = 0;
                         selected = None;
                         edit_cell = None;
                     }
                 }
-                if ui.button("上一页").icon(IconName::ChevronLeft).small()
+                if ui.button(crate::i18n::tr("s0392")).icon(IconName::ChevronLeft).small()
                     .disabled(offset == 0).clicked()
                 {
                     let next = offset.saturating_sub(page_size);
@@ -877,7 +873,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                         edit_cell = None;
                     }
                 }
-                if ui.button("下一页").icon(IconName::ChevronRight).small()
+                if ui.button(crate::i18n::tr("s0393")).icon(IconName::ChevronRight).small()
                     .disabled(row_count < page_size).clicked()
                 {
                     let next = offset + page_size;
@@ -889,8 +885,8 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 }
             });
         } else {
-            ui.empty("暂无数据")
-                .description("点击「应用」或刷新以加载表数据");
+            ui.empty(crate::i18n::tr("s0394"))
+                .description(crate::i18n::tr("s0395"));
         }
     });
 
@@ -906,7 +902,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 dialect, &quote, &catalog, &schema, &table, &columns, &block.rows, &pk_columns, &deleted_rows,
             ));
             if statements.is_empty() {
-                wb.toast = Some(("新增行尚未填写任何单元格，没有可保存的语句".into(), true));
+                wb.toast = Some((crate::i18n::tr("s0396").into(), true));
             } else {
                 let sql = statements.join("\n");
                 let parent_id = wb
@@ -921,10 +917,10 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     structure_tab_id: None,
                     data_tab_id: Some(tab_id),
                     close_table: None,
-                    success_message: format!("已保存 {full_name} 的数据修改"),
+                    success_message: crate::i18n::tr_args("s0963", &[("full_name", &(full_name))]),
                 };
                 wb.request_mutation(tab_id, conn_id.clone(), sql, mutation);
-                status = "已提交数据修改，等待确认".into();
+                status = crate::i18n::tr("s0397").into();
             }
         }
     }

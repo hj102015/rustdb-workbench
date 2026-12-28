@@ -60,16 +60,16 @@ impl BridgeClient {
     /// Start or restart the Java bridge with the configured Java executable and driver paths.
     pub fn restart(&self, settings: &Settings) -> Result<(u64, u64), String> {
         let java = discover::resolve_java(&settings.java_path)
-            .ok_or_else(|| "未找到 Java 运行时，请在「设置」中指定 java 可执行文件路径".to_string())?;
+            .ok_or_else(|| crate::i18n::tr("s0084").to_string())?;
         let mut cmd = discover::build_command(&java, settings)
-            .ok_or_else(|| "未找到 jdbc-bridge.jar 或 JdbcBridge.java，请重新构建工程".to_string())?;
+            .ok_or_else(|| crate::i18n::tr("s0085").to_string())?;
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
 
         let mut child = cmd.spawn().map_err(|e| format!("启动 Java 失败: {e}"))?;
-        let stdin = child.stdin.take().ok_or_else(|| "无法连接 Java 标准输入".to_string())?;
-        let stdout = child.stdout.take().ok_or_else(|| "无法连接 Java 标准输出".to_string())?;
-        crate::logging::info(&format!("桥接启动: {} (pid {})", java.display(), child.id()));
+        let stdin = child.stdin.take().ok_or_else(|| crate::i18n::tr("s0086").to_string())?;
+        let stdout = child.stdout.take().ok_or_else(|| crate::i18n::tr("s0087").to_string())?;
+        crate::logging::info(&crate::i18n::tr_args("s0851", &[("arg0", &java.display()), ("arg1", &child.id())]));
         if let Some(stderr) = child.stderr.take() {
             // Java stack traces used to be lost: a GUI has no terminal to print them to.
             std::thread::spawn(move || {
@@ -109,10 +109,10 @@ impl BridgeClient {
                 // Only mark dead if this is still the active child; a restart swaps the channel.
                 if state.child.as_ref().is_some_and(|c| c.id() == child_id) {
                     state.alive = false;
-                    state.last_error = Some("Java JDBC 桥接进程已退出".into());
+                    state.last_error = Some(crate::i18n::tr("s0012").into());
                 }
             }
-            crate::logging::error("桥接进程已退出");
+            crate::logging::error(&crate::i18n::tr("s0089"));
             waker.wake();
         });
 
@@ -130,7 +130,7 @@ impl BridgeClient {
         if let Ok(mut slot) = self.rx.lock() {
             *slot = rx;
         } else {
-            return Err("响应通道被占用".into());
+            return Err(crate::i18n::tr("s0090").into());
         }
 
         let mut groups = serde_json::Map::new();
@@ -169,7 +169,7 @@ impl BridgeClient {
     pub fn send(&self, cmd: &str, params: Value) -> Result<u64, String> {
         let mut state = self.state.lock().map_err(|e| e.to_string())?;
         if !state.alive {
-            return Err("Java JDBC 桥接未启动，请在「设置」中检查 Java 路径".into());
+            return Err(crate::i18n::tr("s0091").into());
         }
         let id = state.next_id;
         state.next_id += 1;
@@ -193,7 +193,7 @@ impl BridgeClient {
             }
         } else {
             state.alive = false;
-            return Err("Java 桥接输入流不可用".into());
+            return Err(crate::i18n::tr("s0092").into());
         }
         Ok(id)
     }

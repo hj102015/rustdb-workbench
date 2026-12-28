@@ -62,7 +62,7 @@ impl Workbench {
 
     fn send_logged(&mut self, cmd: &str, params: Value, action: PendingAction, retried: bool) -> bool {
         let Some(bridge) = self.bridge.as_ref() else {
-            self.status = "Java JDBC 桥接未启动".into();
+            self.status = crate::i18n::tr("s0007").into();
             return false;
         };
         match bridge.send(cmd, params.clone()) {
@@ -89,7 +89,7 @@ impl Workbench {
             Ok((configure_id, info_id)) => {
                 self.pending.insert(configure_id, PendingAction::Configure);
                 self.pending.insert(info_id, PendingAction::BridgeInfo);
-                self.status = "Java JDBC 桥接已启动，正在扫描驱动…".into();
+                self.status = crate::i18n::tr("s0008").into();
             }
             Err(e) => {
                 self.status = e.clone();
@@ -124,15 +124,15 @@ impl Workbench {
         self.sync_settings_drafts();
         // Dropping the in-flight requests means no response will ever arrive for them, so a
         // running import has to be ended explicitly instead of waiting forever.
-        self.abort_import("JDBC 桥接已重启，导入已中止");
+        self.abort_import(&crate::i18n::tr("s0009"));
         self.pending.clear();
         if let Some(bridge) = self.bridge.as_ref() {
             match bridge.restart(&self.config.settings) {
                 Ok((configure_id, info_id)) => {
                     self.pending.insert(configure_id, PendingAction::Configure);
                     self.pending.insert(info_id, PendingAction::BridgeInfo);
-                    self.status = "已重启 Java JDBC 桥接，正在重新扫描驱动…".into();
-                    self.toast = Some(("JDBC 桥接已重启，驱动已重新加载".into(), false));
+                    self.status = crate::i18n::tr("s0010").into();
+                    self.toast = Some((crate::i18n::tr("s0011").into(), false));
                 }
                 Err(e) => {
                     self.status = e.clone();
@@ -182,7 +182,7 @@ impl Workbench {
             // Tunnel needs to be re-established asynchronously; cannot replay immediately.
             return;
         }
-        self.status = format!("连接 {conn_id} 已断开，正在自动重连并重试…");
+        self.status = crate::i18n::tr_args("s0938", &[("conn_id", &(conn_id))]);
         self.connect_profile(&profile);
         self.send_logged(&cmd, params, action.clone(), true);
     }
@@ -254,8 +254,8 @@ impl Workbench {
         }
         let reason = bridge
             .last_error()
-            .unwrap_or_else(|| "Java JDBC 桥接进程已退出".into());
-        crate::logging::error(&format!("桥接不可用，{} 个在途请求按失败处理", self.pending.len()));
+            .unwrap_or_else(|| crate::i18n::tr("s0012").into());
+        crate::logging::error(&crate::i18n::tr_args("s0823", &[("arg0", &self.pending.len())]));
         let pending = std::mem::take(&mut self.pending);
         for (id, action) in pending {
             let resp = Response {

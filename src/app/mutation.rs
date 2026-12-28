@@ -31,17 +31,17 @@ impl Workbench {
         mutation: MutationContext,
     ) {
         if sql.trim().is_empty() {
-            self.toast = Some(("请填写要执行的 SQL".into(), true));
+            self.toast = Some((crate::i18n::tr("s0018").into(), true));
             return;
         }
         if let Some(profile) = self.config.connections.iter().find(|c| c.id == conn_id) {
             if profile.read_only {
-                self.toast = Some(("只读连接禁止修改表结构".into(), true));
+                self.toast = Some((crate::i18n::tr("s0019").into(), true));
                 return;
             }
         }
         if !self.connected.contains(&conn_id) {
-            self.toast = Some(("当前连接尚未建立，请先连接".into(), true));
+            self.toast = Some((crate::i18n::tr("s0020").into(), true));
             return;
         }
         self.confirm_sql = Some(PendingSql {
@@ -92,7 +92,7 @@ impl Workbench {
 
     pub fn request_create_table(&mut self, tab_id: usize, form: &CreateTableForm) {
         if form.name.trim().is_empty() {
-            self.toast = Some(("请填写表名".into(), true));
+            self.toast = Some((crate::i18n::tr("s0021").into(), true));
             return;
         }
         let quote = self.conn_quote.get(&form.conn_id).cloned().unwrap_or_else(|| "\"".into());
@@ -112,7 +112,7 @@ impl Workbench {
             structure_tab_id: None,
             data_tab_id: None,
             close_table: None,
-            success_message: format!("表 {} 已创建", form.name.trim()),
+            success_message: crate::i18n::tr_args("s0827", &[("arg0", &form.name.trim())]),
         };
         self.request_mutation(tab_id, form.conn_id.clone(), sql, mutation);
     }
@@ -178,7 +178,7 @@ impl Workbench {
             structure_tab_id: None,
             data_tab_id: None,
             close_table: Some(node.name.clone()),
-            success_message: format!("已删除 {} {}", if is_view { "视图" } else { "表" }, node.name),
+            success_message: crate::i18n::tr_args("s0828", &[("arg0", &if is_view { crate::i18n::tr("s0022") } else { crate::i18n::tr("s0023") }), ("arg1", &node.name)]),
         };
         let tab_id = self.active_tab;
         self.request_mutation(tab_id, node.conn_id.clone(), sql, mutation);
@@ -188,7 +188,7 @@ impl Workbench {
     pub fn dispatch_mutation(&mut self, tab_id: usize, conn_id: String, sql: String, mutation: MutationContext) {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             if let TabKind::Structure(s) = &mut tab.kind {
-                s.status = "执行结构变更…".into();
+                s.status = crate::i18n::tr("s0024").into();
             }
         }
         self.send(

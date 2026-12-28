@@ -61,20 +61,22 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
 
     ui.column().w_fill().h_fill().gap(6).children(|ui| {
         ui.row().w_fill().gap(8).px(8).py(4).items_center().children(|ui| {
-            ui.text("运行结果对比").font_bold();
-            ui.text(format!("{} 行 vs {} 行 · {} 个单元格变化", summary.left_rows, summary.right_rows, summary.changed_cells.len()))
+            ui.text(crate::i18n::tr("s0540")).font_bold();
+            ui.text(crate::i18n::tr_args("s0899", &[("arg0", &summary.left_rows), ("arg1", &summary.right_rows), ("arg2", &summary.changed_cells.len())]))
                 .text_sm().muted();
             ui.spacer();
-            if ui.button("关闭对比").small().clicked() {
+            if ui.button(crate::i18n::tr("s0541")).small().clicked() {
                 wb.close_active_tab();
             }
         });
-        ui.tabs(&mut sub_tab, &[(0, "差异明细"), (1, "左侧 SQL"), (2, "右侧 SQL")]);
+        ui.tabs(&mut sub_tab, &[(0, crate::i18n::tr("s0542")), (1, crate::i18n::tr("s0543")), (2, crate::i18n::tr("s0544"))]);
         match sub_tab {
             0 => {
+                let i18n_col_s0545 = crate::i18n::tr("s0545");
+                let i18n_col_s0546 = crate::i18n::tr("s0546");
                 let cols = [
-                    TableColumn::new("行").w(60),
-                    TableColumn::new("列").w(160).resizable(),
+                    TableColumn::new(&i18n_col_s0545).w(60),
+                    TableColumn::new(&i18n_col_s0546).w(160).resizable(),
                     TableColumn::new(&left.label).w_fill().resizable(),
                     TableColumn::new(&right.label).w_fill().resizable(),
                 ];
@@ -99,8 +101,8 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                             let name = &summary.column_added[offset];
                             crate::ui::grid_cell(row, false, |ui| { ui.text("—").muted(); });
                             crate::ui::grid_cell(row, false, |ui| { ui.text(name).mono(); });
-                            crate::ui::grid_cell(row, false, |ui| { ui.text("（无此列）").muted(); });
-                            crate::ui::grid_cell(row, true, |ui| { ui.text("新增列").mono(); });
+                            crate::ui::grid_cell(row, false, |ui| { ui.text(crate::i18n::tr("s0547")).muted(); });
+                            crate::ui::grid_cell(row, true, |ui| { ui.text(crate::i18n::tr("s0548")).mono(); });
                             return;
                         }
                         offset -= summary.column_added.len();
@@ -108,26 +110,26 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                             let name = &summary.column_removed[offset];
                             crate::ui::grid_cell(row, false, |ui| { ui.text("—").muted(); });
                             crate::ui::grid_cell(row, false, |ui| { ui.text(name).mono(); });
-                            crate::ui::grid_cell(row, false, |ui| { ui.text("移除列").mono(); });
-                            crate::ui::grid_cell(row, true, |ui| { ui.text("（无此列）").muted(); });
+                            crate::ui::grid_cell(row, false, |ui| { ui.text(crate::i18n::tr("s0549")).mono(); });
+                            crate::ui::grid_cell(row, true, |ui| { ui.text(crate::i18n::tr("s0547")).muted(); });
                             return;
                         }
                         offset -= summary.column_removed.len();
                         let is_left = offset >= summary.added_rows;
                         let r = if is_left { summary.left_rows - (offset - summary.added_rows + 1) } else { summary.right_rows - summary.added_rows + offset };
                         crate::ui::grid_cell(row, false, |ui| { ui.text((r + 1).to_string()).muted(); });
-                        crate::ui::grid_cell(row, false, |ui| { ui.text("整行").muted(); });
+                        crate::ui::grid_cell(row, false, |ui| { ui.text(crate::i18n::tr("s0550")).muted(); });
                         if is_left {
-                            crate::ui::grid_cell(row, false, |ui| { ui.text("（左侧独有行）").muted(); });
+                            crate::ui::grid_cell(row, false, |ui| { ui.text(crate::i18n::tr("s0551")).muted(); });
                             crate::ui::grid_cell(row, true, |ui| { ui.text("").mono(); });
                         } else {
                             crate::ui::grid_cell(row, false, |ui| { ui.text("").mono(); });
-                            crate::ui::grid_cell(row, true, |ui| { ui.text("（右侧新增行）").muted(); });
+                            crate::ui::grid_cell(row, true, |ui| { ui.text(crate::i18n::tr("s0552")).muted(); });
                         }
                     });
                 if rows == 0 {
                     ui.row().w_fill().px(8).py(4).children(|ui| {
-                        ui.text("两次结果一致，没有发现差异");
+                        ui.text(crate::i18n::tr("s0553"));
                     });
                 }
             }
