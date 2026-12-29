@@ -43,17 +43,26 @@ impl Workbench {
 
     pub fn selected_database(&self, conn_id: &str) -> Option<(Option<String>, Option<String>)> {
         let label = self.conn_database.get(conn_id)?;
-        self.database_options(conn_id).into_iter()
+        self.database_options(conn_id)
+            .into_iter()
             .find(|(name, _, _)| name == label)
             .map(|(_, catalog, schema)| (catalog, schema))
     }
 
     pub fn select_database(&mut self, conn_id: &str, label: &str) {
-        if label.is_empty() { return; }
-        let Some((_, catalog, schema)) = self.database_options(conn_id).into_iter()
-            .find(|(name, _, _)| name == label) else { return };
+        if label.is_empty() {
+            return;
+        }
+        let Some((_, catalog, schema)) = self
+            .database_options(conn_id)
+            .into_iter()
+            .find(|(name, _, _)| name == label)
+        else {
+            return;
+        };
         let previous = self.conn_database.get(conn_id).cloned();
-        self.conn_database.insert(conn_id.to_string(), label.to_string());
+        self.conn_database
+            .insert(conn_id.to_string(), label.to_string());
         self.send(
             "use_database",
             json!({ "session": conn_id, "catalog": catalog, "schema": schema }),
@@ -72,8 +81,12 @@ impl Workbench {
         if self.connected.contains(conn_id) {
             return;
         }
-        if let Some(profile) = self.config.connections.iter()
-            .find(|c| c.id == conn_id).cloned()
+        if let Some(profile) = self
+            .config
+            .connections
+            .iter()
+            .find(|c| c.id == conn_id)
+            .cloned()
         {
             self.connect_profile(&profile);
         }
@@ -177,7 +190,11 @@ impl Workbench {
     }
 
     pub fn disconnect_profile(&mut self, conn_id: &str) {
-        self.send("disconnect", json!({ "session": conn_id }), PendingAction::Disconnect(conn_id.to_string()));
+        self.send(
+            "disconnect",
+            json!({ "session": conn_id }),
+            PendingAction::Disconnect(conn_id.to_string()),
+        );
     }
 
     /// Applies finished tunnel attempts; called once per frame before rendering.
@@ -189,7 +206,7 @@ impl Workbench {
                     session,
                     test,
                 } => {
-                    self.status = crate::i18n::tr("s0013").into();
+                    self.status = crate::i18n::tr("s0013");
                     if let Some(profile) = self.profile_by_id(&conn_id) {
                         self.start_connection(&profile, &session, test);
                     }
@@ -225,7 +242,9 @@ impl Workbench {
 
     /// Accepts the pending host key, stores the fingerprint and retries the connection.
     pub fn trust_ssh_host(&mut self) {
-        let Some(prompt) = self.ssh.take_trust() else { return };
+        let Some(prompt) = self.ssh.take_trust() else {
+            return;
+        };
         self.config
             .settings
             .ssh_known_hosts
@@ -279,10 +298,10 @@ impl Workbench {
     }
 
     pub fn active_conn_id(&self) -> Option<String> {
-        if let Some(tab) = self.tabs.get(self.active_tab) {
-            if let TabKind::SqlEditor(e) = &tab.kind {
-                return e.conn_id.clone();
-            }
+        if let Some(tab) = self.tabs.get(self.active_tab)
+            && let TabKind::SqlEditor(e) = &tab.kind
+        {
+            return e.conn_id.clone();
         }
         self.config.connections.first().map(|c| c.id.clone())
     }
@@ -293,7 +312,12 @@ impl Workbench {
             profile.password.clear();
             profile.ssh_password.clear();
         }
-        if let Some(existing) = self.config.connections.iter_mut().find(|c| c.id == profile.id) {
+        if let Some(existing) = self
+            .config
+            .connections
+            .iter_mut()
+            .find(|c| c.id == profile.id)
+        {
             *existing = profile;
         } else {
             self.config.connections.push(profile);
@@ -308,7 +332,7 @@ impl Workbench {
         self.expanded.remove(&format!("conn:{id}"));
         self.rebuild_tree();
         self.persist();
-        self.status = crate::i18n::tr("s0014").into();
+        self.status = crate::i18n::tr("s0014");
     }
 
     pub fn new_connection_profile(&self, group: Vec<String>) -> ConnectionProfile {
@@ -354,7 +378,8 @@ impl Workbench {
                 .replace("{database}", "");
         } else {
             let template = crate::ui::connections::PRESETS[preset_idx].2;
-            (host, port, database) = crate::ui::connections::parse_url_fields(template, &profile.url);
+            (host, port, database) =
+                crate::ui::connections::parse_url_fields(template, &profile.url);
         }
         self.connection_form = ConnectionForm {
             preset_idx,

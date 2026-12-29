@@ -10,11 +10,16 @@ use crate::util;
 impl Workbench {
     /// Dialect of a connection: the live product name when connected, else the preset label.
     pub fn dialect_of(&self, conn_id: &str) -> crate::dialect::Dialect {
-        self.conn_product.get(conn_id)
+        self.conn_product
+            .get(conn_id)
             .map(|p| crate::dialect::dialect_for_product(p))
-            .or_else(|| self.config.connections.iter()
-                .find(|c| c.id == conn_id)
-                .map(|c| crate::dialect::dialect_for_db_type(&c.db_type)))
+            .or_else(|| {
+                self.config
+                    .connections
+                    .iter()
+                    .find(|c| c.id == conn_id)
+                    .map(|c| crate::dialect::dialect_for_db_type(&c.db_type))
+            })
             .unwrap_or(crate::dialect::Dialect::Generic)
     }
 
@@ -31,17 +36,17 @@ impl Workbench {
         mutation: MutationContext,
     ) {
         if sql.trim().is_empty() {
-            self.toast = Some((crate::i18n::tr("s0018").into(), true));
+            self.toast = Some((crate::i18n::tr("s0018"), true));
             return;
         }
-        if let Some(profile) = self.config.connections.iter().find(|c| c.id == conn_id) {
-            if profile.read_only {
-                self.toast = Some((crate::i18n::tr("s0019").into(), true));
-                return;
-            }
+        if let Some(profile) = self.config.connections.iter().find(|c| c.id == conn_id)
+            && profile.read_only
+        {
+            self.toast = Some((crate::i18n::tr("s0019"), true));
+            return;
         }
         if !self.connected.contains(&conn_id) {
-            self.toast = Some((crate::i18n::tr("s0020").into(), true));
+            self.toast = Some((crate::i18n::tr("s0020"), true));
             return;
         }
         self.confirm_sql = Some(PendingSql {
@@ -54,7 +59,11 @@ impl Workbench {
     }
 
     pub fn begin_create_table(&mut self, parent: &DbNode) {
-        let quote = self.conn_quote.get(&parent.conn_id).cloned().unwrap_or_else(|| "\"".into());
+        let quote = self
+            .conn_quote
+            .get(&parent.conn_id)
+            .cloned()
+            .unwrap_or_else(|| "\"".into());
         let dialect = self.dialect_of(&parent.conn_id);
         let columns = vec![ColumnEditor {
             mode: crate::model::ColumnEditMode::Add,
@@ -66,7 +75,14 @@ impl Workbench {
             default_value: String::new(),
             remark: String::new(),
         }];
-        let sql = util::create_table_sql(dialect, &parent.catalog, &parent.schema, "new_table", &quote, &columns);
+        let sql = util::create_table_sql(
+            dialect,
+            &parent.catalog,
+            &parent.schema,
+            "new_table",
+            &quote,
+            &columns,
+        );
         self.create_table_dialog = Some(CreateTableForm {
             conn_id: parent.conn_id.clone(),
             catalog: parent.catalog.clone(),
@@ -85,22 +101,35 @@ impl Workbench {
         dialect: crate::dialect::Dialect,
     ) {
         form.sql = util::create_table_sql(
-            dialect, &form.catalog, &form.schema, form.name.trim(), quote, &form.columns,
+            dialect,
+            &form.catalog,
+            &form.schema,
+            form.name.trim(),
+            quote,
+            &form.columns,
         );
         form.sql_edited = false;
     }
 
     pub fn request_create_table(&mut self, tab_id: usize, form: &CreateTableForm) {
         if form.name.trim().is_empty() {
-            self.toast = Some((crate::i18n::tr("s0021").into(), true));
+            self.toast = Some((crate::i18n::tr("s0021"), true));
             return;
         }
-        let quote = self.conn_quote.get(&form.conn_id).cloned().unwrap_or_else(|| "\"".into());
+        let quote = self
+            .conn_quote
+            .get(&form.conn_id)
+            .cloned()
+            .unwrap_or_else(|| "\"".into());
         let sql = if form.sql_edited {
             form.sql.clone()
         } else {
             util::create_table_sql(
-                self.dialect_of(&form.conn_id), &form.catalog, &form.schema, form.name.trim(), &quote,
+                self.dialect_of(&form.conn_id),
+                &form.catalog,
+                &form.schema,
+                form.name.trim(),
+                &quote,
                 &form.columns,
             )
         };
@@ -161,14 +190,24 @@ impl Workbench {
             .parent_node_id(&node.id)
             .or_else(|| self.find_parent_for_scope(&node.conn_id, &node.catalog, &node.schema))
             .unwrap_or_else(|| format!("conn:{}", node.conn_id));
-        let quote = self.conn_quote.get(&node.conn_id).cloned().unwrap_or_else(|| "\"".into());
+        let quote = self
+            .conn_quote
+            .get(&node.conn_id)
+            .cloned()
+            .unwrap_or_else(|| "\"".into());
         let is_view = node.kind == NodeKind::View
             || node.object_type.eq_ignore_ascii_case("VIEW")
             || node.object_type.eq_ignore_ascii_case("SYSTEM VIEW");
         let verb = if is_view { "DROP VIEW" } else { "DROP TABLE" };
         let sql = format!(
             "{verb} {};",
-            util::qualified_ident(self.dialect_of(&node.conn_id), &node.catalog, &node.schema, &node.name, &quote)
+            util::qualified_ident(
+                self.dialect_of(&node.conn_id),
+                &node.catalog,
+                &node.schema,
+                &node.name,
+                &quote
+            )
         );
         let mutation = MutationContext {
             conn_id: node.conn_id.clone(),
@@ -178,38 +217,79 @@ impl Workbench {
             structure_tab_id: None,
             data_tab_id: None,
             close_table: Some(node.name.clone()),
-            success_message: crate::i18n::tr_args("s0828", &[("arg0", &if is_view { crate::i18n::tr("s0022") } else { crate::i18n::tr("s0023") }), ("arg1", &node.name)]),
+            success_message: crate::i18n::tr_args(
+                "s0828",
+                &[
+                    (
+                        "arg0",
+                        &if is_view {
+                            crate::i18n::tr("s0022")
+                        } else {
+                            crate::i18n::tr("s0023")
+                        },
+                    ),
+                    ("arg1", &node.name),
+                ],
+            ),
         };
         let tab_id = self.active_tab;
         self.request_mutation(tab_id, node.conn_id.clone(), sql, mutation);
     }
 
     /// Executes a confirmed schema-changing statement as a single `execute` command.
-    pub fn dispatch_mutation(&mut self, tab_id: usize, conn_id: String, sql: String, mutation: MutationContext) {
-        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-            if let TabKind::Structure(s) = &mut tab.kind {
-                s.status = crate::i18n::tr("s0024").into();
-            }
+    pub fn dispatch_mutation(
+        &mut self,
+        tab_id: usize,
+        conn_id: String,
+        sql: String,
+        mutation: MutationContext,
+    ) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id)
+            && let TabKind::Structure(s) = &mut tab.kind
+        {
+            s.status = crate::i18n::tr("s0024");
         }
         self.send(
             "execute",
-            json!({ "session": conn_id, "sql": sql, "timeout": self.config.settings.query_timeout }),
+            json!({
+                "session": conn_id,
+                "sql": sql,
+                "timeout": self.config.settings.query_timeout,
+                // 数据页保存的是一批 DML：整体成功或整体回滚，避免行数复核失败时留下半提交状态。
+                "atomic": mutation.data_tab_id.is_some(),
+            }),
             PendingAction::SchemaMutation(mutation),
         );
     }
 
     pub fn send_structure_requests(&mut self, tab_id: usize) {
-        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else { return };
-        let TabKind::Structure(s) = &tab.kind else { return };
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+            return;
+        };
+        let TabKind::Structure(s) = &tab.kind else {
+            return;
+        };
         let base = json!({
             "session": s.conn_id, "catalog": s.catalog, "schema": s.schema, "table": s.table
         });
         let mut p = base.clone();
         p["name"] = json!(s.table);
         p["type"] = json!("TABLE");
-        self.send("columns", base.clone(), PendingAction::StructureColumns(tab_id));
-        self.send("indexes", base.clone(), PendingAction::StructureIndexes(tab_id));
-        self.send("foreignKeys", base.clone(), PendingAction::StructureFks(tab_id));
+        self.send(
+            "columns",
+            base.clone(),
+            PendingAction::StructureColumns(tab_id),
+        );
+        self.send(
+            "indexes",
+            base.clone(),
+            PendingAction::StructureIndexes(tab_id),
+        );
+        self.send(
+            "foreignKeys",
+            base.clone(),
+            PendingAction::StructureFks(tab_id),
+        );
         self.send("ddl", p, PendingAction::StructureDdl(tab_id));
     }
 }

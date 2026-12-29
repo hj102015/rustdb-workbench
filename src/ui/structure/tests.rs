@@ -54,7 +54,11 @@ fn design_changes_generate_add_modify_and_drop() {
     );
     assert_eq!(stmts.len(), 3, "drop, modify, add: {stmts:?}");
     assert!(stmts.iter().any(|s| s.contains("DROP COLUMN `legacy`")));
-    assert!(stmts.iter().any(|s| s.contains("MODIFY COLUMN `name` VARCHAR(128)")));
+    assert!(
+        stmts
+            .iter()
+            .any(|s| s.contains("MODIFY COLUMN `name` VARCHAR(128)"))
+    );
     assert!(stmts.iter().any(|s| s.contains("ADD COLUMN `note` TEXT")));
 }
 
@@ -107,5 +111,9 @@ fn existing_column_type_is_not_custom_and_selection_changes_ddl() {
         "sys_user",
         "`",
     );
-    assert!(stmts.iter().any(|s| s.contains("MODIFY COLUMN `nick_name` VARCHAR(64)")));
+    assert!(
+        stmts
+            .iter()
+            .any(|s| s.contains("MODIFY COLUMN `nick_name` VARCHAR(64)"))
+    );
 }

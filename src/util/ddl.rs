@@ -20,11 +20,21 @@ pub fn format_type(c: &ColumnInfo) -> String {
 /// 必须用 `]` 收尾，否则会生成 `[name[` 这种非法标识符。
 pub fn quote_ident(name: &str, q: &str) -> String {
     let close = if q == "[" { "]" } else { q };
-    format!("{q}{}{close}", name.replace(close, &format!("{close}{close}")))
+    format!(
+        "{q}{}{close}",
+        name.replace(close, &format!("{close}{close}"))
+    )
 }
 
-pub fn sql_literal(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+/// 字符串字面量。MySQL / MariaDB 默认 sql_mode 把反斜杠当转义符，`\'` 会被解析成字面引号，
+/// 从而提前闭合字面量并改变语句语义，所以 MySQL 方言必须先双写反斜杠。
+pub fn sql_literal(value: &str, mysql: bool) -> String {
+    let escaped = if mysql {
+        value.replace('\\', "\\\\")
+    } else {
+        value.to_string()
+    };
+    format!("'{}'", escaped.replace('\'', "''"))
 }
 
 /// Picks the qualifier parts a dialect actually accepts for `catalog.schema.table`.
@@ -83,7 +93,11 @@ pub fn column_definition(col: &ColumnEditor, q: &str, mysql: bool, with_name: bo
         parts.push(quote_ident(col.name.trim(), q));
     }
     let ty = col.type_name.trim();
-    parts.push(if ty.is_empty() { "VARCHAR(255)".to_string() } else { ty.to_string() });
+    parts.push(if ty.is_empty() {
+        "VARCHAR(255)".to_string()
+    } else {
+        ty.to_string()
+    });
     if !col.nullable || col.primary_key {
         parts.push("NOT NULL".into());
     }
@@ -96,18 +110,22 @@ pub fn column_definition(col: &ColumnEditor, q: &str, mysql: bool, with_name: bo
         } else if mysql && default.starts_with('(') && default.ends_with(')') {
             parts.push(format!("DEFAULT {default}"));
         } else {
-            parts.push(format!("DEFAULT {}", sql_literal(default)));
+            parts.push(format!("DEFAULT {}", sql_literal(default, mysql)));
         }
     }
     if mysql && !col.remark.trim().is_empty() {
-        parts.push(format!("COMMENT {}", sql_literal(col.remark.trim())));
+        parts.push(format!("COMMENT {}", sql_literal(col.remark.trim(), mysql)));
     }
     parts.join(" ")
 }
 
 pub fn alter_add_column(
-    dialect: Dialect, catalog: &Option<String>, schema: &Option<String>, table: &str,
-    q: &str, col: &ColumnEditor,
+    dialect: Dialect,
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &str,
+    q: &str,
+    col: &ColumnEditor,
 ) -> String {
     format!(
         "ALTER TABLE {} ADD COLUMN {};",
@@ -117,8 +135,12 @@ pub fn alter_add_column(
 }
 
 pub fn alter_modify_column(
-    dialect: Dialect, catalog: &Option<String>, schema: &Option<String>, table: &str,
-    q: &str, col: &ColumnEditor,
+    dialect: Dialect,
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &str,
+    q: &str,
+    col: &ColumnEditor,
 ) -> String {
     let mysql = dialect.uses_mysql_alter();
     let full = qualified_ident(dialect, catalog, schema, table, q);
@@ -129,7 +151,11 @@ pub fn alter_modify_column(
         );
     }
     // Standard SQL / PostgreSQL splits type, nullability and default into separate clauses.
-    let ty = if col.type_name.trim().is_empty() { "VARCHAR(255)" } else { col.type_name.trim() };
+    let ty = if col.type_name.trim().is_empty() {
+        "VARCHAR(255)"
+    } else {
+        col.type_name.trim()
+    };
     let mut stmts = vec![format!(
         "ALTER TABLE {full} ALTER COLUMN {} TYPE {ty};",
         quote_ident(col.name.trim(), q)
@@ -149,15 +175,19 @@ pub fn alter_modify_column(
         stmts.push(format!(
             "ALTER TABLE {full} ALTER COLUMN {} SET DEFAULT {};",
             quote_ident(col.name.trim(), q),
-            sql_literal(default)
+            sql_literal(default, mysql)
         ));
     }
     stmts.join("\n")
 }
 
 pub fn alter_drop_column(
-    dialect: Dialect, catalog: &Option<String>, schema: &Option<String>, table: &str,
-    q: &str, column: &str,
+    dialect: Dialect,
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &str,
+    q: &str,
+    column: &str,
 ) -> String {
     format!(
         "ALTER TABLE {} DROP COLUMN {};",
@@ -167,8 +197,12 @@ pub fn alter_drop_column(
 }
 
 pub fn rename_table_sql(
-    dialect: Dialect, catalog: &Option<String>, schema: &Option<String>, table: &str,
-    q: &str, new_name: &str,
+    dialect: Dialect,
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &str,
+    q: &str,
+    new_name: &str,
 ) -> String {
     let old = qualified_ident(dialect, catalog, schema, table, q);
     let new = quote_ident(new_name.trim(), q);
@@ -194,8 +228,12 @@ pub fn rename_table_sql(
 }
 
 pub fn create_table_sql(
-    dialect: Dialect, catalog: &Option<String>, schema: &Option<String>, table: &str,
-    q: &str, columns: &[ColumnEditor],
+    dialect: Dialect,
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &str,
+    q: &str,
+    columns: &[ColumnEditor],
 ) -> String {
     let mysql = dialect.uses_mysql_alter();
     let mut lines = Vec::new();
@@ -218,4 +256,83 @@ pub fn create_table_sql(
         qualified_ident(dialect, catalog, schema, table, q),
         lines.join(",\n")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn column(name: &str, ty: &str, default_value: &str, remark: &str) -> ColumnEditor {
+        ColumnEditor {
+            mode: crate::model::ColumnEditMode::Add,
+            name: name.into(),
+            type_name: ty.into(),
+            type_idx: 0,
+            nullable: true,
+            primary_key: false,
+            default_value: default_value.into(),
+            remark: remark.into(),
+        }
+    }
+
+    /// 按 MySQL 默认 sql_mode 扫描一个以 `'` 开头的字面量，返回闭合引号之后的剩余文本；
+    /// 字面量没有闭合时返回 `None`。
+    fn mysql_literal_tail(sql: &str) -> Option<&str> {
+        let bytes = sql.as_bytes();
+        if bytes.first() != Some(&b'\'') {
+            return None;
+        }
+        let mut i = 1;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' => i += 2,
+                b'\'' => {
+                    if bytes.get(i + 1) == Some(&b'\'') {
+                        i += 2;
+                    } else {
+                        return Some(&sql[i + 1..]);
+                    }
+                }
+                _ => i += 1,
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn mysql_literals_double_backslashes() {
+        // MySQL 把 `\'` 解析成字面引号，所以反斜杠必须先双写。
+        assert_eq!(sql_literal("a\\'", true), "'a\\\\'''");
+        // 标准 SQL / PostgreSQL 不把反斜杠当转义符，保持原样。
+        assert_eq!(sql_literal("a\\'", false), "'a\\'''");
+    }
+
+    /// 缺陷 2：MySQL 方言下 `remark` 为 `a\'` 时生成的 COMMENT 子句不能提前闭合字面量。
+    #[test]
+    fn mysql_remark_cannot_close_the_comment_literal() {
+        let col = column("c", "VARCHAR(20)", "", "a\\'");
+        let ddl = column_definition(&col, "`", true, true);
+        assert_eq!(ddl, "`c` VARCHAR(20) COMMENT 'a\\\\'''");
+        let tail = ddl.split_once("COMMENT ").expect("COMMENT 子句").1;
+        assert_eq!(
+            mysql_literal_tail(tail),
+            Some(""),
+            "COMMENT 字面量必须恰好在子句末尾闭合: {ddl}"
+        );
+
+        // DEFAULT 走同一条转义路径。
+        let with_default = column("c", "VARCHAR(20)", "a\\'", "");
+        let ddl = column_definition(&with_default, "`", true, true);
+        let tail = ddl.split_once("DEFAULT ").expect("DEFAULT 子句").1;
+        assert_eq!(mysql_literal_tail(tail), Some(""), "{ddl}");
+
+        // 非 MySQL 方言不转义反斜杠（PostgreSQL 的 standard_conforming_strings 生效）。
+        let pg = alter_modify_column(Dialect::Postgres, &None, &None, "t", "\"", &with_default);
+        let tail = pg
+            .lines()
+            .find_map(|l| l.split_once("SET DEFAULT "))
+            .expect("SET DEFAULT 子句")
+            .1;
+        assert!(tail.starts_with("'a\\''"), "{pg}");
+    }
 }

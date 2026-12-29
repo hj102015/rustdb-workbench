@@ -9,24 +9,56 @@ fn connection_export_dialog_lists_connections_and_clears_selection() {
     let _iso = Isolated::new("conn-io");
     let mut wb = Workbench::new();
     wb.config.connections = vec![
-        ConnectionProfile { id: "a".into(), name: "订单库".into(), ..Default::default() },
-        ConnectionProfile { id: "b".into(), name: "报表库".into(), ..Default::default() },
+        ConnectionProfile {
+            id: "a".into(),
+            name: "订单库".into(),
+            ..Default::default()
+        },
+        ConnectionProfile {
+            id: "b".into(),
+            name: "报表库".into(),
+            ..Default::default()
+        },
     ];
     wb.open_connections_tab();
     let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
     let mut ctx = Context::new(Theme::dark());
     render(&mut ctx, &mut target, &mut wb);
 
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "导出配置", Some(Role::Button)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "导出配置",
+        Some(Role::Button)
+    ));
     let io = wb.conn_io.dialog.as_ref().expect("export dialog state");
     assert_eq!(io.selected.len(), 2);
 
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "全不选", Some(Role::Button)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "全不选",
+        Some(Role::Button)
+    ));
     assert!(wb.conn_io.dialog.as_ref().unwrap().selected.is_empty());
 
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "全选", Some(Role::Button)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "全选",
+        Some(Role::Button)
+    ));
     assert_eq!(wb.conn_io.dialog.as_ref().unwrap().selected.len(), 2);
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "取消", Some(Role::Button)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "取消",
+        Some(Role::Button)
+    ));
     assert!(wb.conn_io.dialog.is_none());
 }
 
@@ -89,7 +121,13 @@ fn settings_preferences_save_persists_values() {
     assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[5], "77"));
     assert_eq!(wb.settings_form.page_size_edit, "321");
     assert_eq!(wb.settings_form.timeout_edit, "77");
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "保存偏好", Some(Role::Button)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "保存偏好",
+        Some(Role::Button)
+    ));
     assert_eq!(wb.config.settings.page_size, 321);
     assert_eq!(wb.config.settings.query_timeout, 77);
 }
@@ -109,13 +147,31 @@ fn tab_manager_closes_every_selected_tab_at_once() {
 
     // 状态栏的「标签页 N」按钮打开「标签页管理」。
     let label = format!("标签页 {total}");
-    assert!(click_label(&mut ctx, &mut target, &mut wb, &label, Some(Role::Button)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        &label,
+        Some(Role::Button)
+    ));
     assert!(wb.tab_manager.is_some());
 
     // 全选后一次关掉全部标签页。
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "全选", Some(Role::Button)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "全选",
+        Some(Role::Button)
+    ));
     assert_eq!(wb.tab_manager.as_ref().unwrap().selected.len(), total);
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "关闭选中", Some(Role::Button)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "关闭选中",
+        Some(Role::Button)
+    ));
     assert!(wb.tabs.is_empty());
     assert!(wb.tab_manager.is_none());
 
@@ -141,10 +197,20 @@ fn tab_manager_closes_only_the_checked_tabs() {
 
     // 只勾选「设置」页，关闭后初始 SQL 编辑器仍在。
     let checked = node_ids(&ctx, "设置", Some(Role::CheckBox));
-    assert_eq!(checked.len(), 1, "tab manager should list one checkbox per tab");
+    assert_eq!(
+        checked.len(),
+        1,
+        "tab manager should list one checkbox per tab"
+    );
     assert!(click(&mut ctx, &mut target, &mut wb, checked[0]));
     assert_eq!(wb.tab_manager.as_ref().unwrap().selected.len(), 1);
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "关闭选中", Some(Role::Button)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "关闭选中",
+        Some(Role::Button)
+    ));
     assert_eq!(wb.tabs.len(), 1);
     assert_eq!(wb.tabs[0].title, "SQL 编辑器");
     assert!(wb.tab_manager.is_none());
@@ -197,8 +263,17 @@ fn tab_right_click_menu_closes_the_other_tabs() {
     let mut ctx = Context::new(Theme::dark());
     render(&mut ctx, &mut target, &mut wb);
 
-    assert!(right_click_tab(&mut ctx, &mut target, &mut wb, "SQL 编辑器"), "右键应弹出批量关闭菜单");
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "关闭非当前标签页", Some(Role::MenuItem)));
+    assert!(
+        right_click_tab(&mut ctx, &mut target, &mut wb, "SQL 编辑器"),
+        "右键应弹出批量关闭菜单"
+    );
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "关闭非当前标签页",
+        Some(Role::MenuItem)
+    ));
     assert_eq!(wb.tabs.len(), 1);
     assert_eq!(wb.tabs[0].title, "SQL 编辑器");
 }
@@ -215,12 +290,24 @@ fn tab_right_click_menu_closes_tabs_on_both_sides() {
     render(&mut ctx, &mut target, &mut wb);
 
     assert!(right_click_tab(&mut ctx, &mut target, &mut wb, "连接管理"));
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "关闭左侧全部", Some(Role::MenuItem)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "关闭左侧全部",
+        Some(Role::MenuItem)
+    ));
     let titles: Vec<&str> = wb.tabs.iter().map(|t| t.title.as_str()).collect();
     assert_eq!(titles, vec!["连接管理", "SQL 编辑器 3"]);
 
     assert!(right_click_tab(&mut ctx, &mut target, &mut wb, "连接管理"));
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "关闭右侧全部", Some(Role::MenuItem)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "关闭右侧全部",
+        Some(Role::MenuItem)
+    ));
     assert_eq!(wb.tabs.len(), 1);
     assert_eq!(wb.tabs[0].title, "连接管理");
 }
@@ -235,7 +322,13 @@ fn tab_right_click_menu_closes_every_tab() {
     render(&mut ctx, &mut target, &mut wb);
 
     assert!(right_click_tab(&mut ctx, &mut target, &mut wb, "设置"));
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "全部关闭", Some(Role::MenuItem)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "全部关闭",
+        Some(Role::MenuItem)
+    ));
     assert!(wb.tabs.is_empty());
     // 全部关闭后主区域给出空状态入口，而不是一片空白。
     render(&mut ctx, &mut target, &mut wb);

@@ -6,14 +6,7 @@ use serde_json::json;
 
 use crate::bridge::protocol::ResultSetBlock;
 use crate::model::{
-    DataTab,
-    DbNode,
-    ObjectBrowserTab,
-    PendingAction,
-    SqlTab,
-    StructureTab,
-    Tab,
-    TabKind,
+    DataTab, DbNode, ObjectBrowserTab, PendingAction, SqlTab, StructureTab, Tab, TabKind,
 };
 
 impl Workbench {
@@ -28,7 +21,11 @@ impl Workbench {
         }
     }
 
-    pub fn open_or_focus_tab(&mut self, predicate: impl Fn(&TabKind) -> bool, create: impl FnOnce(usize) -> Tab) {
+    pub fn open_or_focus_tab(
+        &mut self,
+        predicate: impl Fn(&TabKind) -> bool,
+        create: impl FnOnce(usize) -> Tab,
+    ) {
         if let Some(pos) = self.tabs.iter().position(|t| predicate(&t.kind)) {
             self.active_tab = pos;
         } else {
@@ -62,7 +59,7 @@ impl Workbench {
         }
         if targets.iter().any(|id| self.data_tab_has_unsaved(*id)) {
             self.pending_close_tabs = Some(targets);
-            self.status = crate::i18n::tr("s0050").into();
+            self.status = crate::i18n::tr("s0050");
             return 0;
         }
         self.close_tabs_now(&targets)
@@ -70,7 +67,9 @@ impl Workbench {
 
     /// Applies a close that already passed the unsaved-edit confirmation.
     pub fn confirm_close_tabs(&mut self) -> usize {
-        let Some(ids) = self.pending_close_tabs.take() else { return 0 };
+        let Some(ids) = self.pending_close_tabs.take() else {
+            return 0;
+        };
         self.close_tabs_now(&ids)
     }
 
@@ -111,20 +110,29 @@ impl Workbench {
 
     /// Closes every tab except `keep_id`.
     pub fn close_other_tabs(&mut self, keep_id: usize) -> usize {
-        let ids: Vec<usize> = self.tabs.iter().map(|t| t.id).filter(|id| *id != keep_id).collect();
+        let ids: Vec<usize> = self
+            .tabs
+            .iter()
+            .map(|t| t.id)
+            .filter(|id| *id != keep_id)
+            .collect();
         self.close_tabs(&ids)
     }
 
     /// Closes the tabs before `id`, leaving `id` and everything after it.
     pub fn close_tabs_left_of(&mut self, id: usize) -> usize {
-        let Some(pos) = self.tabs.iter().position(|t| t.id == id) else { return 0 };
+        let Some(pos) = self.tabs.iter().position(|t| t.id == id) else {
+            return 0;
+        };
         let ids: Vec<usize> = self.tabs[..pos].iter().map(|t| t.id).collect();
         self.close_tabs(&ids)
     }
 
     /// Closes the tabs after `id`, leaving `id` and everything before it.
     pub fn close_tabs_right_of(&mut self, id: usize) -> usize {
-        let Some(pos) = self.tabs.iter().position(|t| t.id == id) else { return 0 };
+        let Some(pos) = self.tabs.iter().position(|t| t.id == id) else {
+            return 0;
+        };
         let ids: Vec<usize> = self.tabs[pos + 1..].iter().map(|t| t.id).collect();
         self.close_tabs(&ids)
     }
@@ -136,19 +144,27 @@ impl Workbench {
 
     /// Batch actions relative to the tab currently shown.
     pub fn close_active_tab(&mut self) -> usize {
-        self.active_tab_id().map(|id| self.close_tabs(&[id])).unwrap_or(0)
+        self.active_tab_id()
+            .map(|id| self.close_tabs(&[id]))
+            .unwrap_or(0)
     }
 
     pub fn close_others_of_active(&mut self) -> usize {
-        self.active_tab_id().map(|id| self.close_other_tabs(id)).unwrap_or(0)
+        self.active_tab_id()
+            .map(|id| self.close_other_tabs(id))
+            .unwrap_or(0)
     }
 
     pub fn close_left_of_active(&mut self) -> usize {
-        self.active_tab_id().map(|id| self.close_tabs_left_of(id)).unwrap_or(0)
+        self.active_tab_id()
+            .map(|id| self.close_tabs_left_of(id))
+            .unwrap_or(0)
     }
 
     pub fn close_right_of_active(&mut self) -> usize {
-        self.active_tab_id().map(|id| self.close_tabs_right_of(id)).unwrap_or(0)
+        self.active_tab_id()
+            .map(|id| self.close_tabs_right_of(id))
+            .unwrap_or(0)
     }
 
     /// Opens the tab manager, where any set of tabs can be closed at once.
@@ -175,7 +191,11 @@ impl Workbench {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         let conn_name = conn_id.as_deref().and_then(|cid| {
-            self.config.connections.iter().find(|c| c.id == cid).map(|c| c.name.as_str())
+            self.config
+                .connections
+                .iter()
+                .find(|c| c.id == cid)
+                .map(|c| c.name.as_str())
         });
         let title = match conn_name {
             Some(name) => crate::i18n::tr_args("s0950", &[("name", &(name))]),
@@ -195,8 +215,15 @@ impl Workbench {
 
     pub fn open_data_tab(&mut self, node: &DbNode) {
         let title = crate::i18n::tr_args("s0847", &[("arg0", &node.name)]);
-        let key = crate::config::grid_layout_key(&node.conn_id, &node.catalog, &node.schema, &node.name);
-        let layout = self.config.settings.grid_layouts.get(&key).cloned().unwrap_or_default();
+        let key =
+            crate::config::grid_layout_key(&node.conn_id, &node.catalog, &node.schema, &node.name);
+        let layout = self
+            .config
+            .settings
+            .grid_layouts
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
         let grid = DataTab {
             conn_id: node.conn_id.clone(),
             catalog: node.catalog.clone(),
@@ -207,8 +234,10 @@ impl Workbench {
             ..DataTab::default()
         };
         self.open_or_focus_tab(
-            |k| matches!(k, TabKind::DataGrid(g) if g.conn_id == node.conn_id
-                && g.catalog == node.catalog && g.schema == node.schema && g.table == node.name),
+            |k| {
+                matches!(k, TabKind::DataGrid(g) if g.conn_id == node.conn_id
+                && g.catalog == node.catalog && g.schema == node.schema && g.table == node.name)
+            },
             |id| Tab::new(id, title, TabKind::DataGrid(grid)),
         );
         let tab_id = self.tabs[self.active_tab].id;
@@ -247,8 +276,10 @@ impl Workbench {
             ..StructureTab::default()
         };
         self.open_or_focus_tab(
-            |k| matches!(k, TabKind::Structure(s) if s.conn_id == node.conn_id
-                && s.catalog == node.catalog && s.schema == node.schema && s.table == node.name),
+            |k| {
+                matches!(k, TabKind::Structure(s) if s.conn_id == node.conn_id
+                && s.catalog == node.catalog && s.schema == node.schema && s.table == node.name)
+            },
             |id| Tab::new(id, title, TabKind::Structure(structure)),
         );
         let tab_id = self.tabs[self.active_tab].id;
@@ -259,17 +290,21 @@ impl Workbench {
     pub fn edit_structure_tab(&mut self, node: &DbNode) {
         self.open_structure_tab(node);
         let tab_id = self.tabs[self.active_tab].id;
-        let params = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| match &t.kind {
-            TabKind::Structure(s) => Some(json!({
-                "session": s.conn_id, "catalog": s.catalog,
-                "schema": s.schema, "table": s.table
-            })),
-            _ => None,
-        });
-        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-            if let TabKind::Structure(ref mut s) = tab.kind {
-                s.pending_design = true;
-            }
+        let params = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .and_then(|t| match &t.kind {
+                TabKind::Structure(s) => Some(json!({
+                    "session": s.conn_id, "catalog": s.catalog,
+                    "schema": s.schema, "table": s.table
+                })),
+                _ => None,
+            });
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id)
+            && let TabKind::Structure(ref mut s) = tab.kind
+        {
+            s.pending_design = true;
         }
         if let Some(params) = params {
             self.send("columns", params, PendingAction::StructureColumns(tab_id));
@@ -278,8 +313,11 @@ impl Workbench {
 
     /// Opens (or focuses and refreshes) the read-only object browser for a catalog/schema.
     pub fn open_er_diagram(&mut self, node: &DbNode) {
-        let scope = node.schema.clone().or_else(|| node.catalog.clone())
-            .unwrap_or_else(|| crate::i18n::tr("s0053").into());
+        let scope = node
+            .schema
+            .clone()
+            .or_else(|| node.catalog.clone())
+            .unwrap_or_else(|| crate::i18n::tr("s0053"));
         let tab = Tab::new(
             self.next_tab_id,
             crate::i18n::tr_args("s0951", &[("scope", &(scope))]),
@@ -289,7 +327,7 @@ impl Workbench {
                 schema: node.schema.clone(),
                 zoom: 1.0,
                 loading: true,
-                status: crate::i18n::tr("s0054").into(),
+                status: crate::i18n::tr("s0054"),
                 ..Default::default()
             }),
         );
@@ -301,8 +339,12 @@ impl Workbench {
     }
 
     pub fn send_er_model(&mut self, tab_id: usize) {
-        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else { return };
-        let TabKind::ErDiagram(d) = &tab.kind else { return };
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+            return;
+        };
+        let TabKind::ErDiagram(d) = &tab.kind else {
+            return;
+        };
         self.send(
             "er_model",
             json!({
@@ -315,17 +357,24 @@ impl Workbench {
     }
 
     pub fn open_source_tab(&mut self, node: &DbNode) {
-        let title = crate::i18n::tr_args("s0849", &[("arg0", &node.object_type), ("arg1", &node.name)]);
-        let tab = Tab::new(self.next_tab_id, title, TabKind::Source(crate::model::SourceTab {
-            conn_id: node.conn_id.clone(),
-            catalog: node.catalog.clone(),
-            schema: node.schema.clone(),
-            name: node.name.clone(),
-            object_type: node.object_type.clone(),
-            status: crate::i18n::tr("s0055").into(),
-            loading: true,
-            ..Default::default()
-        }));
+        let title = crate::i18n::tr_args(
+            "s0849",
+            &[("arg0", &node.object_type), ("arg1", &node.name)],
+        );
+        let tab = Tab::new(
+            self.next_tab_id,
+            title,
+            TabKind::Source(crate::model::SourceTab {
+                conn_id: node.conn_id.clone(),
+                catalog: node.catalog.clone(),
+                schema: node.schema.clone(),
+                name: node.name.clone(),
+                object_type: node.object_type.clone(),
+                status: crate::i18n::tr("s0055"),
+                loading: true,
+                ..Default::default()
+            }),
+        );
         let id = tab.id;
         self.next_tab_id += 1;
         self.tabs.push(tab);
@@ -334,8 +383,12 @@ impl Workbench {
     }
 
     pub fn send_source(&mut self, tab_id: usize) {
-        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else { return };
-        let TabKind::Source(s) = &tab.kind else { return };
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+            return;
+        };
+        let TabKind::Source(s) = &tab.kind else {
+            return;
+        };
         self.send(
             "ddl",
             json!({
@@ -350,6 +403,7 @@ impl Workbench {
     }
 
     /// Opens the full-cell dialog, fetching LOB content directly from the database by primary key.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_cell_value(
         &mut self,
         conn_id: &str,
@@ -366,24 +420,27 @@ impl Workbench {
         };
         let mut pk = serde_json::Map::new();
         for name in pk_columns {
-            if let Some(pos) = block.columns.iter().position(|c| c.name.eq_ignore_ascii_case(name)) {
-                if let Some(Some(v)) = row.get(pos) {
-                    pk.insert(block.columns[pos].name.clone(), json!(v));
-                }
+            if let Some(pos) = block
+                .columns
+                .iter()
+                .position(|c| c.name.eq_ignore_ascii_case(name))
+                && let Some(Some(v)) = row.get(pos)
+            {
+                pk.insert(block.columns[pos].name.clone(), json!(v));
             }
         }
         if pk.is_empty() {
             // No declared primary key: fall back to short non-null columns of this row.
             for (i, c) in block.columns.iter().enumerate() {
-                if let Some(Some(v)) = row.get(i) {
-                    if v.len() < 512 {
-                        pk.insert(c.name.clone(), json!(v));
-                    }
+                if let Some(Some(v)) = row.get(i)
+                    && v.len() < 512
+                {
+                    pk.insert(c.name.clone(), json!(v));
                 }
             }
         }
         if pk.is_empty() {
-            self.toast = Some((crate::i18n::tr("s0056").into(), true));
+            self.toast = Some((crate::i18n::tr("s0056"), true));
             return;
         }
         let view = crate::model::CellView {
@@ -394,7 +451,7 @@ impl Workbench {
             column: col.name.clone(),
             column_type: col.type_name.clone(),
             pk: pk.clone(),
-            status: crate::i18n::tr("s0057").into(),
+            status: crate::i18n::tr("s0057"),
             loading: true,
             ..Default::default()
         };
@@ -414,25 +471,33 @@ impl Workbench {
     }
 
     pub fn save_snippet_dialog(&mut self) -> Result<(), String> {
-        let Some(dlg) = self.snippet_dialog.clone() else { return Ok(()) };
+        let Some(dlg) = self.snippet_dialog.clone() else {
+            return Ok(());
+        };
         let title = dlg.title.trim().to_string();
-        if title.is_empty() { return Err(crate::i18n::tr("s0058").into()); }
+        if title.is_empty() {
+            return Err(crate::i18n::tr("s0058"));
+        }
         let body = dlg.body.trim().to_string();
-        if body.is_empty() { return Err(crate::i18n::tr("s0059").into()); }
+        if body.is_empty() {
+            return Err(crate::i18n::tr("s0059"));
+        }
         let snippet = crate::snippets::Snippet {
             title,
             prefix: dlg.prefix.trim().to_ascii_lowercase(),
             body,
         };
         if let Some(idx) = dlg.editing {
-            if let Some(item) = self.snippets.get_mut(idx) { *item = snippet; }
+            if let Some(item) = self.snippets.get_mut(idx) {
+                *item = snippet;
+            }
         } else {
             self.snippets.push(snippet);
         }
         crate::snippets::save_snippets(&self.snippets)
             .map_err(|e| crate::i18n::tr_args("s0998", &[("e", &(e))]))?;
         self.snippet_dialog = None;
-        self.status = crate::i18n::tr("s0060").into();
+        self.status = crate::i18n::tr("s0060");
         Ok(())
     }
 
@@ -442,48 +507,71 @@ impl Workbench {
             if let Err(e) = crate::snippets::save_snippets(&self.snippets) {
                 self.toast = Some((crate::i18n::tr_args("s0998", &[("e", &(e))]), true));
             } else {
-                self.status = crate::i18n::tr("s0061").into();
+                self.status = crate::i18n::tr("s0061");
             }
         }
         self.snippet_dialog = None;
     }
 
     pub fn open_object_browser(&mut self, node: &DbNode) {
-        let scope = node.schema.as_deref().or(node.catalog.as_deref()).unwrap_or(&node.name);
+        let scope = node
+            .schema
+            .as_deref()
+            .or(node.catalog.as_deref())
+            .unwrap_or(&node.name);
         let title = crate::i18n::tr_args("s0952", &[("scope", &(scope))]);
         self.open_or_focus_tab(
-            |k| matches!(k, TabKind::ObjectBrowser(b) if b.conn_id == node.conn_id
-                && b.catalog == node.catalog && b.schema == node.schema),
-            |id| Tab::new(id, title, TabKind::ObjectBrowser(ObjectBrowserTab {
-                conn_id: node.conn_id.clone(),
-                catalog: node.catalog.clone(),
-                schema: node.schema.clone(),
-                status: crate::i18n::tr("s0062").into(),
-                loading: true,
-                ..ObjectBrowserTab::default()
-            })),
+            |k| {
+                matches!(k, TabKind::ObjectBrowser(b) if b.conn_id == node.conn_id
+                && b.catalog == node.catalog && b.schema == node.schema)
+            },
+            |id| {
+                Tab::new(
+                    id,
+                    title,
+                    TabKind::ObjectBrowser(ObjectBrowserTab {
+                        conn_id: node.conn_id.clone(),
+                        catalog: node.catalog.clone(),
+                        schema: node.schema.clone(),
+                        status: crate::i18n::tr("s0062"),
+                        loading: true,
+                        ..ObjectBrowserTab::default()
+                    }),
+                )
+            },
         );
         let tab_id = self.tabs[self.active_tab].id;
         self.send_object_browser(tab_id);
     }
 
     pub fn send_object_browser(&mut self, tab_id: usize) {
-        let Some((conn_id, catalog, schema)) = self.tabs.iter().find(|t| t.id == tab_id)
-            .and_then(|t| match &t.kind {
-                TabKind::ObjectBrowser(b) => Some((b.conn_id.clone(), b.catalog.clone(), b.schema.clone())),
-                _ => None,
-            })
-        else { return };
-        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-            if let TabKind::ObjectBrowser(b) = &mut tab.kind {
-                b.loading = true;
-                b.status = crate::i18n::tr("s0062").into();
-            }
+        let Some((conn_id, catalog, schema)) =
+            self.tabs
+                .iter()
+                .find(|t| t.id == tab_id)
+                .and_then(|t| match &t.kind {
+                    TabKind::ObjectBrowser(b) => {
+                        Some((b.conn_id.clone(), b.catalog.clone(), b.schema.clone()))
+                    }
+                    _ => None,
+                })
+        else {
+            return;
+        };
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id)
+            && let TabKind::ObjectBrowser(b) = &mut tab.kind
+        {
+            b.loading = true;
+            b.status = crate::i18n::tr("s0062");
         }
-        self.send("table_stats", json!({
-            "session": conn_id,
-            "catalog": catalog,
-            "schema": schema,
-        }), PendingAction::ObjectBrowser(tab_id));
+        self.send(
+            "table_stats",
+            json!({
+                "session": conn_id,
+                "catalog": catalog,
+                "schema": schema,
+            }),
+            PendingAction::ObjectBrowser(tab_id),
+        );
     }
 }

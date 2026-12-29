@@ -94,27 +94,30 @@ pub fn resolve_java(explicit: &str) -> Option<PathBuf> {
 
 pub fn java_version(java: &Path) -> String {
     let Ok(output) = Command::new(java).arg("-version").output() else {
-        return crate::i18n::tr("s0082").into();
+        return crate::i18n::tr("s0082");
     };
     let text = String::from_utf8_lossy(&output.stderr);
     text.lines()
         .next()
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|| crate::i18n::tr("s0083").into())
+        .unwrap_or_else(|| crate::i18n::tr("s0083"))
 }
 
 /// Locate the compiled bridge jar or the Java source fallback.
 pub fn find_bridge_artifacts() -> (Option<PathBuf>, Option<PathBuf>) {
     let mut bases = Vec::new();
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            bases.push(dir.to_path_buf());
-            bases.push(dir.join("java"));
-        }
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        bases.push(dir.to_path_buf());
+        bases.push(dir.join("java"));
     }
     bases.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
     bases.push(PathBuf::from("resources"));
-    bases.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("java/src/main/java/dev/jdbcworkbench/bridge"));
+    bases.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("java/src/main/java/dev/jdbcworkbench/bridge"),
+    );
 
     let mut jar = None;
     let mut source = None;
@@ -140,24 +143,32 @@ pub fn build_command(java: &Path, settings: &crate::config::Settings) -> Option<
     let mut cmd = Command::new(java);
     cmd.arg("-Dfile.encoding=UTF-8");
     if !settings.socks_proxy_host.trim().is_empty() {
-        cmd.arg(format!("-DsocksProxyHost={}", settings.socks_proxy_host.trim()));
+        cmd.arg(format!(
+            "-DsocksProxyHost={}",
+            settings.socks_proxy_host.trim()
+        ));
         cmd.arg(format!("-DsocksProxyPort={}", settings.socks_proxy_port));
     }
     if !settings.http_proxy_host.trim().is_empty() {
-        cmd.arg(format!("-Dhttp.proxyHost={}", settings.http_proxy_host.trim()));
+        cmd.arg(format!(
+            "-Dhttp.proxyHost={}",
+            settings.http_proxy_host.trim()
+        ));
         cmd.arg(format!("-Dhttp.proxyPort={}", settings.http_proxy_port));
-        cmd.arg(format!("-Dhttps.proxyHost={}", settings.http_proxy_host.trim()));
+        cmd.arg(format!(
+            "-Dhttps.proxyHost={}",
+            settings.http_proxy_host.trim()
+        ));
         cmd.arg(format!("-Dhttps.proxyPort={}", settings.http_proxy_port));
     }
 
     if let Some(jar) = jar {
         cmd.arg("-cp").arg(&jar);
         cmd.arg("dev.jdbcworkbench.bridge.JdbcBridge");
-    } else if let Some(source) = source {
+    } else {
+        let source = source?;
         // Java 11+ single-file source launcher; no javac required at runtime.
         cmd.arg(&source);
-    } else {
-        return None;
     }
 
     cmd.stdin(std::process::Stdio::piped())

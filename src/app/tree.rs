@@ -33,10 +33,16 @@ impl Workbench {
         self.ensure_node_loaded(parent_id);
     }
 
-    pub(super) fn loading_node(&self, parent: &str, catalog: Option<String>, schema: Option<String>, conn_id: String) -> DbNode {
+    pub(super) fn loading_node(
+        &self,
+        parent: &str,
+        catalog: Option<String>,
+        schema: Option<String>,
+        conn_id: String,
+    ) -> DbNode {
         DbNode {
             id: format!("{parent}/loading"),
-            label: crate::i18n::tr("s0080").into(),
+            label: crate::i18n::tr("s0080"),
             kind: NodeKind::Placeholder,
             conn_id,
             catalog,
@@ -86,10 +92,11 @@ impl Workbench {
 
     pub(super) fn find_node_by_catalog(&self, conn_id: &str, catalog: &str) -> Option<String> {
         fn walk(node: &DbNode, conn_id: &str, catalog: &str) -> Option<String> {
-            if node.conn_id == conn_id && node.catalog.as_deref() == Some(catalog) {
-                if node.kind == NodeKind::Catalog {
-                    return Some(node.id.clone());
-                }
+            if node.conn_id == conn_id
+                && node.catalog.as_deref() == Some(catalog)
+                && node.kind == NodeKind::Catalog
+            {
+                return Some(node.id.clone());
             }
             for c in &node.children {
                 if let Some(found) = walk(c, conn_id, catalog) {
@@ -103,7 +110,9 @@ impl Workbench {
 
     /// Expand a tree node, lazily loading its children from JDBC metadata.
     pub fn ensure_node_loaded(&mut self, node_id: &str) {
-        let Some(node) = self.find_node_mut(node_id) else { return };
+        let Some(node) = self.find_node_mut(node_id) else {
+            return;
+        };
         if node.children_loaded {
             return;
         }
@@ -115,12 +124,19 @@ impl Workbench {
         let loading = self.loading_node(&id, catalog.clone(), schema.clone(), conn_id.clone());
         match kind {
             NodeKind::Connection => {
-                self.send("catalogs", json!({ "session": conn_id }), PendingAction::Catalogs(conn_id));
+                self.send(
+                    "catalogs",
+                    json!({ "session": conn_id }),
+                    PendingAction::Catalogs(conn_id),
+                );
             }
             NodeKind::Catalog => {
                 if let Some(cat) = catalog.clone() {
-                    self.send("schemas", json!({ "session": conn_id.clone(), "catalog": cat.clone() }),
-                        PendingAction::Schemas(conn_id, cat));
+                    self.send(
+                        "schemas",
+                        json!({ "session": conn_id.clone(), "catalog": cat.clone() }),
+                        PendingAction::Schemas(conn_id, cat),
+                    );
                 }
             }
             NodeKind::Schema | NodeKind::Routine => {
@@ -175,12 +191,7 @@ impl Workbench {
             };
             ensure_group(&mut children[pos].children, &path[1..], &id);
         }
-        fn insert(
-            children: &mut Vec<DbNode>,
-            path: &[String],
-            node: DbNode,
-            prefix: &str,
-        ) {
+        fn insert(children: &mut Vec<DbNode>, path: &[String], node: DbNode, prefix: &str) {
             if path.is_empty() {
                 children.push(node);
                 return;
@@ -294,7 +305,7 @@ impl Workbench {
         }
         self.rebuild_tree();
         self.persist();
-        self.status = crate::i18n::tr("s0081").into();
+        self.status = crate::i18n::tr("s0081");
     }
 }
 
@@ -320,7 +331,11 @@ pub(super) fn collect_table_nodes(node: &DbNode) -> Vec<(String, String)> {
 }
 
 /// Finds a table/view node by connection and name, for completion metadata requests.
-pub(super) fn find_table_node<'a>(nodes: &'a [DbNode], conn_id: &str, table: &str) -> Option<&'a DbNode> {
+pub(super) fn find_table_node<'a>(
+    nodes: &'a [DbNode],
+    conn_id: &str,
+    table: &str,
+) -> Option<&'a DbNode> {
     for node in nodes {
         if matches!(node.kind, NodeKind::Table | NodeKind::View)
             && node.conn_id == conn_id
@@ -340,7 +355,10 @@ fn sort_tree(nodes: &mut [DbNode], profiles: &[crate::config::ConnectionProfile]
     let rank = |node: &DbNode| -> u8 {
         match node.kind {
             NodeKind::Connection => {
-                let pinned = profiles.iter().find(|c| c.id == node.conn_id).is_some_and(|c| c.pinned);
+                let pinned = profiles
+                    .iter()
+                    .find(|c| c.id == node.conn_id)
+                    .is_some_and(|c| c.pinned);
                 if pinned { 0 } else { 2 }
             }
             NodeKind::Group => 1,

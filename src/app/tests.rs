@@ -11,18 +11,26 @@ impl IsolatedConfig {
         let dir = std::env::temp_dir().join(format!("rustdb-wb-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         #[cfg(unix)]
-        unsafe { std::env::set_var("XDG_CONFIG_HOME", &dir); }
+        unsafe {
+            std::env::set_var("XDG_CONFIG_HOME", &dir);
+        }
         #[cfg(windows)]
-        unsafe { std::env::set_var("APPDATA", &dir); }
+        unsafe {
+            std::env::set_var("APPDATA", &dir);
+        }
         Self(dir)
     }
 }
 impl Drop for IsolatedConfig {
     fn drop(&mut self) {
         #[cfg(unix)]
-        unsafe { std::env::remove_var("XDG_CONFIG_HOME"); }
+        unsafe {
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
         #[cfg(windows)]
-        unsafe { std::env::remove_var("APPDATA"); }
+        unsafe {
+            std::env::remove_var("APPDATA");
+        }
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -41,7 +49,11 @@ fn bridge_death_fails_pending_requests() {
     wb.fail_pending_requests();
 
     assert!(wb.pending.is_empty(), "在途请求必须被清空");
-    assert!(wb.status.contains("JDBC 桥接"), "状态栏要给出原因: {}", wb.status);
+    assert!(
+        wb.status.contains("JDBC 桥接"),
+        "状态栏要给出原因: {}",
+        wb.status
+    );
     assert!(wb.toast.is_some(), "用户需要看到失败提示");
     let tab = wb.tabs.iter().find(|t| t.id == tab_id).unwrap();
     match &tab.kind {
@@ -64,10 +76,7 @@ fn bridge_death_keeps_requests_when_bridge_is_alive() {
 fn nested_groups_and_rename_preserve_connection_children() {
     let _isolated = IsolatedConfig::new();
     let mut wb = Workbench::new();
-    wb.config.groups = vec![
-        vec!["生产".into(), "华东".into()],
-        vec!["测试".into()],
-    ];
+    wb.config.groups = vec![vec!["生产".into(), "华东".into()], vec!["测试".into()]];
     wb.config.connections = vec![ConnectionProfile {
         id: "a".into(),
         name: "订单库".into(),
@@ -81,7 +90,10 @@ fn nested_groups_and_rename_preserve_connection_children() {
     assert_eq!(wb.nodes[0].children[0].children[0].id, "conn:a");
     assert_eq!(wb.nodes[1].label, "测试");
 
-    wb.find_node_mut("conn:a").unwrap().children.push(DbNode::group("child-x", "X"));
+    wb.find_node_mut("conn:a")
+        .unwrap()
+        .children
+        .push(DbNode::group("child-x", "X"));
     wb.rename_group(vec!["生产".into()], vec!["线上".into()]);
     let online = wb.nodes.iter().find(|n| n.label == "线上").unwrap();
     assert_eq!(online.children[0].label, "华东");
@@ -108,8 +120,16 @@ fn import_connections_overwrites_same_id_and_adds_new() {
         crate::ui::chrono_stamp()
     ));
     let bundle = vec![
-        ConnectionProfile { id: "a".into(), name: "新名称".into(), ..Default::default() },
-        ConnectionProfile { id: "b".into(), name: "新增".into(), ..Default::default() },
+        ConnectionProfile {
+            id: "a".into(),
+            name: "新名称".into(),
+            ..Default::default()
+        },
+        ConnectionProfile {
+            id: "b".into(),
+            name: "新增".into(),
+            ..Default::default()
+        },
     ];
     config::export_connections(&path, &bundle, &[vec!["测试".into()]]).unwrap();
     wb.load_connection_import(&path);
@@ -138,7 +158,10 @@ fn export_sql_dialog_collects_schema_tables_and_views() {
         children_loaded: true,
         children: Vec::new(),
     };
-    for (name, kind, object_type) in [("t1", NodeKind::Table, "TABLE"), ("v1", NodeKind::View, "VIEW")] {
+    for (name, kind, object_type) in [
+        ("t1", NodeKind::Table, "TABLE"),
+        ("v1", NodeKind::View, "VIEW"),
+    ] {
         schema.children.push(DbNode {
             id: format!("{}/obj:{object_type}:{name}", schema.id),
             label: name.into(),
@@ -187,9 +210,18 @@ fn import_column_mapping_matches_names_then_positions() {
     std::fs::write(&path, "NAME,EXTRA,ID\nAlice,x,1\n").unwrap();
     let source = ImportSource::load(&path, true, None).unwrap();
     let target_columns = vec![
-        ColumnInfo { name: "ID".into(), ..ColumnInfo::default() },
-        ColumnInfo { name: "NAME".into(), ..ColumnInfo::default() },
-        ColumnInfo { name: "AGE".into(), ..ColumnInfo::default() },
+        ColumnInfo {
+            name: "ID".into(),
+            ..ColumnInfo::default()
+        },
+        ColumnInfo {
+            name: "NAME".into(),
+            ..ColumnInfo::default()
+        },
+        ColumnInfo {
+            name: "AGE".into(),
+            ..ColumnInfo::default()
+        },
     ];
     let mut dlg = ImportDialog {
         conn_id: "c".into(),
@@ -294,7 +326,14 @@ fn abort_import_ends_a_running_wizard() {
     assert!(dlg.message.contains("导入中止"), "{}", dlg.message);
     // A finished wizard is left untouched.
     wb.abort_import("再次中止");
-    assert!(wb.transfer.import.as_ref().unwrap().message.contains("导入中止"));
+    assert!(
+        wb.transfer
+            .import
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("导入中止")
+    );
 }
 
 #[test]
@@ -302,22 +341,44 @@ fn domestic_dialects_drive_mysql_ddl_and_system_schema_filtering() {
     let _isolated = IsolatedConfig::new();
     let mut wb = Workbench::new();
     wb.config.connections = vec![
-        ConnectionProfile { id: "ob".into(), db_type: "OceanBase".into(), ..Default::default() },
-        ConnectionProfile { id: "dm".into(), db_type: "达梦 Dameng".into(), ..Default::default() },
-        ConnectionProfile { id: "gb".into(), db_type: "南大通用 GBase 8s".into(), ..Default::default() },
+        ConnectionProfile {
+            id: "ob".into(),
+            db_type: "OceanBase".into(),
+            ..Default::default()
+        },
+        ConnectionProfile {
+            id: "dm".into(),
+            db_type: "达梦 Dameng".into(),
+            ..Default::default()
+        },
+        ConnectionProfile {
+            id: "gb".into(),
+            db_type: "南大通用 GBase 8s".into(),
+            ..Default::default()
+        },
     ];
     wb.conn_product.insert("ob".into(), "OceanBase".into());
     wb.conn_product.insert("dm".into(), "DM DBMS".into());
     wb.conn_product.insert("gb".into(), "GBase 8s".into());
 
-    assert!(wb.is_mysql_like("ob"), "OceanBase needs MySQL MODIFY COLUMN");
-    assert!(!wb.is_mysql_like("dm"), "Dameng must not use MySQL ALTER syntax");
+    assert!(
+        wb.is_mysql_like("ob"),
+        "OceanBase needs MySQL MODIFY COLUMN"
+    );
+    assert!(
+        !wb.is_mysql_like("dm"),
+        "Dameng must not use MySQL ALTER syntax"
+    );
     assert!(wb.is_system_schema("dm", "SYSDBA"));
     assert!(wb.is_system_schema("gb", "SYSMASTER"));
 
     wb.conn_catalogs.insert("dm".into(), vec!["DMDB".into()]);
-    wb.conn_schemas.insert("dm".into(), vec!["SYSDBA".into(), "SALES".into()]);
-    assert_eq!(wb.database_options("dm"), vec![("SALES".into(), Some("DMDB".into()), Some("SALES".into()))]);
+    wb.conn_schemas
+        .insert("dm".into(), vec!["SYSDBA".into(), "SALES".into()]);
+    assert_eq!(
+        wb.database_options("dm"),
+        vec![("SALES".into(), Some("DMDB".into()), Some("SALES".into()))]
+    );
 }
 
 #[test]
@@ -392,7 +453,11 @@ fn batch_close_prefers_the_next_surviving_tab() {
 fn closing_a_data_tab_with_unsaved_edits_waits_for_confirmation() {
     let _isolated = IsolatedConfig::new();
     let mut wb = Workbench::new();
-    let mut grid = crate::model::DataTab { conn_id: "c".into(), table: "t".into(), ..Default::default() };
+    let mut grid = crate::model::DataTab {
+        conn_id: "c".into(),
+        table: "t".into(),
+        ..Default::default()
+    };
     grid.drafts.insert((0, 0), Some("edited".into()));
     wb.tabs = vec![
         Tab::new(5, "数据", TabKind::DataGrid(grid)),

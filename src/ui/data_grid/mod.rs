@@ -5,11 +5,12 @@
 
 mod render;
 mod sql;
-pub mod view;
 #[cfg(test)]
 mod tests;
+pub mod view;
 
 pub use render::render;
+pub use sql::verify_mutation_row_counts;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -135,7 +136,11 @@ pub fn render_grid(
         .enumerate()
         .map(|(pos, &data_col)| {
             let c = &block.columns[data_col];
-            let name = if c.label.is_empty() { &c.name } else { &c.label };
+            let name = if c.label.is_empty() {
+                &c.name
+            } else {
+                &c.label
+            };
             if pos < frozen {
                 format!("📌 {name}")
             } else {
@@ -187,11 +192,9 @@ pub fn render_grid(
                 }
             });
             let values: &[Option<String>] = match row_ref {
-                GridRow::Existing(actual) => block
-                    .rows
-                    .get(actual)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]),
+                GridRow::Existing(actual) => {
+                    block.rows.get(actual).map(Vec::as_slice).unwrap_or(&[])
+                }
                 GridRow::New(n) => new_rows.get(n).map(Vec::as_slice).unwrap_or(&[]),
             };
             let last = columns.len().saturating_sub(1);
@@ -226,7 +229,8 @@ pub fn render_grid(
                         } else if enter || tab || input.lost_focus() {
                             state.committed = Some((key, Some(state.input.clone())));
                             state.active = None;
-                            state.move_to = next_cell(i, col, row_count, column_count, enter, tab, shift);
+                            state.move_to =
+                                next_cell(i, col, row_count, column_count, enter, tab, shift);
                         }
                         return;
                     }
@@ -391,7 +395,12 @@ fn store_draft(
     key: (usize, usize),
     value: Option<String>,
 ) {
-    let original = block.rows.get(key.0).and_then(|r| r.get(key.1)).cloned().flatten();
+    let original = block
+        .rows
+        .get(key.0)
+        .and_then(|r| r.get(key.1))
+        .cloned()
+        .flatten();
     if value == original {
         drafts.remove(&key);
     } else {
@@ -460,6 +469,13 @@ fn cell_value(
         .get(&key)
         .cloned()
         .flatten()
-        .or_else(|| block.rows.get(key.0).and_then(|r| r.get(key.1)).cloned().flatten())
+        .or_else(|| {
+            block
+                .rows
+                .get(key.0)
+                .and_then(|r| r.get(key.1))
+                .cloned()
+                .flatten()
+        })
         .unwrap_or_default()
 }

@@ -34,19 +34,29 @@ enum TreeAction {
 }
 
 pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
-    ui.tabs(&mut wb.sidebar_tab, &[(0, crate::i18n::tr("s0629")), (1, crate::i18n::tr("s0630"))]);
+    ui.tabs(
+        &mut wb.sidebar_tab,
+        &[(0, crate::i18n::tr("s0629")), (1, crate::i18n::tr("s0630"))],
+    );
     if wb.sidebar_tab == 1 {
         render_sql_library(wb, ui);
         return;
     }
     ui.column().w_fill().h_fill().children(|ui| {
         ui.row().w_fill().gap(6).px(8).py(6).children(|ui| {
-            ui.text_input(&mut wb.tree_search).placeholder(crate::i18n::tr("s0631"));
+            ui.text_input(&mut wb.tree_search)
+                .placeholder(crate::i18n::tr("s0631"));
         });
         ui.row().w_fill().gap(6).px(8).py(2).children(|ui| {
             ui.text(crate::i18n::tr("s0629")).text_sm().muted();
             ui.spacer();
-            if ui.button(crate::i18n::tr("s0246")).icon(IconName::FolderPlus).ghost().small().clicked() {
+            if ui
+                .button(crate::i18n::tr("s0246"))
+                .icon(IconName::FolderPlus)
+                .ghost()
+                .small()
+                .clicked()
+            {
                 wb.group_dialog = Some(crate::app::GroupDialog {
                     mode: crate::app::GroupDialogMode::Create,
                     path: String::new(),
@@ -54,8 +64,16 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 });
                 ui.open_dialog("group");
             }
-            if ui.button(crate::i18n::tr("s0191")).icon(IconName::Plus).ghost().small().clicked() {
-                let selected_group = wb.selected_node.as_deref()
+            if ui
+                .button(crate::i18n::tr("s0191"))
+                .icon(IconName::Plus)
+                .ghost()
+                .small()
+                .clicked()
+            {
+                let selected_group = wb
+                    .selected_node
+                    .as_deref()
                     .and_then(|id| find_node(&wb.nodes, id))
                     .filter(|n| n.kind == NodeKind::Group)
                     .map(node_group_path)
@@ -73,7 +91,10 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
             .cloned()
             .collect();
 
-        let decor: std::collections::HashMap<String, String> = wb.config.connections.iter()
+        let decor: std::collections::HashMap<String, String> = wb
+            .config
+            .connections
+            .iter()
             .map(|c| (c.id.clone(), connection_decor(c)))
             .collect();
         let mut actions: Vec<TreeAction> = Vec::new();
@@ -84,64 +105,94 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
             if !keyword.is_empty() {
                 expand_matches(&visible, &keyword, &mut expanded);
             }
-            ui.tree(&mut selected).expanded(&mut expanded).selection(&mut multi).children(|tree| {
-                for node in &visible {
-                    declare_node(tree, node, &keyword, &decor, &mut actions);
-                }
-            });
+            ui.tree(&mut selected)
+                .expanded(&mut expanded)
+                .selection(&mut multi)
+                .children(|tree| {
+                    for node in &visible {
+                        declare_node(tree, node, &keyword, &decor, &mut actions);
+                    }
+                });
             wb.selected_node = selected;
             wb.expanded = expanded;
             wb.selected_nodes = multi;
         });
 
         // 多选连接批量操作 / 移动到分组
-        let conn_ids: Vec<String> = wb.selected_nodes.iter()
+        let conn_ids: Vec<String> = wb
+            .selected_nodes
+            .iter()
             .filter_map(|id| id.strip_prefix("conn:").map(str::to_string))
             .filter(|id| wb.config.connections.iter().any(|c| &c.id == id))
             .collect();
         if conn_ids.len() > 1 {
-            ui.row().w_fill().gap(6).px(8).py(3).items_center().children(|ui| {
-                ui.text(crate::i18n::tr_args("s0910", &[("arg0", &conn_ids.len())])).text_sm();
-                if ui.button(crate::i18n::tr("s0632")).small().clicked() {
-                    actions.push(TreeAction::BatchConnect(conn_ids.clone()));
-                }
-                if ui.button(crate::i18n::tr("s0633")).small().clicked() {
-                    actions.push(TreeAction::BatchDisconnect(conn_ids.clone()));
-                }
-                if ui.button(crate::i18n::tr("s0634")).small().clicked() {
-                    wb.move_group_conn = Some(conn_ids.join(","));
-                    wb.move_group_text = wb.group_options().first()
-                        .map(|(_, label)| label.clone()).unwrap_or_default();
-                }
-                if ui.button(crate::i18n::tr("s0635")).small().clicked() {
-                    wb.selected_nodes.clear();
-                }
-            });
+            ui.row()
+                .w_fill()
+                .gap(6)
+                .px(8)
+                .py(3)
+                .items_center()
+                .children(|ui| {
+                    ui.text(crate::i18n::tr_args("s0910", &[("arg0", &conn_ids.len())]))
+                        .text_sm();
+                    if ui.button(crate::i18n::tr("s0632")).small().clicked() {
+                        actions.push(TreeAction::BatchConnect(conn_ids.clone()));
+                    }
+                    if ui.button(crate::i18n::tr("s0633")).small().clicked() {
+                        actions.push(TreeAction::BatchDisconnect(conn_ids.clone()));
+                    }
+                    if ui.button(crate::i18n::tr("s0634")).small().clicked() {
+                        wb.move_group_conn = Some(conn_ids.join(","));
+                        wb.move_group_text = wb
+                            .group_options()
+                            .first()
+                            .map(|(_, label)| label.clone())
+                            .unwrap_or_default();
+                    }
+                    if ui.button(crate::i18n::tr("s0635")).small().clicked() {
+                        wb.selected_nodes.clear();
+                    }
+                });
         }
         if let Some(targets) = wb.move_group_conn.clone() {
-            ui.row().w_fill().gap(6).px(8).py(3).items_center().children(|ui| {
-                ui.text(crate::i18n::tr("s0246")).text_sm().muted().w(40);
-                ui.text_input(&mut wb.move_group_text).placeholder(crate::i18n::tr("s0636")).w_fill();
-                let opts = wb.group_options();
-                let mut chosen: Vec<String> = Vec::new();
-                if ui.select(&mut chosen, &opts).w(90).small().changed() && !chosen.is_empty() {
-                    wb.move_group_text = crate::config::join_group_path(&chosen);
-                }
-                if ui.button(crate::i18n::tr("s0637")).primary().small().clicked() {
-                    let group = crate::config::split_group_path(&wb.move_group_text);
-                    for id in targets.split(',') {
-                        wb.move_connection_to_group(id, group.clone());
+            ui.row()
+                .w_fill()
+                .gap(6)
+                .px(8)
+                .py(3)
+                .items_center()
+                .children(|ui| {
+                    ui.text(crate::i18n::tr("s0246")).text_sm().muted().w(40);
+                    ui.text_input(&mut wb.move_group_text)
+                        .placeholder(crate::i18n::tr("s0636"))
+                        .w_fill();
+                    let opts = wb.group_options();
+                    let mut chosen: Vec<String> = Vec::new();
+                    if ui.select(&mut chosen, &opts).w(90).small().changed() && !chosen.is_empty() {
+                        wb.move_group_text = crate::config::join_group_path(&chosen);
                     }
-                    wb.move_group_conn = None;
-                }
-                if ui.button(crate::i18n::tr("s0302")).small().clicked() {
-                    wb.move_group_conn = None;
-                }
-            });
+                    if ui
+                        .button(crate::i18n::tr("s0637"))
+                        .primary()
+                        .small()
+                        .clicked()
+                    {
+                        let group = crate::config::split_group_path(&wb.move_group_text);
+                        for id in targets.split(',') {
+                            wb.move_connection_to_group(id, group.clone());
+                        }
+                        wb.move_group_conn = None;
+                    }
+                    if ui.button(crate::i18n::tr("s0302")).small().clicked() {
+                        wb.move_group_conn = None;
+                    }
+                });
         }
 
         for id in wb.expanded.clone() {
-            let Some(node) = find_node(&wb.nodes, &id) else { continue };
+            let Some(node) = find_node(&wb.nodes, &id) else {
+                continue;
+            };
             if node.children_loaded {
                 continue;
             }
@@ -161,14 +212,18 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
         for action in actions {
             match action {
                 TreeAction::Connect(id) => {
-                    if let Some(profile) = wb.config.connections.iter().find(|c| c.id == id).cloned() {
+                    if let Some(profile) =
+                        wb.config.connections.iter().find(|c| c.id == id).cloned()
+                    {
                         wb.connect_profile(&profile);
                     }
                 }
                 TreeAction::Disconnect(id) => wb.disconnect_profile(&id),
                 TreeAction::Delete(id) => wb.delete_connection_id = Some(id),
                 TreeAction::Edit(id) => {
-                    if let Some(profile) = wb.config.connections.iter().find(|c| c.id == id).cloned() {
+                    if let Some(profile) =
+                        wb.config.connections.iter().find(|c| c.id == id).cloned()
+                    {
                         wb.begin_connection_dialog(profile, false);
                         ui.open_dialog("connection");
                     }
@@ -178,14 +233,24 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 TreeAction::NewQuery(conn_id) => wb.open_sql_tab(Some(conn_id), String::new()),
                 TreeAction::Refresh(conn_id) => {
                     wb.disconnect_profile(&conn_id);
-                    if let Some(profile) = wb.config.connections.iter().find(|c| c.id == conn_id).cloned() {
+                    if let Some(profile) = wb
+                        .config
+                        .connections
+                        .iter()
+                        .find(|c| c.id == conn_id)
+                        .cloned()
+                    {
                         wb.connect_profile(&profile);
                     }
                 }
                 TreeAction::NewGroup(parent) => {
                     wb.group_dialog = Some(crate::app::GroupDialog {
                         mode: crate::app::GroupDialogMode::Create,
-                        path: if parent.is_empty() { String::new() } else { format!("{} / ", crate::config::join_group_path(&parent)) },
+                        path: if parent.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{} / ", crate::config::join_group_path(&parent))
+                        },
                         original: Vec::new(),
                     });
                     ui.open_dialog("group");
@@ -205,12 +270,15 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 }
                 TreeAction::Activate(node) => match node.kind {
                     NodeKind::Connection => {
-                        if !wb.connected.contains(&node.conn_id) {
-                            if let Some(profile) = wb.config.connections.iter()
-                                .find(|c| c.id == node.conn_id).cloned()
-                            {
-                                wb.connect_profile(&profile);
-                            }
+                        if !wb.connected.contains(&node.conn_id)
+                            && let Some(profile) = wb
+                                .config
+                                .connections
+                                .iter()
+                                .find(|c| c.id == node.conn_id)
+                                .cloned()
+                        {
+                            wb.connect_profile(&profile);
                         }
                     }
                     NodeKind::Table | NodeKind::View => wb.open_data_tab(&node),
@@ -247,7 +315,9 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 }
                 TreeAction::BatchConnect(ids) => {
                     for id in ids {
-                        if let Some(profile) = wb.config.connections.iter().find(|c| c.id == id).cloned() {
+                        if let Some(profile) =
+                            wb.config.connections.iter().find(|c| c.id == id).cloned()
+                        {
                             wb.connect_profile(&profile);
                         }
                     }
@@ -259,8 +329,11 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 }
                 TreeAction::MoveGroup(id) => {
                     wb.move_group_conn = Some(id);
-                    wb.move_group_text = wb.group_options().first()
-                        .map(|(_, label)| label.clone()).unwrap_or_default();
+                    wb.move_group_text = wb
+                        .group_options()
+                        .first()
+                        .map(|(_, label)| label.clone())
+                        .unwrap_or_default();
                 }
                 TreeAction::ObjectDdl(node) => {
                     wb.object_ddl = Some(crate::model::ObjectDdlDialog {
@@ -276,10 +349,10 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 }
                 TreeAction::EditSource(node) => {
                     wb.open_source_tab(&node);
-                    if let Some(tab) = wb.tabs.iter()
-                        .find(|t| matches!(&t.kind, crate::model::TabKind::Source(s)
-                            if s.conn_id == node.conn_id && s.name == node.name))
-                    {
+                    if let Some(tab) = wb.tabs.iter().find(|t| {
+                        matches!(&t.kind, crate::model::TabKind::Source(s)
+                            if s.conn_id == node.conn_id && s.name == node.name)
+                    }) {
                         // Pre-fill the SQL editor once the source response arrives.
                         wb.pending_edit_source = Some((tab.id, node.conn_id.clone()));
                     }
@@ -321,7 +394,10 @@ fn connection_decor(c: &crate::config::ConnectionProfile) -> String {
     let remark = if c.remark.trim().is_empty() {
         String::new()
     } else {
-        format!(" · {}", c.remark.trim().chars().take(24).collect::<String>())
+        format!(
+            " · {}",
+            c.remark.trim().chars().take(24).collect::<String>()
+        )
     };
     format!("{dot}{remark}")
 }
@@ -350,20 +426,22 @@ fn declare_node(
     let icon = icon_for(node.kind);
     let value = node.id.clone();
     let label = if node.kind == NodeKind::Connection {
-        format!("{}{}", node.label, decor.get(&node.conn_id).map(String::as_str).unwrap_or(""))
+        format!(
+            "{}{}",
+            node.label,
+            decor.get(&node.conn_id).map(String::as_str).unwrap_or("")
+        )
     } else {
         node.label.clone()
     };
     // Declare lazy-loading nodes as branches even before their children arrive,
     // otherwise CPUI renders them as leaves with no arrow to expand.
     let resp = if is_branch(node.kind) {
-        tree.item(value.clone(), label)
-            .icon(icon)
-            .children(|tree| {
-                for child in children {
-                    declare_node(tree, child, keyword, decor, actions);
-                }
-            })
+        tree.item(value.clone(), label).icon(icon).children(|tree| {
+            for child in children {
+                declare_node(tree, child, keyword, decor, actions);
+            }
+        })
     } else {
         tree.item(value.clone(), label).icon(icon).show()
     };
@@ -372,117 +450,227 @@ fn declare_node(
     }
 
     let ui = tree.ui();
-    ui.context_menu(&resp).children(|ui| {
-        match node.kind {
-            NodeKind::Group => {
-                let path = node_group_path(node);
-                if ui.menu_item(crate::i18n::tr("s0638")).icon(IconName::FolderPlus).clicked() {
-                    actions.push(TreeAction::NewGroup(path.clone()));
-                }
-                if ui.menu_item(crate::i18n::tr("s0639")).icon(IconName::Plus).clicked() {
-                    actions.push(TreeAction::NewConnection(path.clone()));
-                }
-                ui.menu_separator();
-                if ui.menu_item(crate::i18n::tr("s0640")).icon(IconName::Edit).clicked() {
-                    actions.push(TreeAction::RenameGroup(path.clone()));
-                }
-                if ui.menu_item(crate::i18n::tr("s0641")).icon(IconName::Trash).danger().clicked() {
-                    actions.push(TreeAction::DeleteGroup(path));
-                }
+    ui.context_menu(&resp).children(|ui| match node.kind {
+        NodeKind::Group => {
+            let path = node_group_path(node);
+            if ui
+                .menu_item(crate::i18n::tr("s0638"))
+                .icon(IconName::FolderPlus)
+                .clicked()
+            {
+                actions.push(TreeAction::NewGroup(path.clone()));
             }
-            NodeKind::Connection => {
-                let conn_id = node.conn_id.clone();
-                if ui.menu_item(crate::i18n::tr("s0191")).icon(IconName::Plug).clicked() {
-                    actions.push(TreeAction::Connect(conn_id.clone()));
-                }
-                if ui.menu_item(crate::i18n::tr("s0642")).clicked() {
-                    actions.push(TreeAction::Disconnect(conn_id.clone()));
-                }
-                if ui.menu_item(crate::i18n::tr("s0259")).icon(IconName::FileCode).clicked() {
-                    actions.push(TreeAction::NewQuery(conn_id.clone()));
-                }
-                if ui.menu_item(crate::i18n::tr("s0643")).icon(IconName::Plus).clicked() {
-                    actions.push(TreeAction::ObjectDdl(node.clone()));
-                }
-                if ui.menu_item(crate::i18n::tr("s0323")).icon(IconName::Refresh).clicked() {
-                    actions.push(TreeAction::Refresh(conn_id.clone()));
-                }
-                ui.menu_separator();
-                if ui.menu_item(crate::i18n::tr("s0644")).icon(IconName::Edit).clicked() {
-                    actions.push(TreeAction::Edit(conn_id.clone()));
-                }
-                if ui.menu_item(crate::i18n::tr("s0634")).icon(IconName::Folder).clicked() {
-                    actions.push(TreeAction::MoveGroup(conn_id.clone()));
-                }
-                if ui.menu_item(crate::i18n::tr("s0645")).icon(IconName::Trash).danger().clicked() {
-                    actions.push(TreeAction::Delete(conn_id.clone()));
-                }
+            if ui
+                .menu_item(crate::i18n::tr("s0639"))
+                .icon(IconName::Plus)
+                .clicked()
+            {
+                actions.push(TreeAction::NewConnection(path.clone()));
             }
-            NodeKind::Table | NodeKind::View => {
-                let n = node.clone();
-                if ui.menu_item(crate::i18n::tr("s0449")).icon(IconName::Table).clicked() {
-                    actions.push(TreeAction::OpenData(n.clone()));
-                }
-                if ui.menu_item(crate::i18n::tr("s0532")).icon(IconName::Layers).clicked() {
-                    actions.push(TreeAction::OpenStructure(n.clone()));
-                }
-                if n.kind == NodeKind::Table {
-                    if ui.menu_item(crate::i18n::tr("s0646")).icon(IconName::Download).clicked() {
-                        actions.push(TreeAction::ImportData(n.clone()));
-                    }
-                }
-                if ui.menu_item(crate::i18n::tr("s0647")).icon(IconName::Save).clicked() {
-                    actions.push(TreeAction::ExportSql(n.clone()));
-                }
-                ui.menu_separator();
-                if ui.menu_item(if n.kind == NodeKind::View { crate::i18n::tr("s0534") } else { crate::i18n::tr("s0535") })
-                    .icon(IconName::Trash).danger().clicked()
-                {
-                    actions.push(TreeAction::DropTable(n));
-                }
+            ui.menu_separator();
+            if ui
+                .menu_item(crate::i18n::tr("s0640"))
+                .icon(IconName::Edit)
+                .clicked()
+            {
+                actions.push(TreeAction::RenameGroup(path.clone()));
             }
-            NodeKind::Routine => {
-                let n = node.clone();
-                if ui.menu_item(crate::i18n::tr("s0648")).icon(IconName::Code).clicked() {
-                    actions.push(TreeAction::ViewSource(n.clone()));
-                }
-                if ui.menu_item(crate::i18n::tr("s0649")).icon(IconName::Wrench).clicked() {
-                    actions.push(TreeAction::EditSource(n.clone()));
-                }
-                if ui.menu_item(crate::i18n::tr("s0650")).icon(IconName::Trash).clicked() {
-                    actions.push(TreeAction::ObjectDdl(n));
-                }
+            if ui
+                .menu_item(crate::i18n::tr("s0641"))
+                .icon(IconName::Trash)
+                .danger()
+                .clicked()
+            {
+                actions.push(TreeAction::DeleteGroup(path));
             }
-            NodeKind::Catalog | NodeKind::Schema => {
-                if ui.menu_item(crate::i18n::tr("s0651")).icon(IconName::Table).clicked() {
-                    actions.push(TreeAction::BrowseObjects(node.clone()));
-                }
-                if ui.menu_item(crate::i18n::tr("s0652")).icon(IconName::Layers).clicked() {
-                    actions.push(TreeAction::ErDiagram(node.clone()));
-                }
-                if ui.menu_item(crate::i18n::tr("s0653")).icon(IconName::ChevronRight).clicked() {
-                    actions.push(TreeAction::ExpandNode(node.id.clone()));
-                }
-                if ui.menu_item(crate::i18n::tr("s0654")).icon(IconName::Plus).clicked() {
-                    actions.push(TreeAction::NewTable(node.clone()));
-                }
-                if ui.menu_item(crate::i18n::tr("s0655")).icon(IconName::Plus).clicked() {
-                    actions.push(TreeAction::ObjectDdl(node.clone()));
-                }
-                if ui.menu_item(crate::i18n::tr("s0647")).icon(IconName::Save).clicked() {
-                    actions.push(TreeAction::ExportSql(node.clone()));
-                }
-                if ui.menu_item(crate::i18n::tr("s0323")).icon(IconName::Refresh).clicked() {
-                    actions.push(TreeAction::RefreshNode(node.id.clone()));
-                }
-            }
-            _ => {}
         }
+        NodeKind::Connection => {
+            let conn_id = node.conn_id.clone();
+            if ui
+                .menu_item(crate::i18n::tr("s0191"))
+                .icon(IconName::Plug)
+                .clicked()
+            {
+                actions.push(TreeAction::Connect(conn_id.clone()));
+            }
+            if ui.menu_item(crate::i18n::tr("s0642")).clicked() {
+                actions.push(TreeAction::Disconnect(conn_id.clone()));
+            }
+            if ui
+                .menu_item(crate::i18n::tr("s0259"))
+                .icon(IconName::FileCode)
+                .clicked()
+            {
+                actions.push(TreeAction::NewQuery(conn_id.clone()));
+            }
+            if ui
+                .menu_item(crate::i18n::tr("s0643"))
+                .icon(IconName::Plus)
+                .clicked()
+            {
+                actions.push(TreeAction::ObjectDdl(node.clone()));
+            }
+            if ui
+                .menu_item(crate::i18n::tr("s0323"))
+                .icon(IconName::Refresh)
+                .clicked()
+            {
+                actions.push(TreeAction::Refresh(conn_id.clone()));
+            }
+            ui.menu_separator();
+            if ui
+                .menu_item(crate::i18n::tr("s0644"))
+                .icon(IconName::Edit)
+                .clicked()
+            {
+                actions.push(TreeAction::Edit(conn_id.clone()));
+            }
+            if ui
+                .menu_item(crate::i18n::tr("s0634"))
+                .icon(IconName::Folder)
+                .clicked()
+            {
+                actions.push(TreeAction::MoveGroup(conn_id.clone()));
+            }
+            if ui
+                .menu_item(crate::i18n::tr("s0645"))
+                .icon(IconName::Trash)
+                .danger()
+                .clicked()
+            {
+                actions.push(TreeAction::Delete(conn_id.clone()));
+            }
+        }
+        NodeKind::Table | NodeKind::View => {
+            let n = node.clone();
+            if ui
+                .menu_item(crate::i18n::tr("s0449"))
+                .icon(IconName::Table)
+                .clicked()
+            {
+                actions.push(TreeAction::OpenData(n.clone()));
+            }
+            if ui
+                .menu_item(crate::i18n::tr("s0532"))
+                .icon(IconName::Layers)
+                .clicked()
+            {
+                actions.push(TreeAction::OpenStructure(n.clone()));
+            }
+            if n.kind == NodeKind::Table
+                && ui
+                    .menu_item(crate::i18n::tr("s0646"))
+                    .icon(IconName::Download)
+                    .clicked()
+            {
+                actions.push(TreeAction::ImportData(n.clone()));
+            }
+            if ui
+                .menu_item(crate::i18n::tr("s0647"))
+                .icon(IconName::Save)
+                .clicked()
+            {
+                actions.push(TreeAction::ExportSql(n.clone()));
+            }
+            ui.menu_separator();
+            if ui
+                .menu_item(if n.kind == NodeKind::View {
+                    crate::i18n::tr("s0534")
+                } else {
+                    crate::i18n::tr("s0535")
+                })
+                .icon(IconName::Trash)
+                .danger()
+                .clicked()
+            {
+                actions.push(TreeAction::DropTable(n));
+            }
+        }
+        NodeKind::Routine => {
+            let n = node.clone();
+            if ui
+                .menu_item(crate::i18n::tr("s0648"))
+                .icon(IconName::Code)
+                .clicked()
+            {
+                actions.push(TreeAction::ViewSource(n.clone()));
+            }
+            if ui
+                .menu_item(crate::i18n::tr("s0649"))
+                .icon(IconName::Wrench)
+                .clicked()
+            {
+                actions.push(TreeAction::EditSource(n.clone()));
+            }
+            if ui
+                .menu_item(crate::i18n::tr("s0650"))
+                .icon(IconName::Trash)
+                .clicked()
+            {
+                actions.push(TreeAction::ObjectDdl(n));
+            }
+        }
+        NodeKind::Catalog | NodeKind::Schema => {
+            if ui
+                .menu_item(crate::i18n::tr("s0651"))
+                .icon(IconName::Table)
+                .clicked()
+            {
+                actions.push(TreeAction::BrowseObjects(node.clone()));
+            }
+            if ui
+                .menu_item(crate::i18n::tr("s0652"))
+                .icon(IconName::Layers)
+                .clicked()
+            {
+                actions.push(TreeAction::ErDiagram(node.clone()));
+            }
+            if ui
+                .menu_item(crate::i18n::tr("s0653"))
+                .icon(IconName::ChevronRight)
+                .clicked()
+            {
+                actions.push(TreeAction::ExpandNode(node.id.clone()));
+            }
+            if ui
+                .menu_item(crate::i18n::tr("s0654"))
+                .icon(IconName::Plus)
+                .clicked()
+            {
+                actions.push(TreeAction::NewTable(node.clone()));
+            }
+            if ui
+                .menu_item(crate::i18n::tr("s0655"))
+                .icon(IconName::Plus)
+                .clicked()
+            {
+                actions.push(TreeAction::ObjectDdl(node.clone()));
+            }
+            if ui
+                .menu_item(crate::i18n::tr("s0647"))
+                .icon(IconName::Save)
+                .clicked()
+            {
+                actions.push(TreeAction::ExportSql(node.clone()));
+            }
+            if ui
+                .menu_item(crate::i18n::tr("s0323"))
+                .icon(IconName::Refresh)
+                .clicked()
+            {
+                actions.push(TreeAction::RefreshNode(node.id.clone()));
+            }
+        }
+        _ => {}
     });
 }
 
 /// Temporarily expand every branch that contains a search match without changing saved expansion.
-fn expand_matches(nodes: &[DbNode], keyword: &str, expanded: &mut std::collections::BTreeSet<String>) {
+fn expand_matches(
+    nodes: &[DbNode],
+    keyword: &str,
+    expanded: &mut std::collections::BTreeSet<String>,
+) {
     for node in nodes {
         if !subtree_matches(node, keyword) {
             continue;
@@ -524,7 +712,9 @@ fn render_sql_library(wb: &mut Workbench, ui: &mut Ui<'_>) {
     if dir.is_empty() || !path.is_dir() {
         wb.sql_library_cache.clear();
     } else {
-        let current = wb.sql_library_cache.first()
+        let current = wb
+            .sql_library_cache
+            .first()
             .and_then(|p| p.parent().map(std::path::PathBuf::from))
             .unwrap_or_default();
         if current != path {
@@ -532,8 +722,12 @@ fn render_sql_library(wb: &mut Workbench, ui: &mut Ui<'_>) {
         }
     }
     let keyword = wb.sql_library_search.trim().to_ascii_lowercase();
-    let files: Vec<std::path::PathBuf> = wb.sql_library_cache.iter()
-        .filter(|p| keyword.is_empty() || p.to_string_lossy().to_ascii_lowercase().contains(&keyword))
+    let files: Vec<std::path::PathBuf> = wb
+        .sql_library_cache
+        .iter()
+        .filter(|p| {
+            keyword.is_empty() || p.to_string_lossy().to_ascii_lowercase().contains(&keyword)
+        })
         .cloned()
         .collect();
 
@@ -541,21 +735,31 @@ fn render_sql_library(wb: &mut Workbench, ui: &mut Ui<'_>) {
         ui.row().w_fill().gap(6).px(8).py(6).children(|ui| {
             ui.text(crate::i18n::tr("s0630")).font_bold();
             ui.spacer();
-            if !dir.is_empty() && ui.button(crate::i18n::tr("s0323")).icon(IconName::Refresh).ghost().small().clicked() {
+            if !dir.is_empty()
+                && ui
+                    .button(crate::i18n::tr("s0323"))
+                    .icon(IconName::Refresh)
+                    .ghost()
+                    .small()
+                    .clicked()
+            {
                 wb.sql_library_cache = crate::util::sql_library::list_sql_files(&path);
             }
         });
         ui.row().w_fill().gap(6).px(8).py(2).children(|ui| {
             ui.text_input(&mut wb.config.settings.sql_library_dir)
-                .placeholder(crate::i18n::tr("s0656")).w_fill();
+                .placeholder(crate::i18n::tr("s0656"))
+                .w_fill();
             if ui.button(crate::i18n::tr("s0361")).small().clicked() {
                 wb.sql_library_cache = crate::util::sql_library::list_sql_files(
-                    std::path::Path::new(&wb.config.settings.sql_library_dir));
+                    std::path::Path::new(&wb.config.settings.sql_library_dir),
+                );
                 wb.persist();
             }
         });
         ui.row().w_fill().gap(6).px(8).py(2).children(|ui| {
-            ui.text_input(&mut wb.sql_library_search).placeholder(crate::i18n::tr("s0657"));
+            ui.text_input(&mut wb.sql_library_search)
+                .placeholder(crate::i18n::tr("s0657"));
         });
         if dir.is_empty() {
             ui.empty(crate::i18n::tr("s0658"))
@@ -574,7 +778,15 @@ fn render_sql_library(wb: &mut Workbench, ui: &mut Ui<'_>) {
                                     wb.open_sql_tab(wb.active_conn_id(), sql);
                                     wb.status = crate::i18n::tr_args("s0911", &[("arg0", &name)]);
                                 }
-                                Err(e) => wb.toast = Some((crate::i18n::tr_args("s0980", &[("name", &(name)), ("e", &(e))]), true)),
+                                Err(e) => {
+                                    wb.toast = Some((
+                                        crate::i18n::tr_args(
+                                            "s0980",
+                                            &[("name", &(name)), ("e", &(e))],
+                                        ),
+                                        true,
+                                    ))
+                                }
                             }
                         }
                     });

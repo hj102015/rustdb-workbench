@@ -6,9 +6,10 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
-# Allow committing the built binaries back to the repository.
+# Least privilege: only commit-and-push and release need to write to the repository;
+# they override this with `permissions: contents: write` on the job itself.
 permissions:
-  contents: write
+  contents: read
 
 # Serialize artifact commits so parallel runs never race on dist/.
 concurrency:
@@ -29,6 +30,8 @@ jobs:
           # 固定到交叉编译验证过的版本：更新的 stable 会给 aarch64 链接加上
           # -mfix-cortex-a53-843419，而 zig 的 clang 不认这个选项。
           toolchain: 1.100.1
+          # fmt / clippy 门禁需要这两个组件（action 默认只装 minimal profile）。
+          components: rustfmt, clippy
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -44,10 +47,37 @@ jobs:
           ls -l resources/test-drivers/h2.jar
           echo "RUSTDBWORKBENCH_TEST_DRIVER=$PWD/resources/test-drivers" >> "$GITHUB_ENV"
           echo "RUSTDBWORKBENCH_REQUIRE_TEST_DRIVER=1" >> "$GITHUB_ENV"
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+      - name: cargo clippy
+        run: |
+          set -euo pipefail
+          if cargo clippy --locked --all-targets -- -D warnings 2>&1 | tee clippy.log; then
+            exit 0
+          fi
+          set +e
+          detail="$(grep -aE '^(error|warning)' clippy.log | head -n 8 | tr '\n' ' ' | cut -c1-900)"
+          echo "::error title=cargo clippy::${detail:-无匹配的告警行}"
+          exit 1
+      - name: Build Java bridge jar
+        # discover::find_bridge_artifacts() prefers resources/jdbc-bridge.jar and only
+        # falls back to JdbcBridge.java source mode. resources/ is git-ignored, so without
+        # this step `cargo test` would exercise source mode while the shipped deb/rpm/exe
+        # carry the javac --release 8 jar — a jar that is never executed in CI.
+        run: bash scripts/build-java.sh
+      - name: Verify jar exists and passes its self-test
+        run: |
+          set -euo pipefail
+          if [ ! -f resources/jdbc-bridge.jar ]; then
+            echo "::error::resources/jdbc-bridge.jar 未生成，e2e 会退回源码模式，交付的 jar 得不到验证"
+            exit 1
+          fi
+          ls -l resources/jdbc-bridge.jar
+          java -cp resources/jdbc-bridge.jar dev.jdbcworkbench.bridge.JdbcBridge --self-test
       - name: cargo test
         run: |
           set -o pipefail
-          if cargo test 2>&1 | tee test.log; then
+          if cargo test --locked 2>&1 | tee test.log; then
             exit 0
           fi
           # 失败时把失败用例名写进 annotation，便于定位（日志本身需要登录才能下载）。
@@ -56,7 +86,7 @@ jobs:
           tailtxt="$(tail -n 6 test.log | tr '\n' ' ' | cut -c1-600)"
           echo "::error title=cargo test::${detail:-无匹配的失败行} || 末尾: ${tailtxt}"
           exit 1
-      - name: Java bridge self-test
+      - name: Java bridge self-test (source mode)
         run: bash scripts/test-java.sh
 
   windows:
@@ -227,6 +257,8 @@ jobs:
     needs: [test, windows, linux]
     if: github.actor != 'github-actions[bot]' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -268,6 +300,8 @@ jobs:
     # Pushing a v* tag publishes the freshly built packages as a GitHub Release.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

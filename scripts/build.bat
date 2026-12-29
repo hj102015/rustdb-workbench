@@ -11,7 +11,7 @@ if not exist "%ROOT%\resources\jdbc-bridge.jar" (
     exit /b 1
 )
 
-cargo build --release
+cargo build --release --locked
 if errorlevel 1 exit /b 1
 
 set DIST=%ROOT%\dist\RustDBWorkbench-windows-x64

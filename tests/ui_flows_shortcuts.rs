@@ -18,10 +18,14 @@ fn default_shortcuts_trigger_common_actions() {
     let _iso = Isolated::new("shortcuts-default");
     let mut wb = Workbench::new();
     wb.bridge = None;
-    wb.tabs = vec![Tab::new(0, "SQL", TabKind::SqlEditor(SqlTab {
-        sql: "select * from users".into(),
-        ..Default::default()
-    }))];
+    wb.tabs = vec![Tab::new(
+        0,
+        "SQL",
+        TabKind::SqlEditor(SqlTab {
+            sql: "select * from users".into(),
+            ..Default::default()
+        }),
+    )];
     let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
     let mut ctx = Context::new(Theme::dark());
     render(&mut ctx, &mut target, &mut wb);
@@ -62,11 +66,15 @@ fn run_sql_shortcut_targets_the_active_tab_when_ids_differ_from_positions() {
     wb.bridge = None;
     // Real sessions create tabs from `next_tab_id` (starting at 1) and close them, so a tab's
     // id rarely matches its position: here the only tab has id 7 at position 0.
-    wb.tabs = vec![Tab::new(7, "SQL", TabKind::SqlEditor(SqlTab {
-        conn_id: Some("c".into()),
-        sql: "DELETE FROM t".into(),
-        ..Default::default()
-    }))];
+    wb.tabs = vec![Tab::new(
+        7,
+        "SQL",
+        TabKind::SqlEditor(SqlTab {
+            conn_id: Some("c".into()),
+            sql: "DELETE FROM t".into(),
+            ..Default::default()
+        }),
+    )];
     wb.active_tab = 0;
     wb.connected.insert("c".into());
     let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
@@ -75,7 +83,9 @@ fn run_sql_shortcut_targets_the_active_tab_when_ids_differ_from_positions() {
 
     // A write statement stops at the confirmation dialog, which records the tab it came from.
     press(&mut ctx, &mut target, &mut wb, "mod-enter");
-    let pending = wb.confirm_sql.expect("the run shortcut must reach send_sql");
+    let pending = wb
+        .confirm_sql
+        .expect("the run shortcut must reach send_sql");
     assert_eq!(pending.tab_id, 7);
     assert_eq!(pending.sql, "DELETE FROM t");
 }
@@ -98,11 +108,16 @@ fn settings_can_record_apply_and_persist_custom_shortcut() {
     assert!(click(&mut ctx, &mut target, &mut wb, modify[1]));
     assert_eq!(wb.shortcut_capture, Some(Action::NewQuery));
     // The captured row swaps "修改…" for "取消".
-    assert_eq!(node_ids(&ctx, "修改…", Some(Role::Button)).len(), Action::ALL.len() - 1);
+    assert_eq!(
+        node_ids(&ctx, "修改…", Some(Role::Button)).len(),
+        Action::ALL.len() - 1
+    );
     assert_eq!(node_ids(&ctx, "取消", Some(Role::Button)).len(), 1);
 
     // Record Ctrl+Shift+Q.
-    ctx.input.shortcuts.push(Shortcut::parse("mod-shift-q").unwrap());
+    ctx.input
+        .shortcuts
+        .push(Shortcut::parse("mod-shift-q").unwrap());
     ctx.frame(&mut target, &mut wb);
     assert_eq!(wb.shortcut_capture, None);
     assert_eq!(
@@ -146,8 +161,14 @@ fn settings_can_disable_and_restore_default_shortcut() {
     let disable: Vec<NodeId> = node_ids(&ctx, "禁用", Some(Role::Button));
     assert_eq!(disable.len(), Action::ALL.len());
     assert!(click(&mut ctx, &mut target, &mut wb, disable[1]));
-    assert_eq!(shortcuts::shortcut(&wb.config.settings, Action::NewQuery), None);
-    assert_eq!(shortcuts::display(&wb.config.settings, Action::NewQuery), "未设置");
+    assert_eq!(
+        shortcuts::shortcut(&wb.config.settings, Action::NewQuery),
+        None
+    );
+    assert_eq!(
+        shortcuts::display(&wb.config.settings, Action::NewQuery),
+        "未设置"
+    );
 
     let restore: Vec<NodeId> = node_ids(&ctx, "恢复默认", Some(Role::Button));
     assert_eq!(restore.len(), 1);
@@ -178,4 +199,3 @@ fn modal_dialog_blocks_global_shortcuts() {
     press(&mut ctx, &mut target, &mut wb, "mod-n");
     assert_eq!(wb.tabs.len(), before);
 }
-

@@ -14,14 +14,54 @@ pub struct Palette {
 
 /// 8 套色板，覆盖常见冷/暖/中性偏好；`default` 保持 CPUI 原生强调色。
 pub const PALETTES: [Palette; 8] = [
-    Palette { id: "default", name: "默认蓝", light_accent: 0x2563eb, dark_accent: 0x60a5fa },
-    Palette { id: "ocean", name: "海洋青", light_accent: 0x0891b2, dark_accent: 0x22d3ee },
-    Palette { id: "forest", name: "森林绿", light_accent: 0x16a34a, dark_accent: 0x4ade80 },
-    Palette { id: "amber", name: "琥珀橙", light_accent: 0xd97706, dark_accent: 0xfbbf24 },
-    Palette { id: "rose", name: "玫瑰红", light_accent: 0xe11d48, dark_accent: 0xfb7185 },
-    Palette { id: "violet", name: "紫罗兰", light_accent: 0x7c3aed, dark_accent: 0xa78bfa },
-    Palette { id: "slate", name: "石墨灰", light_accent: 0x475569, dark_accent: 0x94a3b8 },
-    Palette { id: "teal", name: "松石绿", light_accent: 0x0d9488, dark_accent: 0x2dd4bf },
+    Palette {
+        id: "default",
+        name: "默认蓝",
+        light_accent: 0x2563eb,
+        dark_accent: 0x60a5fa,
+    },
+    Palette {
+        id: "ocean",
+        name: "海洋青",
+        light_accent: 0x0891b2,
+        dark_accent: 0x22d3ee,
+    },
+    Palette {
+        id: "forest",
+        name: "森林绿",
+        light_accent: 0x16a34a,
+        dark_accent: 0x4ade80,
+    },
+    Palette {
+        id: "amber",
+        name: "琥珀橙",
+        light_accent: 0xd97706,
+        dark_accent: 0xfbbf24,
+    },
+    Palette {
+        id: "rose",
+        name: "玫瑰红",
+        light_accent: 0xe11d48,
+        dark_accent: 0xfb7185,
+    },
+    Palette {
+        id: "violet",
+        name: "紫罗兰",
+        light_accent: 0x7c3aed,
+        dark_accent: 0xa78bfa,
+    },
+    Palette {
+        id: "slate",
+        name: "石墨灰",
+        light_accent: 0x475569,
+        dark_accent: 0x94a3b8,
+    },
+    Palette {
+        id: "teal",
+        name: "松石绿",
+        light_accent: 0x0d9488,
+        dark_accent: 0x2dd4bf,
+    },
 ];
 
 /// Localized palette name for display; `id` remains the stable persisted key.

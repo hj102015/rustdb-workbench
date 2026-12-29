@@ -47,7 +47,9 @@ fn scan(sql: &str) -> Scan {
         let c = b[i];
         if c == b'-' && b.get(i + 1) == Some(&b'-') {
             i += 2;
-            while i < b.len() && b[i] != b'\n' { i += 1; }
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
             continue;
         }
         if c == b'/' && b.get(i + 1) == Some(&b'*') {
@@ -55,10 +57,16 @@ fn scan(sql: &str) -> Scan {
             i += 2;
             let mut closed = false;
             while i < b.len() {
-                if b[i] == b'*' && b.get(i + 1) == Some(&b'/') { i += 2; closed = true; break; }
+                if b[i] == b'*' && b.get(i + 1) == Some(&b'/') {
+                    i += 2;
+                    closed = true;
+                    break;
+                }
                 i += 1;
             }
-            if !closed { out.unclosed_comment = Some(start); }
+            if !closed {
+                out.unclosed_comment = Some(start);
+            }
             continue;
         }
         if c == b'\'' || c == b'"' || c == b'`' {
@@ -68,14 +76,19 @@ fn scan(sql: &str) -> Scan {
             let mut closed = false;
             while i < b.len() {
                 if b[i] == quote {
-                    if b.get(i + 1) == Some(&quote) { i += 2; continue; }
+                    if b.get(i + 1) == Some(&quote) {
+                        i += 2;
+                        continue;
+                    }
                     i += 1;
                     closed = true;
                     break;
                 }
                 i += 1;
             }
-            if !closed { out.unclosed_quote = Some((start, quote as char)); }
+            if !closed {
+                out.unclosed_quote = Some((start, quote as char));
+            }
             continue;
         }
         if c == b'(' {
@@ -91,7 +104,9 @@ fn scan(sql: &str) -> Scan {
             continue;
         }
         if c == b'=' && b.get(i + 1) == Some(&b'=') {
-            if out.double_eq.is_none() { out.double_eq = Some(i); }
+            if out.double_eq.is_none() {
+                out.double_eq = Some(i);
+            }
             i += 2;
             continue;
         }
@@ -146,7 +161,7 @@ pub fn lint_sql(sql: &str) -> Vec<SqlIssue> {
     if let Some(offset) = s.unclosed_comment {
         issues.push(SqlIssue {
             severity: Severity::Error,
-            message: crate::i18n::tr("s0147").into(),
+            message: crate::i18n::tr("s0147"),
             offset,
             len: 2,
         });
@@ -154,7 +169,7 @@ pub fn lint_sql(sql: &str) -> Vec<SqlIssue> {
     if let Some(offset) = s.extra_paren {
         issues.push(SqlIssue {
             severity: Severity::Error,
-            message: crate::i18n::tr("s0148").into(),
+            message: crate::i18n::tr("s0148"),
             offset,
             len: 1,
         });
@@ -162,7 +177,7 @@ pub fn lint_sql(sql: &str) -> Vec<SqlIssue> {
     if let Some(offset) = s.parens.last().copied() {
         issues.push(SqlIssue {
             severity: Severity::Error,
-            message: crate::i18n::tr("s0149").into(),
+            message: crate::i18n::tr("s0149"),
             offset,
             len: 1,
         });
@@ -170,7 +185,7 @@ pub fn lint_sql(sql: &str) -> Vec<SqlIssue> {
     if let Some(offset) = s.double_eq {
         issues.push(SqlIssue {
             severity: Severity::Error,
-            message: crate::i18n::tr("s0150").into(),
+            message: crate::i18n::tr("s0150"),
             offset,
             len: 2,
         });
@@ -179,7 +194,10 @@ pub fn lint_sql(sql: &str) -> Vec<SqlIssue> {
         if let Some((_, fix)) = TYPOS.iter().find(|(typo, _)| *typo == w.text) {
             issues.push(SqlIssue {
                 severity: Severity::Warning,
-                message: crate::i18n::tr_args("s0997", &[("arg0", &(w.text.to_uppercase())), ("fix", &(fix))]),
+                message: crate::i18n::tr_args(
+                    "s0997",
+                    &[("arg0", &(w.text.to_uppercase())), ("fix", &(fix))],
+                ),
                 offset: w.offset,
                 len: w.len,
             });
@@ -201,34 +219,42 @@ pub fn lint_sql(sql: &str) -> Vec<SqlIssue> {
             _ => {}
         }
     }
-    if start < sql.len() { segments.push((start, sql.len())); }
+    if start < sql.len() {
+        segments.push((start, sql.len()));
+    }
 
     for (from, to) in segments {
         let stmt = &sql[from..to];
-        let words: Vec<&Word> = s.words.iter()
+        let words: Vec<&Word> = s
+            .words
+            .iter()
             .filter(|w| w.offset >= from && w.offset + w.len <= to)
             .collect();
-        if words.is_empty() { continue; }
+        if words.is_empty() {
+            continue;
+        }
         let first = words[0].text.as_str();
         if first == "select" {
-            let from_off = words.iter().find(|w| w.text == "from")
-                .map(|w| w.offset).unwrap_or(to);
+            let from_off = words
+                .iter()
+                .find(|w| w.text == "from")
+                .map(|w| w.offset)
+                .unwrap_or(to);
             let select_off = words[0].offset;
-            let star = s.stars.iter().copied().find(|&o| {
-                o >= select_off && o < from_off
-                    && sql[..o].trim_end().chars().next_back() != Some('(')
-            });
+            let star =
+                s.stars.iter().copied().find(|&o| {
+                    o >= select_off && o < from_off && !sql[..o].trim_end().ends_with('(')
+                });
             if let Some(offset) = star {
                 issues.push(SqlIssue {
                     severity: Severity::Warning,
-                    message: crate::i18n::tr("s0151").into(),
+                    message: crate::i18n::tr("s0151"),
                     offset,
                     len: 1,
                 });
             }
         }
-        if (first == "update" || first == "delete")
-            && !words[1..].iter().any(|w| w.text == "where")
+        if (first == "update" || first == "delete") && !words[1..].iter().any(|w| w.text == "where")
         {
             issues.push(SqlIssue {
                 severity: Severity::Error,
@@ -239,15 +265,14 @@ pub fn lint_sql(sql: &str) -> Vec<SqlIssue> {
         }
         if words.windows(4).any(|w| {
             w[0].text == "where" && w[1].text == "1" && w[2].text == "=" && w[3].text == "1"
-        }) {
-            if let Some(pos) = stmt.to_ascii_lowercase().find("where 1 = 1") {
-                issues.push(SqlIssue {
-                    severity: Severity::Warning,
-                    message: crate::i18n::tr("s0152").into(),
-                    offset: from + pos,
-                    len: 11,
-                });
-            }
+        }) && let Some(pos) = stmt.to_ascii_lowercase().find("where 1 = 1")
+        {
+            issues.push(SqlIssue {
+                severity: Severity::Warning,
+                message: crate::i18n::tr("s0152"),
+                offset: from + pos,
+                len: 11,
+            });
         }
         if first == "drop" || first == "truncate" {
             issues.push(SqlIssue {
@@ -268,7 +293,11 @@ mod tests {
     #[test]
     fn detects_unclosed_quote_and_paren() {
         let issues = lint_sql("SELECT * FROM users WHERE name = 'Alice");
-        assert!(issues.iter().any(|i| i.severity == Severity::Error && i.message.contains("引号")));
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.severity == Severity::Error && i.message.contains("引号"))
+        );
         let issues = lint_sql("SELECT (id FROM users");
         assert!(issues.iter().any(|i| i.message.contains("未闭合的左括号")));
         let issues = lint_sql("SELECT id) FROM users");
@@ -280,7 +309,11 @@ mod tests {
         let issues = lint_sql("SELECT * FROM users;");
         assert!(issues.iter().any(|i| i.message.contains("SELECT *")));
         let issues = lint_sql("DELETE FROM users;");
-        assert!(issues.iter().any(|i| i.severity == Severity::Error && i.message.contains("WHERE")));
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.severity == Severity::Error && i.message.contains("WHERE"))
+        );
         let issues = lint_sql("DELETE FROM users WHERE id = 1;");
         assert!(issues.is_empty());
     }

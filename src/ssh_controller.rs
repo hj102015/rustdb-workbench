@@ -105,20 +105,21 @@ impl SshController {
             self.manager = Some(Arc::new(SshManager::new()?));
         }
         let Some(manager) = self.manager.as_ref().cloned() else {
-            return Err(crate::i18n::tr("s0221").into());
+            return Err(crate::i18n::tr("s0221"));
         };
         if self.jobs.is_none() {
             self.jobs = Some(mpsc::channel());
         }
         let Some((sender, _)) = self.jobs.as_ref() else {
-            return Err(crate::i18n::tr("s0222").into());
+            return Err(crate::i18n::tr("s0222"));
         };
         let tx = sender.clone();
         let conn_id = profile.id.clone();
         let key = profile.id.clone();
         let jdbc_url = profile.url.clone();
         let host = host_key.clone();
-        self.attempts.insert(conn_id.clone(), Attempt { session, test });
+        self.attempts
+            .insert(conn_id.clone(), Attempt { session, test });
         std::thread::spawn(move || {
             let outcome = match manager.ensure_tunnel(&key, &options, &jdbc_url) {
                 Ok(_) => Outcome::Ready { conn_id },
@@ -168,7 +169,10 @@ impl SshController {
                         conn_id,
                         host_key,
                         fingerprint,
-                        session: attempt.as_ref().map(|a| a.session.clone()).unwrap_or_default(),
+                        session: attempt
+                            .as_ref()
+                            .map(|a| a.session.clone())
+                            .unwrap_or_default(),
                         test: attempt.map(|a| a.test).unwrap_or(false),
                     };
                     self.trust = Some(prompt.clone());
@@ -217,7 +221,11 @@ fn tunnel_options(
     known_hosts: &std::collections::BTreeMap<String, String>,
 ) -> Result<(String, SshOptions), String> {
     let host = profile.ssh_host.trim().to_string();
-    let port = if profile.ssh_port == 0 { 22 } else { profile.ssh_port };
+    let port = if profile.ssh_port == 0 {
+        22
+    } else {
+        profile.ssh_port
+    };
     let host_key = format!("{host}:{port}");
     let remote_port = if profile.ssh_remote_port == 0 {
         url_port(&profile.url).unwrap_or(0)
@@ -225,7 +233,7 @@ fn tunnel_options(
         profile.ssh_remote_port
     };
     if remote_port == 0 {
-        return Err(crate::i18n::tr("s0223").into());
+        return Err(crate::i18n::tr("s0223"));
     }
     let options = SshOptions {
         host,

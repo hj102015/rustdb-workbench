@@ -1,14 +1,18 @@
 //! 数据页渲染：工具栏、筛选栏、表格与分页。
 
-use super::*;
 use super::sql::*;
 use super::view::*;
+use super::*;
 
 use std::time::Instant;
 
 pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
-    let Some(tab) = wb.tabs.iter().find(|t| t.id == tab_id) else { return };
-    let TabKind::DataGrid(grid) = &tab.kind else { return };
+    let Some(tab) = wb.tabs.iter().find(|t| t.id == tab_id) else {
+        return;
+    };
+    let TabKind::DataGrid(grid) = &tab.kind else {
+        return;
+    };
     let conn_id = grid.conn_id.clone();
     let catalog = grid.catalog.clone();
     let schema = grid.schema.clone();
@@ -47,7 +51,10 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     let foreign_keys = grid.foreign_keys.clone();
     let last_auto_refresh = grid.last_auto_refresh;
     let block = grid.result.as_ref().and_then(|r| r.first_grid()).cloned();
-    let columns = block.as_ref().map(|b| b.columns.clone()).unwrap_or_default();
+    let columns = block
+        .as_ref()
+        .map(|b| b.columns.clone())
+        .unwrap_or_default();
     let pk_columns = grid.pk_columns.clone();
     let quote = wb
         .conn_quote
@@ -79,11 +86,17 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         .unwrap_or_default();
     let order = block
         .as_ref()
-        .map(|b| row_order(b, sort).into_iter().filter(|r| allowed_rows.contains(r)).collect::<Vec<_>>())
+        .map(|b| {
+            row_order(b, sort)
+                .into_iter()
+                .filter(|r| allowed_rows.contains(r))
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default();
     let rows = visible_rows(&order, &deleted_rows, new_rows.len());
     let existing_len = block.as_ref().map(|b| b.rows.len()).unwrap_or(0);
-    let mut has_changes = !drafts.is_empty() || !insert_drafts.is_empty() || !deleted_rows.is_empty();
+    let mut has_changes =
+        !drafts.is_empty() || !insert_drafts.is_empty() || !deleted_rows.is_empty();
 
     ui.column().w_fill().h_fill().gap(6).children(|ui| {
         // Toolbar
@@ -93,12 +106,11 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
             .text_sm()
             .muted();
             ui.spacer();
-            if ui.button(crate::i18n::tr("s0323")).icon(IconName::Refresh).small().tooltip(crate::i18n::tr("s0324")).clicked() {
-                if request_reload(wb, tab_id, &mut where_clause, &mut order_by, &mut limit, offset) {
+            if ui.button(crate::i18n::tr("s0323")).icon(IconName::Refresh).small().tooltip(crate::i18n::tr("s0324")).clicked()
+                && request_reload(wb, tab_id, &mut where_clause, &mut order_by, &mut limit, offset) {
                     selected = None;
                     edit_cell = None;
                 }
-            }
             if ui.button(crate::i18n::tr("s0325")).icon(IconName::Layers).small().tooltip(crate::i18n::tr("s0326")).clicked() {
                 let node = DbNode {
                     id: format!("conn:{conn_id}/data:{table}"),
@@ -124,8 +136,8 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 layout.transposed = !layout.transposed;
                 layout_changed = true;
             }
-            if ui.button(crate::i18n::tr("s0331")).icon(IconName::Copy).small().clicked() {
-                if let Some(b) = block.as_ref() {
+            if ui.button(crate::i18n::tr("s0331")).icon(IconName::Copy).small().clicked()
+                && let Some(b) = block.as_ref() {
                     let sel: std::collections::BTreeSet<usize> = selected_rows
                         .iter()
                         .filter_map(|&pos| match rows.get(pos).copied() {
@@ -138,7 +150,6 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     ui.copy_text(text);
                     wb.toast = Some((crate::i18n::tr_args("s0873", &[("arg0", &(fmt.label())), ("arg1", &if sel.is_empty() { order.len() } else { sel.len() })]), false));
                 }
-            }
             if ui.button(if editing { crate::i18n::tr("s0332") } else { crate::i18n::tr("s0333") })
                 .icon(IconName::Edit).small().clicked()
             {
@@ -215,7 +226,7 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 && ui.button(crate::i18n::tr("s0340")).icon(IconName::Download).small().clicked()
             {
                 let path = dirs::download_dir()
-                    .unwrap_or_else(|| std::env::temp_dir())
+                    .unwrap_or_else(std::env::temp_dir)
                     .join(format!("{}.csv", safe_filename(&table)));
                 if let Some(b) = &block {
                     match crate::util::export_csv(b, &path) {
@@ -247,11 +258,10 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                         layout_changed = true;
                     }
                     ui.spacer();
-                    if ui.button(crate::i18n::tr("s0348")).small().clicked() {
-                        if let Some(b) = block.as_ref() {
+                    if ui.button(crate::i18n::tr("s0348")).small().clicked()
+                        && let Some(b) = block.as_ref() {
                             column_widths = layout.auto_fit_widths(b, &visible_cols);
                         }
-                    }
                     if ui.button(crate::i18n::tr("s0349")).small().clicked() {
                         layout = GridLayout::default();
                         column_widths.clear();
@@ -322,28 +332,25 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     .text_sm()
                     .muted();
                 ui.spacer();
-                if ui.button(crate::i18n::tr("s0318")).small().disabled(target_key.is_none()).clicked() {
-                    if let (Some(key), Some(block)) = (target_key, block.as_ref()) {
+                if ui.button(crate::i18n::tr("s0318")).small().disabled(target_key.is_none()).clicked()
+                    && let (Some(key), Some(block)) = (target_key, block.as_ref()) {
                         wb.open_cell_value(&conn_id, catalog.clone(), schema.clone(), &table,
                             &pk_columns, block, key.1, key.0);
                     }
-                }
-                if ui.button(crate::i18n::tr("s0358")).small().disabled(target_key.is_none()).clicked() {
-                    if let (Some(key), Some(block)) = (target_key, block.as_ref()) {
+                if ui.button(crate::i18n::tr("s0358")).small().disabled(target_key.is_none()).clicked()
+                    && let (Some(key), Some(block)) = (target_key, block.as_ref()) {
                         apply_cell_action(CellAction::Revert, key, block, &mut drafts, &mut insert_drafts);
                         if edit_cell == Some(key) {
                             edit_cell = None;
                         }
                     }
-                }
-                if ui.button(crate::i18n::tr("s0320")).small().disabled(target_key.is_none()).clicked() {
-                    if let (Some(key), Some(block)) = (target_key, block.as_ref()) {
+                if ui.button(crate::i18n::tr("s0320")).small().disabled(target_key.is_none()).clicked()
+                    && let (Some(key), Some(block)) = (target_key, block.as_ref()) {
                         apply_cell_action(CellAction::Null, key, block, &mut drafts, &mut insert_drafts);
                         if edit_cell == Some(key) {
                             edit_cell = None;
                         }
                     }
-                }
             });
         }
 
@@ -557,11 +564,14 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                                                     {
                                                         let mut edits = BTreeMap::new();
                                                         edits.insert(col_idx, Some(edit_value.clone()));
-                                                        let sql = build_update_sql(
+                                                        match build_update_sql(
                                                             dialect, &quote, &catalog, &schema, &table,
                                                             &columns, row, &pk_columns, &edits,
-                                                        );
-                                                        wb.open_sql_tab(Some(conn_id.clone()), sql);
+                                                        ) {
+                                                            Ok(sql) => wb.open_sql_tab(Some(conn_id.clone()), sql),
+                                                            // WHERE 无法安全构造时不能生成语句，改为明确报错。
+                                                            Err(msg) => wb.toast = Some((msg, true)),
+                                                        }
                                                     }
                                                 });
                                             }
@@ -605,8 +615,8 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     store_draft(&mut drafts, block, key, value);
                 }
             }
-            if let Some((pos, col)) = moved {
-                if let Some(row_ref) = rows.get(pos).copied() {
+            if let Some((pos, col)) = moved
+                && let Some(row_ref) = rows.get(pos).copied() {
                     let key = match row_ref {
                         GridRow::Existing(actual) => (actual, col),
                         GridRow::New(n) => (block.rows.len() + n, col),
@@ -615,7 +625,6 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     cell_input = cell_value(block, &new_rows, &drafts, &insert_drafts, key);
                     selected = Some(pos);
                 }
-            }
             if let Some((key, action)) = cell_action {
                 if action == CellAction::ViewFull {
                     wb.open_cell_value(&conn_id, catalog.clone(), schema.clone(), &table,
@@ -658,12 +667,11 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 selected = Some(idx);
                 if !editing {
                     editor_open = true;
-                    if let Some(GridRow::Existing(actual)) = rows.get(idx).copied() {
-                        if let Some(row) = block.rows.get(actual) {
+                    if let Some(GridRow::Existing(actual)) = rows.get(idx).copied()
+                        && let Some(row) = block.rows.get(actual) {
                             let col_idx = edit_column.min(row.len().saturating_sub(1));
                             edit_value = row.get(col_idx).cloned().flatten().unwrap_or_default();
                         }
-                    }
                 }
             }
 
@@ -687,9 +695,8 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                                 if let Some(src) = block.rows.get(actual) {
                                     let mut row: Vec<Option<String>> = src.clone();
                                     for (c, meta) in columns.iter().enumerate() {
-                                        if pk_columns.contains(&meta.name) {
-                                            if let Some(slot) = row.get_mut(c) { *slot = None; }
-                                        }
+                                        if pk_columns.contains(&meta.name)
+                                            && let Some(slot) = row.get_mut(c) { *slot = None; }
                                     }
                                     let new_idx = new_rows.len();
                                     for (c, val) in row.iter().enumerate() {
@@ -711,8 +718,8 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                             mass_update_column = edit_column.min(columns.len().saturating_sub(1));
                         }
                     }
-                    if editing && ui.clipboard_text().is_some() && ui.button(crate::i18n::tr("s0384")).small().clicked() {
-                        if let Some(text) = ui.clipboard_text() {
+                    if editing && ui.clipboard_text().is_some() && ui.button(crate::i18n::tr("s0384")).small().clicked()
+                        && let Some(text) = ui.clipboard_text() {
                             let pasted = parse_tsv_paste(&text);
                             let added = pasted.len();
                             for row in pasted {
@@ -728,7 +735,6 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                             }
                             wb.toast = Some((crate::i18n::tr_args("s0991", &[("added", &(added))]), false));
                         }
-                    }
                     ui.spacer();
                 });
             }
@@ -778,13 +784,12 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                                     children: Vec::new(),
                                 };
                                 wb.open_data_tab(&node);
-                                if let Some(t) = wb.tabs.iter_mut().find(|t| t.id == wb.active_tab) {
-                                    if let TabKind::DataGrid(g) = &mut t.kind {
+                                if let Some(t) = wb.tabs.iter_mut().find(|t| t.id == wb.active_tab)
+                                    && let TabKind::DataGrid(g) = &mut t.kind {
                                         g.where_clause = pred;
                                         g.limit = wb.config.settings.page_size.to_string();
                                         g.offset = 0;
                                     }
-                                }
                                 wb.refresh_data_tab(wb.active_tab_id().unwrap_or(0));
                                 wb.status = crate::i18n::tr_args("s0993", &[("name", &(fk.name)), ("target_col", &(target_col))]);
                             }
@@ -856,13 +861,12 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     ui.text(parts.join(" · ")).text_sm();
                 }
                 ui.spacer();
-                if ui.button(crate::i18n::tr("s0391")).small().disabled(offset == 0).clicked() {
-                    if request_reload(wb, tab_id, &mut where_clause, &mut order_by, &mut limit, 0) {
+                if ui.button(crate::i18n::tr("s0391")).small().disabled(offset == 0).clicked()
+                    && request_reload(wb, tab_id, &mut where_clause, &mut order_by, &mut limit, 0) {
                         offset = 0;
                         selected = None;
                         edit_cell = None;
                     }
-                }
                 if ui.button(crate::i18n::tr("s0392")).icon(IconName::ChevronLeft).small()
                     .disabled(offset == 0).clicked()
                 {
@@ -890,20 +894,59 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         }
     });
 
-    if (save_pressed || save_data) && has_changes {
-        if let Some(block) = &block {
-            let mut statements = build_update_statements(
-                dialect, &quote, &catalog, &schema, &table, &columns, &block.rows, &pk_columns, &drafts,
-            );
+    if (save_pressed || save_data)
+        && has_changes
+        && let Some(block) = &block
+    {
+        // 任何一条 UPDATE / DELETE 无法安全构造 WHERE 时整批拒绝：只发出部分语句会让
+        // 用户以为其余改动也已保存。
+        let built = build_update_statements(
+            dialect,
+            &quote,
+            &catalog,
+            &schema,
+            &table,
+            &columns,
+            &block.rows,
+            &pk_columns,
+            &drafts,
+        )
+        .and_then(|mut statements| {
             statements.extend(build_insert_statements(
-                dialect, &quote, &catalog, &schema, &table, &columns, &new_rows, &insert_drafts,
+                dialect,
+                &quote,
+                &catalog,
+                &schema,
+                &table,
+                &columns,
+                &new_rows,
+                &insert_drafts,
             ));
-            statements.extend(build_delete_statements(
-                dialect, &quote, &catalog, &schema, &table, &columns, &block.rows, &pk_columns, &deleted_rows,
-            ));
-            if statements.is_empty() {
-                wb.toast = Some((crate::i18n::tr("s0396").into(), true));
-            } else {
+            build_delete_statements(
+                dialect,
+                &quote,
+                &catalog,
+                &schema,
+                &table,
+                &columns,
+                &block.rows,
+                &pk_columns,
+                &deleted_rows,
+            )
+            .map(|deletes| {
+                statements.extend(deletes);
+                statements
+            })
+        });
+        match built {
+            Err(msg) => {
+                wb.toast = Some((msg.clone(), true));
+                status = msg;
+            }
+            Ok(statements) if statements.is_empty() => {
+                wb.toast = Some((crate::i18n::tr("s0396"), true));
+            }
+            Ok(statements) => {
                 let sql = statements.join("\n");
                 let parent_id = wb
                     .find_node_for_table(&conn_id, &catalog, &schema, &table)
@@ -920,15 +963,15 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     success_message: crate::i18n::tr_args("s0963", &[("full_name", &(full_name))]),
                 };
                 wb.request_mutation(tab_id, conn_id.clone(), sql, mutation);
-                status = crate::i18n::tr("s0397").into();
+                status = crate::i18n::tr("s0397");
             }
         }
     }
 
     let mut next_last_refresh = last_auto_refresh;
     if layout.auto_refresh_secs > 0 && !has_changes && wb.connected.contains(&conn_id) {
-        let due = last_auto_refresh
-            .is_none_or(|t| t.elapsed().as_secs() >= layout.auto_refresh_secs);
+        let due =
+            last_auto_refresh.is_none_or(|t| t.elapsed().as_secs() >= layout.auto_refresh_secs);
         if due {
             auto_reload = true;
             next_last_refresh = Some(Instant::now());
@@ -940,47 +983,54 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         wb.config.settings.grid_layouts.insert(key, layout.clone());
         wb.persist();
     }
-    if auto_reload {
-        if request_reload(wb, tab_id, &mut where_clause, &mut order_by, &mut limit, offset) {
-            selected = None;
-            edit_cell = None;
-        }
+    if auto_reload
+        && request_reload(
+            wb,
+            tab_id,
+            &mut where_clause,
+            &mut order_by,
+            &mut limit,
+            offset,
+        )
+    {
+        selected = None;
+        edit_cell = None;
     }
 
-    if let Some(t) = wb.tabs.iter_mut().find(|t| t.id == tab_id) {
-        if let TabKind::DataGrid(g) = &mut t.kind {
-            g.where_clause = where_clause;
-            g.order_by = order_by;
-            g.limit = limit;
-            g.offset = offset;
-            g.selected_row = selected;
-            g.sort = sort;
-            g.edit_column = edit_column;
-            g.edit_value = edit_value;
-            g.split_height = split_height;
-            g.column_widths = column_widths;
-            g.filter_open = filter_open;
-            g.editor_open = editor_open;
-            g.editing = editing;
-            g.edit_cell = edit_cell;
-            g.cell_input = cell_input;
-            g.drafts = drafts;
-            g.new_rows = new_rows;
-            g.insert_drafts = insert_drafts;
-            g.deleted_rows = deleted_rows;
-            g.layout = layout;
-            g.filters = filters;
-            g.selected_rows = selected_rows;
-            g.view_options_open = view_options_open;
-            g.column_filter_open = column_filter_open;
-            g.column_search = column_search;
-            g.copy_format_idx = copy_format_idx;
-            g.fk_jump_open = fk_jump_open;
-            g.mass_update_open = mass_update_open;
-            g.mass_update_column = mass_update_column;
-            g.mass_update_value = mass_update_value;
-            g.last_auto_refresh = next_last_refresh;
-            g.status = status;
-        }
+    if let Some(t) = wb.tabs.iter_mut().find(|t| t.id == tab_id)
+        && let TabKind::DataGrid(g) = &mut t.kind
+    {
+        g.where_clause = where_clause;
+        g.order_by = order_by;
+        g.limit = limit;
+        g.offset = offset;
+        g.selected_row = selected;
+        g.sort = sort;
+        g.edit_column = edit_column;
+        g.edit_value = edit_value;
+        g.split_height = split_height;
+        g.column_widths = column_widths;
+        g.filter_open = filter_open;
+        g.editor_open = editor_open;
+        g.editing = editing;
+        g.edit_cell = edit_cell;
+        g.cell_input = cell_input;
+        g.drafts = drafts;
+        g.new_rows = new_rows;
+        g.insert_drafts = insert_drafts;
+        g.deleted_rows = deleted_rows;
+        g.layout = layout;
+        g.filters = filters;
+        g.selected_rows = selected_rows;
+        g.view_options_open = view_options_open;
+        g.column_filter_open = column_filter_open;
+        g.column_search = column_search;
+        g.copy_format_idx = copy_format_idx;
+        g.fk_jump_open = fk_jump_open;
+        g.mass_update_open = mass_update_open;
+        g.mass_update_column = mass_update_column;
+        g.mass_update_value = mass_update_value;
+        g.last_auto_refresh = next_last_refresh;
+        g.status = status;
     }
 }

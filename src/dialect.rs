@@ -94,16 +94,39 @@ impl Dialect {
     pub fn system_schemas(self) -> &'static [&'static str] {
         match self {
             Dialect::Oracle | Dialect::Dameng => &[
-                "SYS", "SYSTEM", "SYSAUX", "OUTLN", "DBSNMP", "XDB", "AUDSYS", "APPQOSSYS",
-                "GSMADMIN_INTERNAL", "CTXSYS", "MDSYS", "ORDSYS", "WMSYS", "SYSDBA",
-                "SYSAUDITOR", "SYSSSO", "SYSMANAGER",
+                "SYS",
+                "SYSTEM",
+                "SYSAUX",
+                "OUTLN",
+                "DBSNMP",
+                "XDB",
+                "AUDSYS",
+                "APPQOSSYS",
+                "GSMADMIN_INTERNAL",
+                "CTXSYS",
+                "MDSYS",
+                "ORDSYS",
+                "WMSYS",
+                "SYSDBA",
+                "SYSAUDITOR",
+                "SYSSSO",
+                "SYSMANAGER",
             ],
             Dialect::Postgres => &[
-                "INFORMATION_SCHEMA", "PG_CATALOG", "PG_TOAST", "PG_TOAST_TEMP_REL",
-                "PG_TEMP", "SYS_CATALOG", "SYS",
+                "INFORMATION_SCHEMA",
+                "PG_CATALOG",
+                "PG_TOAST",
+                "PG_TOAST_TEMP_REL",
+                "PG_TEMP",
+                "SYS_CATALOG",
+                "SYS",
             ],
             Dialect::Mysql => &[
-                "INFORMATION_SCHEMA", "PERFORMANCE_SCHEMA", "MYSQL", "SYS", "OCEANBASE",
+                "INFORMATION_SCHEMA",
+                "PERFORMANCE_SCHEMA",
+                "MYSQL",
+                "SYS",
+                "OCEANBASE",
             ],
             Dialect::Informix => &["SYSMASTER", "SYSUSER", "INFORMIX", "INFORMATION_SCHEMA"],
             Dialect::SqlServer => &["INFORMATION_SCHEMA", "SYS", "GUEST"],
@@ -128,9 +151,23 @@ impl Dialect {
 
 /// Schemas hidden regardless of the detected dialect.
 pub const COMMON_SYSTEM_SCHEMAS: &[&str] = &[
-    "INFORMATION_SCHEMA", "SYS", "SYSTEM", "SYSCAT", "SYSIBM", "PG_CATALOG", "PG_TOAST",
-    "PERFORMANCE_SCHEMA", "MYSQL", "SQLJ", "SQLITE_MASTER", "SYSDBA", "SYSAUDITOR", "SYSSSO",
-    "SYSMASTER", "SYSUSER", "OCEANBASE",
+    "INFORMATION_SCHEMA",
+    "SYS",
+    "SYSTEM",
+    "SYSCAT",
+    "SYSIBM",
+    "PG_CATALOG",
+    "PG_TOAST",
+    "PERFORMANCE_SCHEMA",
+    "MYSQL",
+    "SQLJ",
+    "SQLITE_MASTER",
+    "SYSDBA",
+    "SYSAUDITOR",
+    "SYSSSO",
+    "SYSMASTER",
+    "SYSUSER",
+    "OCEANBASE",
 ];
 
 fn quote_simple(name: &str, q: &str) -> String {
@@ -152,22 +189,33 @@ pub fn dialect_for_product(product: &str) -> Dialect {
     if p.contains("gbase 8c") {
         return Dialect::Postgres;
     }
-    if p.contains("postgres") || p.contains("opengauss") || p.contains("gaussdb")
-        || p.contains("kingbase") || p.contains("oscar") || p.contains("greenplum")
+    if p.contains("postgres")
+        || p.contains("opengauss")
+        || p.contains("gaussdb")
+        || p.contains("kingbase")
+        || p.contains("oscar")
+        || p.contains("greenplum")
         || (p.contains("polardb") && p.contains("pg"))
     {
         return Dialect::Postgres;
     }
-    if p.contains("oceanbase") || p.contains("tidb") || p.contains("doris")
-        || p.contains("starrocks") || p.contains("tdsql") || p.contains("gbase")
-        || p.contains("mysql") || p.contains("mariadb")
+    if p.contains("oceanbase")
+        || p.contains("tidb")
+        || p.contains("doris")
+        || p.contains("starrocks")
+        || p.contains("tdsql")
+        || p.contains("gbase")
+        || p.contains("mysql")
+        || p.contains("mariadb")
     {
         return Dialect::Mysql;
     }
     if p.contains("oracle") {
         return Dialect::Oracle;
     }
-    if p.contains("microsoft") || p.contains("sql server") || p.contains("sqlserver")
+    if p.contains("microsoft")
+        || p.contains("sql server")
+        || p.contains("sqlserver")
         || p.contains("sybase")
     {
         return Dialect::SqlServer;
@@ -199,14 +247,23 @@ pub fn dialect_for_db_type(db_type: &str) -> Dialect {
     if t.contains("oracle") || t.contains("xugu") {
         return Dialect::Oracle;
     }
-    if t.contains("opengauss") || t.contains("gaussdb") || t.contains("kingbase")
-        || t.contains("金仓") || t.contains("oscar") || t.contains("神通")
-        || t.contains("postgresql") || t.contains("gbase 8c")
+    if t.contains("opengauss")
+        || t.contains("gaussdb")
+        || t.contains("kingbase")
+        || t.contains("金仓")
+        || t.contains("oscar")
+        || t.contains("神通")
+        || t.contains("postgresql")
+        || t.contains("gbase 8c")
     {
         return Dialect::Postgres;
     }
-    if t.contains("mysql") || t.contains("mariadb") || t.contains("oceanbase")
-        || t.contains("tidb") || t.contains("doris") || t.contains("gbase 8a")
+    if t.contains("mysql")
+        || t.contains("mariadb")
+        || t.contains("oceanbase")
+        || t.contains("tidb")
+        || t.contains("doris")
+        || t.contains("gbase 8a")
         || t.contains("tdsql")
     {
         return Dialect::Mysql;
@@ -255,7 +312,10 @@ mod tests {
     #[test]
     fn classifies_preset_labels_even_before_connecting() {
         assert_eq!(dialect_for_db_type("达梦 Dameng"), Dialect::Dameng);
-        assert_eq!(dialect_for_db_type("人大金仓 KingbaseES"), Dialect::Postgres);
+        assert_eq!(
+            dialect_for_db_type("人大金仓 KingbaseES"),
+            Dialect::Postgres
+        );
         assert_eq!(dialect_for_db_type("神通 Oscar"), Dialect::Postgres);
         assert_eq!(dialect_for_db_type("南大通用 GBase 8s"), Dialect::Informix);
         assert_eq!(dialect_for_db_type("OceanBase"), Dialect::Mysql);
@@ -270,8 +330,16 @@ mod tests {
         assert!(!dialect_for_db_type("达梦 Dameng").uses_mysql_alter());
         assert!(dialect_for_product("DM DBMS").supports_if_not_exists());
         assert!(!dialect_for_db_type("Oracle").supports_if_not_exists());
-        assert!(dialect_for_db_type("Oracle").system_schemas().contains(&"SYSDBA"));
-        assert!(dialect_for_product("OceanBase").system_schemas().contains(&"OCEANBASE"));
+        assert!(
+            dialect_for_db_type("Oracle")
+                .system_schemas()
+                .contains(&"SYSDBA")
+        );
+        assert!(
+            dialect_for_product("OceanBase")
+                .system_schemas()
+                .contains(&"OCEANBASE")
+        );
         assert_eq!(
             dialect_for_db_type("人大金仓 KingbaseES").schema_switch_sql("sales"),
             Some("SET search_path TO \"sales\"".into())

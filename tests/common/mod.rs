@@ -13,7 +13,7 @@ pub use rustdb_workbench::bridge::protocol::{
 };
 pub use rustdb_workbench::config::ConnectionProfile;
 pub use rustdb_workbench::model::{
-    ColumnEditor, ColumnEditMode, DataTab, DbNode, ErDiagramTab, NodeKind, SourceTab, SqlTab,
+    ColumnEditMode, ColumnEditor, DataTab, DbNode, ErDiagramTab, NodeKind, SourceTab, SqlTab,
     StructureTab, Tab, TabKind,
 };
 
@@ -31,18 +31,26 @@ impl Isolated {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         #[cfg(unix)]
-        unsafe { std::env::set_var("XDG_CONFIG_HOME", &dir); }
+        unsafe {
+            std::env::set_var("XDG_CONFIG_HOME", &dir);
+        }
         #[cfg(windows)]
-        unsafe { std::env::set_var("APPDATA", &dir); }
+        unsafe {
+            std::env::set_var("APPDATA", &dir);
+        }
         Self { dir, _guard: guard }
     }
 }
 impl Drop for Isolated {
     fn drop(&mut self) {
         #[cfg(unix)]
-        unsafe { std::env::remove_var("XDG_CONFIG_HOME"); }
+        unsafe {
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
         #[cfg(windows)]
-        unsafe { std::env::remove_var("APPDATA"); }
+        unsafe {
+            std::env::remove_var("APPDATA");
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -63,7 +71,13 @@ pub fn click(ctx: &mut Context, target: &mut Offscreen, wb: &mut Workbench, id: 
     ok
 }
 
-pub fn pointer_click(ctx: &mut Context, target: &mut Offscreen, wb: &mut Workbench, x: f32, y: f32) {
+pub fn pointer_click(
+    ctx: &mut Context,
+    target: &mut Offscreen,
+    wb: &mut Workbench,
+    x: f32,
+    y: f32,
+) {
     ctx.input.pointer = Some((x, y));
     ctx.input.pressed = true;
     ctx.frame(target, wb);
@@ -73,7 +87,13 @@ pub fn pointer_click(ctx: &mut Context, target: &mut Offscreen, wb: &mut Workben
     ctx.input.released = false;
 }
 
-pub fn set_value(ctx: &mut Context, target: &mut Offscreen, wb: &mut Workbench, id: NodeId, value: &str) -> bool {
+pub fn set_value(
+    ctx: &mut Context,
+    target: &mut Offscreen,
+    wb: &mut Workbench,
+    id: NodeId,
+    value: &str,
+) -> bool {
     let ok = ctx.accessibility_action(ActionRequest {
         action: Action::SetValue,
         target_tree: TreeId::ROOT,
@@ -96,7 +116,13 @@ pub fn node_ids(ctx: &Context, label: &str, role: Option<Role>) -> Vec<NodeId> {
         .collect()
 }
 
-pub fn click_label(ctx: &mut Context, target: &mut Offscreen, wb: &mut Workbench, label: &str, role: Option<Role>) -> bool {
+pub fn click_label(
+    ctx: &mut Context,
+    target: &mut Offscreen,
+    wb: &mut Workbench,
+    label: &str,
+    role: Option<Role>,
+) -> bool {
     let Some(id) = node_ids(ctx, label, role).into_iter().next() else {
         panic!("widget not found: {label:?} role={role:?}");
     };
@@ -118,7 +144,9 @@ pub fn colors_in_main(target: &Offscreen) -> usize {
 }
 
 pub fn text_inputs(ctx: &Context) -> Vec<NodeId> {
-    ctx.accessibility().nodes.into_iter()
+    ctx.accessibility()
+        .nodes
+        .into_iter()
         .filter(|(_, n)| n.role() == Role::TextInput)
         .map(|(id, _)| id)
         .collect()

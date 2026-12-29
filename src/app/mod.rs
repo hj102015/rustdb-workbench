@@ -18,14 +18,20 @@ use cpui::{App, AppControl, Ui};
 use crate::bridge::BridgeClient;
 use crate::bridge::protocol::{BridgeInfo, ColumnInfo, DriverInfo};
 use crate::config::{self, AppConfig, ConnectionProfile};
-use crate::ui;
 use crate::model::{ColumnEditor, DbNode, MutationContext, PendingAction, SqlTab, Tab, TabKind};
+use crate::ui;
 
 /// JDBC object types requested when expanding a catalog or schema.
 /// `SYSTEM TABLE` / `SYSTEM VIEW` are needed for MySQL/MariaDB's
 /// `information_schema` and `performance_schema` databases.
 const OBJECT_TYPES: &[&str] = &[
-    "TABLE", "VIEW", "SYSTEM TABLE", "SYSTEM VIEW", "PROCEDURE", "FUNCTION", "TRIGGER",
+    "TABLE",
+    "VIEW",
+    "SYSTEM TABLE",
+    "SYSTEM VIEW",
+    "PROCEDURE",
+    "FUNCTION",
+    "TRIGGER",
 ];
 
 #[derive(Debug, Clone)]
@@ -49,7 +55,7 @@ pub struct DataReloadRequest {
 }
 
 /// Editable state of the connection dialog, kept across frames.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ConnectionForm {
     pub preset_idx: usize,
     pub tab: usize,
@@ -58,20 +64,6 @@ pub struct ConnectionForm {
     pub database: String,
     pub group_text: String,
     pub props_text: String,
-}
-
-impl Default for ConnectionForm {
-    fn default() -> Self {
-        Self {
-            preset_idx: 0,
-            tab: 0,
-            host: String::new(),
-            port: String::new(),
-            database: String::new(),
-            group_text: String::new(),
-            props_text: String::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +127,9 @@ pub struct ConnectionIoState {
 }
 
 /// Long-running transfer flows keep their state together; see `transfer` for the split.
-pub use crate::transfer::{ExportFormat, ExportSqlDialog, ImportDialog, ImportStage, TransferState};
+pub use crate::transfer::{
+    ExportFormat, ExportSqlDialog, ImportDialog, ImportStage, TransferState,
+};
 
 /// First-contact SSH host key awaiting the user's decision.
 pub use crate::ssh_controller::TrustPrompt as SshTrustPrompt;
@@ -146,6 +140,9 @@ pub struct Workbench {
     /// All SSH tunnel state lives here; see `ssh_controller` for why it is not a field soup.
     pub ssh: crate::ssh_controller::SshController,
     pub pending: HashMap<u64, PendingAction>,
+    /// 在途请求的发出时间与命令名，用于 `timeout_pending_requests` 的超时清扫。
+    /// 与 `pending` 分开存放，`pending` 的值类型保持不变，测试与界面读取点无需改动。
+    pub pending_sent: HashMap<u64, (String, std::time::Instant)>,
     /// 最近发出的请求，用于断线自动重连后原样重试一次（只保留最近 256 条）。
     pub request_log: BTreeMap<u64, (String, serde_json::Value, PendingAction, bool)>,
     pub nodes: Vec<DbNode>,
@@ -241,11 +238,12 @@ pub enum DriverStatus {
 pub fn migrate_legacy_drivers(cfg: &mut config::AppConfig) -> bool {
     let mut changed = false;
     for conn in &mut cfg.connections {
-        if conn.db_type.trim().is_empty() && !conn.driver.trim().is_empty() {
-            if let Some(label) = crate::ui::connections::preset_label_for_driver(&conn.driver) {
-                conn.db_type = label.to_string();
-                changed = true;
-            }
+        if conn.db_type.trim().is_empty()
+            && !conn.driver.trim().is_empty()
+            && let Some(label) = crate::ui::connections::preset_label_for_driver(&conn.driver)
+        {
+            conn.db_type = label.to_string();
+            changed = true;
         }
     }
     let legacy: Vec<String> = cfg
@@ -307,12 +305,20 @@ impl Workbench {
         // it in its own file so saving connections never rewrites the history.
         let legacy_history = std::mem::take(&mut config.query_history);
         let mut history_records = config::load_history_records();
-        let mut history = history_records.iter().map(|r| r.sql.clone()).collect::<Vec<_>>();
+        let mut history = history_records
+            .iter()
+            .map(|r| r.sql.clone())
+            .collect::<Vec<_>>();
         if !config::history_path().exists() && !legacy_history.is_empty() {
             history = legacy_history.clone();
-            history_records = legacy_history.into_iter().map(|sql| crate::config::HistoryRecord {
-                sql, conn_id: String::new(), at: 0,
-            }).collect();
+            history_records = legacy_history
+                .into_iter()
+                .map(|sql| crate::config::HistoryRecord {
+                    sql,
+                    conn_id: String::new(),
+                    at: 0,
+                })
+                .collect();
             let _ = config::save_history_records(&history_records);
             let _ = config::save_config(&config);
         }
@@ -321,6 +327,7 @@ impl Workbench {
             bridge: None,
             ssh: crate::ssh_controller::SshController::new(),
             pending: HashMap::new(),
+            pending_sent: HashMap::new(),
             request_log: BTreeMap::new(),
             nodes: Vec::new(),
             expanded: BTreeSet::new(),
@@ -331,7 +338,11 @@ impl Workbench {
             column_cache: BTreeMap::new(),
             selected_node: None,
             tree_search: String::new(),
-            tabs: vec![Tab::new(0, "SQL 编辑器", TabKind::SqlEditor(SqlTab::default()))],
+            tabs: vec![Tab::new(
+                0,
+                "SQL 编辑器",
+                TabKind::SqlEditor(SqlTab::default()),
+            )],
             active_tab: 0,
             next_tab_id: 1,
             sidebar_width: 260.0,
@@ -448,11 +459,14 @@ impl Workbench {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         self.history_records.retain(|r| r.sql != sql);
-        self.history_records.insert(0, crate::config::HistoryRecord {
-            sql: sql.to_string(),
-            conn_id: conn_id.unwrap_or("").to_string(),
-            at: now,
-        });
+        self.history_records.insert(
+            0,
+            crate::config::HistoryRecord {
+                sql: sql.to_string(),
+                conn_id: conn_id.unwrap_or("").to_string(),
+                at: now,
+            },
+        );
         self.history_records.truncate(200);
         self.history = self.history_records.iter().map(|r| r.sql.clone()).collect();
         self.save_history();
@@ -473,13 +487,17 @@ impl Workbench {
     }
 
     pub fn save_session_state(&self) {
-        let sql_tabs: Vec<config::SavedSqlTab> = self.tabs.iter().filter_map(|t| match &t.kind {
-            TabKind::SqlEditor(e) => Some(config::SavedSqlTab {
-                conn_id: e.conn_id.clone(),
-                sql: e.sql.clone(),
-            }),
-            _ => None,
-        }).collect();
+        let sql_tabs: Vec<config::SavedSqlTab> = self
+            .tabs
+            .iter()
+            .filter_map(|t| match &t.kind {
+                TabKind::SqlEditor(e) => Some(config::SavedSqlTab {
+                    conn_id: e.conn_id.clone(),
+                    sql: e.sql.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
         let session = config::SessionState {
             sql_tabs,
             active: self.active_tab,
@@ -495,16 +513,24 @@ impl Workbench {
         }
         self.tabs.clear();
         for saved in session.sql_tabs {
-            let conn_id = saved.conn_id
+            let conn_id = saved
+                .conn_id
                 .filter(|id| self.config.connections.iter().any(|c| &c.id == id));
-            let title = match conn_id.as_deref().and_then(|id| self.config.connections.iter().find(|c| c.id == id)) {
+            let title = match conn_id
+                .as_deref()
+                .and_then(|id| self.config.connections.iter().find(|c| c.id == id))
+            {
                 Some(c) => format!("查询 · {}", c.name),
                 None => format!("SQL 编辑器 {}", self.next_tab_id),
             };
             self.tabs.push(Tab::new(
                 self.next_tab_id,
                 title,
-                TabKind::SqlEditor(SqlTab { conn_id, sql: saved.sql, ..SqlTab::default() }),
+                TabKind::SqlEditor(SqlTab {
+                    conn_id,
+                    sql: saved.sql,
+                    ..SqlTab::default()
+                }),
             ));
             self.next_tab_id += 1;
         }
@@ -518,7 +544,8 @@ impl Workbench {
         if snapshot == self.last_session_snapshot {
             return;
         }
-        let due = self.last_session_save
+        let due = self
+            .last_session_save
             .is_none_or(|t| t.elapsed().as_secs() >= 3);
         if due {
             self.save_session_state();
@@ -528,22 +555,27 @@ impl Workbench {
     }
 }
 
+impl Default for Workbench {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl App for Workbench {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.drain_responses();
         self.fail_pending_requests();
+        self.timeout_pending_requests();
         self.drain_ssh();
 
         // CPUI may rebuild a frame several times with the same key events: drop the
         // guard only when a new frame's input no longer carries that shortcut.
-        if let Some(guard) = self.shortcut_frame_guard {
-            if !ui.input().shortcuts.contains(&guard) {
-                self.shortcut_frame_guard = None;
-            }
-        }
-        if self.shortcut_frame_guard.is_none()
-            && !crate::shortcuts::handle_capture(self, ui)
+        if let Some(guard) = self.shortcut_frame_guard
+            && !ui.input().shortcuts.contains(&guard)
         {
+            self.shortcut_frame_guard = None;
+        }
+        if self.shortcut_frame_guard.is_none() && !crate::shortcuts::handle_capture(self, ui) {
             crate::shortcuts::dispatch(self, ui);
         }
 
@@ -551,7 +583,8 @@ impl App for Workbench {
         if self.applied_language != language {
             if language == "system" {
                 crate::i18n::install();
-                let active = cpui::i18n::language().unwrap_or_else(|| crate::i18n::SOURCE_LANGUAGE.into());
+                let active =
+                    cpui::i18n::language().unwrap_or_else(|| crate::i18n::SOURCE_LANGUAGE.into());
                 ui.set_language(&active);
             } else {
                 ui.set_language(&language);
@@ -562,7 +595,11 @@ impl App for Workbench {
 
         if let Some((text, danger)) = self.toast.take() {
             let toast = ui.toast(text);
-            if danger { drop(toast.danger()); } else { drop(toast.success()); }
+            if danger {
+                drop(toast.danger());
+            } else {
+                drop(toast.success());
+            }
         }
 
         let mut sidebar_width = self.sidebar_width;

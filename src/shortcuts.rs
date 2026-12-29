@@ -114,18 +114,23 @@ impl Action {
     pub fn group(self) -> String {
         match self {
             Action::NewConnection => crate::i18n::tr("s0191"),
-            Action::NewQuery | Action::OpenSqlFile | Action::SaveSqlFile => crate::i18n::tr("s0192"),
+            Action::NewQuery | Action::OpenSqlFile | Action::SaveSqlFile => {
+                crate::i18n::tr("s0192")
+            }
             Action::RunSql
             | Action::ExplainSql
             | Action::FormatSql
             | Action::SqlCompletion
             | Action::SqlLint
             | Action::StopQuery => crate::i18n::tr("s0016"),
-            Action::ToggleAutocommit | Action::CommitTx | Action::RollbackTx => crate::i18n::tr("s0193"),
-            Action::RefreshTree => crate::i18n::tr("s0022"),
-            Action::QueryHistory | Action::Settings | Action::ImportData | Action::ExecuteSqlFile => {
-                crate::i18n::tr("s0194")
+            Action::ToggleAutocommit | Action::CommitTx | Action::RollbackTx => {
+                crate::i18n::tr("s0193")
             }
+            Action::RefreshTree => crate::i18n::tr("s0022"),
+            Action::QueryHistory
+            | Action::Settings
+            | Action::ImportData
+            | Action::ExecuteSqlFile => crate::i18n::tr("s0194"),
             Action::CloseTab | Action::CloseOtherTabs => crate::i18n::tr("s0195"),
         }
     }
@@ -181,7 +186,7 @@ pub fn shortcut(settings: &Settings, action: Action) -> Option<Shortcut> {
 pub fn display(settings: &Settings, action: Action) -> String {
     shortcut(settings, action)
         .map(|s| s.to_string())
-        .unwrap_or_else(|| crate::i18n::tr("s0196").into())
+        .unwrap_or_else(|| crate::i18n::tr("s0196"))
 }
 
 /// Whether `s` is one of the editing combinations a focused text input handles itself: select
@@ -212,8 +217,18 @@ pub fn is_bindable(s: Shortcut) -> bool {
             || matches!(
                 s.key,
                 KeyCode::Named(
-                    Key::F1 | Key::F2 | Key::F3 | Key::F4 | Key::F5 | Key::F6 | Key::F7 | Key::F8
-                        | Key::F9 | Key::F10 | Key::F11 | Key::F12
+                    Key::F1
+                        | Key::F2
+                        | Key::F3
+                        | Key::F4
+                        | Key::F5
+                        | Key::F6
+                        | Key::F7
+                        | Key::F8
+                        | Key::F9
+                        | Key::F10
+                        | Key::F11
+                        | Key::F12
                 )
             ))
 }
@@ -262,10 +277,10 @@ pub fn save_edits_key() -> Shortcut {
 /// Returns the toast text describing the result.
 pub fn assign_in(settings: &mut Settings, action: Action, key: Shortcut) -> String {
     let Some(text) = key.to_text() else {
-        return crate::i18n::tr("s0199").into();
+        return crate::i18n::tr("s0199");
     };
     if let Some(reason) = reject_reason(key) {
-        return reason.into();
+        return reason;
     }
     // 「保存当前 SQL 为」already defaults to this key and does nothing outside a SQL tab, so only
     // the other actions would collide with the data grid's and the structure designer's save.
@@ -278,14 +293,23 @@ pub fn assign_in(settings: &mut Settings, action: Action, key: Shortcut) -> Stri
         .filter(|&a| a != action && shortcut(settings, a) == Some(key))
         .collect();
     for other in &conflicts {
-        settings.keybindings.insert(other.id().into(), String::new());
+        settings
+            .keybindings
+            .insert(other.id().into(), String::new());
     }
     settings.keybindings.insert(action.id().into(), text);
     if conflicts.is_empty() {
         crate::i18n::tr_args("s0856", &[("arg0", &action.label()), ("arg1", &key)])
     } else {
         let names: Vec<String> = conflicts.iter().map(|a| a.label()).collect();
-        crate::i18n::tr_args("s0857", &[("arg0", &action.label()), ("arg1", &key), ("arg2", &names.join("、"))])
+        crate::i18n::tr_args(
+            "s0857",
+            &[
+                ("arg0", &action.label()),
+                ("arg1", &key),
+                ("arg2", &names.join("、")),
+            ],
+        )
     }
 }
 
@@ -298,7 +322,10 @@ pub fn assign(wb: &mut Workbench, action: Action, shortcut: Shortcut) -> String 
 
 /// Disables the shortcut of `action` without affecting other actions.
 pub fn disable(wb: &mut Workbench, action: Action) {
-    wb.config.settings.keybindings.insert(action.id().into(), String::new());
+    wb.config
+        .settings
+        .keybindings
+        .insert(action.id().into(), String::new());
     wb.persist();
 }
 
@@ -318,13 +345,18 @@ pub fn reset_in(settings: &mut Settings, action: Action) -> String {
         })
         .unwrap_or_default();
     for other in &conflicts {
-        settings.keybindings.insert(other.id().into(), String::new());
+        settings
+            .keybindings
+            .insert(other.id().into(), String::new());
     }
     if conflicts.is_empty() {
         crate::i18n::tr_args("s0858", &[("arg0", &action.label())])
     } else {
         let names: Vec<String> = conflicts.iter().map(|a| a.label()).collect();
-        crate::i18n::tr_args("s0859", &[("arg0", &action.label()), ("arg1", &names.join("、"))])
+        crate::i18n::tr_args(
+            "s0859",
+            &[("arg0", &action.label()), ("arg1", &names.join("、"))],
+        )
     }
 }
 
@@ -349,7 +381,9 @@ pub fn capturing(wb: &Workbench) -> Option<Action> {
 /// Handles key recording in the settings page. Call before [`dispatch`].
 /// Returns true when a key press was consumed (including cancellation).
 pub fn handle_capture(wb: &mut Workbench, ui: &Ui<'_>) -> bool {
-    let Some(action) = wb.shortcut_capture else { return false };
+    let Some(action) = wb.shortcut_capture else {
+        return false;
+    };
     // A modal dialog owns the keyboard: its keys belong to the dialog, not to the recording.
     if wb.has_modal_dialog() {
         return false;
@@ -360,11 +394,11 @@ pub fn handle_capture(wb: &mut Workbench, ui: &Ui<'_>) -> bool {
     wb.shortcut_frame_guard = Some(first);
     wb.shortcut_capture = None;
     if first == Shortcut::new(Key::Escape) {
-        wb.toast = Some((crate::i18n::tr("s0200").into(), false));
+        wb.toast = Some((crate::i18n::tr("s0200"), false));
         return true;
     }
     if let Some(reason) = reject_reason(first) {
-        wb.toast = Some((reason.into(), true));
+        wb.toast = Some((reason, true));
         return true;
     }
     let message = assign(wb, action, first);
@@ -414,25 +448,24 @@ fn execute(wb: &mut Workbench, ui: &mut Ui<'_>, action: Action) {
         Action::RunSql => crate::ui::toolbar::run_active_sql_ex(wb, false),
         Action::ExplainSql => crate::ui::toolbar::run_active_sql_ex(wb, true),
         Action::FormatSql => {
-            if let Some(tab) = wb.tabs.get_mut(wb.active_tab) {
-                if let crate::model::TabKind::SqlEditor(editor) = &mut tab.kind {
-                    editor.sql = crate::util::format_sql(&editor.sql);
-                }
+            if let Some(tab) = wb.tabs.get_mut(wb.active_tab)
+                && let crate::model::TabKind::SqlEditor(editor) = &mut tab.kind
+            {
+                editor.sql = crate::util::format_sql(&editor.sql);
             }
         }
         Action::SqlCompletion => {}
         Action::SqlLint => {
-            if let Some(tab) = wb.tabs.get_mut(wb.active_tab) {
-                if let crate::model::TabKind::SqlEditor(editor) = &mut tab.kind {
-                    editor.issues = crate::lint::lint_sql(&editor.sql);
-                    editor.lint_open = true;
-                    wb.status = crate::i18n::tr_args("s0860", &[("arg0", &editor.issues.len())]);
-                }
+            if let Some(tab) = wb.tabs.get_mut(wb.active_tab)
+                && let crate::model::TabKind::SqlEditor(editor) = &mut tab.kind
+            {
+                editor.issues = crate::lint::lint_sql(&editor.sql);
+                editor.lint_open = true;
+                wb.status = crate::i18n::tr_args("s0860", &[("arg0", &editor.issues.len())]);
             }
         }
         Action::StopQuery => {
-            let cid = wb.active_conn_id()
-                .filter(|id| wb.connected.contains(id));
+            let cid = wb.active_conn_id().filter(|id| wb.connected.contains(id));
             if let Some(id) = cid {
                 wb.cancel_query(&id);
             }
@@ -446,24 +479,26 @@ fn execute(wb: &mut Workbench, ui: &mut Ui<'_>, action: Action) {
         }
         Action::CommitTx => {
             let cid = wb.active_conn_id().filter(|id| wb.connected.contains(id));
-            if let Some(id) = cid {
-                if !wb.is_auto_commit(&id) {
-                    wb.commit_tx(&id);
-                }
+            if let Some(id) = cid
+                && !wb.is_auto_commit(&id)
+            {
+                wb.commit_tx(&id);
             }
         }
         Action::RollbackTx => {
             let cid = wb.active_conn_id().filter(|id| wb.connected.contains(id));
-            if let Some(id) = cid {
-                if !wb.is_auto_commit(&id) {
-                    wb.rollback_tx(&id);
-                }
+            if let Some(id) = cid
+                && !wb.is_auto_commit(&id)
+            {
+                wb.rollback_tx(&id);
             }
         }
         Action::RefreshTree => wb.refresh_object_tree(),
         Action::QueryHistory => wb.open_or_focus_tab(
             |k| matches!(k, crate::model::TabKind::History),
-            |id| crate::model::Tab::new(id, crate::i18n::tr("s0185"), crate::model::TabKind::History),
+            |id| {
+                crate::model::Tab::new(id, crate::i18n::tr("s0185"), crate::model::TabKind::History)
+            },
         ),
         Action::Settings => wb.open_settings_tab(),
         Action::ImportData => wb.begin_import(None),
@@ -488,7 +523,11 @@ mod tests {
             let text = action.default_text();
             let s = Shortcut::parse(text)
                 .unwrap_or_else(|| panic!("default for {} is invalid: {text}", action.id()));
-            assert!(is_bindable(s), "default for {} is not bindable", action.id());
+            assert!(
+                is_bindable(s),
+                "default for {} is not bindable",
+                action.id()
+            );
             assert!(seen.insert(s), "duplicate default shortcut: {text}");
         }
         assert_eq!(default_bindings().len(), Action::ALL.len());
@@ -501,7 +540,9 @@ mod tests {
             shortcut(&settings, Action::RunSql),
             Shortcut::parse("mod-enter")
         );
-        settings.keybindings.insert("run_sql".into(), "mod-shift-x".into());
+        settings
+            .keybindings
+            .insert("run_sql".into(), "mod-shift-x".into());
         assert_eq!(
             shortcut(&settings, Action::RunSql),
             Shortcut::parse("mod-shift-x")
@@ -538,7 +579,11 @@ mod tests {
     fn reset_default_clears_a_conflicting_custom_binding() {
         let mut settings = Settings::default();
         // 录制「执行 SQL」为 mod-shift-f 会解除「格式化 SQL」的默认绑定。
-        assign_in(&mut settings, Action::RunSql, Shortcut::parse("mod-shift-f").unwrap());
+        assign_in(
+            &mut settings,
+            Action::RunSql,
+            Shortcut::parse("mod-shift-f").unwrap(),
+        );
         assert_eq!(shortcut(&settings, Action::FormatSql), None);
 
         // 恢复默认不能让两个动作共用一个键，否则排在后面的那个会静默失效。

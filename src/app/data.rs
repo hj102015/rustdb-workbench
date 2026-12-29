@@ -8,9 +8,18 @@ use crate::model::{PendingAction, TabKind};
 
 impl Workbench {
     pub(super) fn send_open_table(&mut self, tab_id: usize) {
-        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else { return };
-        let TabKind::DataGrid(g) = &tab.kind else { return };
-        let (conn_id, catalog, schema, table) = (g.conn_id.clone(), g.catalog.clone(), g.schema.clone(), g.table.clone());
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+            return;
+        };
+        let TabKind::DataGrid(g) = &tab.kind else {
+            return;
+        };
+        let (conn_id, catalog, schema, table) = (
+            g.conn_id.clone(),
+            g.catalog.clone(),
+            g.schema.clone(),
+            g.table.clone(),
+        );
         let params = json!({
             "session": conn_id,
             "catalog": catalog,
@@ -70,20 +79,20 @@ impl Workbench {
 
     /// Applies the reload parameters, drops pending grid edits, then queries the page.
     pub fn apply_data_reload(&mut self, req: DataReloadRequest) {
-        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == req.tab_id) {
-            if let TabKind::DataGrid(g) = &mut tab.kind {
-                g.where_clause = req.where_clause;
-                g.order_by = req.order_by;
-                g.limit = req.limit;
-                g.offset = req.offset;
-                g.drafts.clear();
-                g.new_rows.clear();
-                g.insert_drafts.clear();
-                g.deleted_rows.clear();
-                g.edit_cell = None;
-                g.selected_row = None;
-                g.status = crate::i18n::tr("s0015").into();
-            }
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == req.tab_id)
+            && let TabKind::DataGrid(g) = &mut tab.kind
+        {
+            g.where_clause = req.where_clause;
+            g.order_by = req.order_by;
+            g.limit = req.limit;
+            g.offset = req.offset;
+            g.drafts.clear();
+            g.new_rows.clear();
+            g.insert_drafts.clear();
+            g.deleted_rows.clear();
+            g.edit_cell = None;
+            g.selected_row = None;
+            g.status = crate::i18n::tr("s0015");
         }
         self.send_open_table(req.tab_id);
     }

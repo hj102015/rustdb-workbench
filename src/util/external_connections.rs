@@ -11,8 +11,8 @@ use crate::ui::connections::PRESETS;
 
 /// 根据文件扩展名与内容自动识别格式并解析为连接清单。
 pub fn parse_external(path: &Path) -> Result<ConnectionBundle, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("无法读取 {}: {e}", path.display()))?;
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("无法读取 {}: {e}", path.display()))?;
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -20,7 +20,8 @@ pub fn parse_external(path: &Path) -> Result<ConnectionBundle, String> {
         .to_ascii_lowercase();
     let bundle = if name.ends_with(".json") || text.trim_start().starts_with('{') {
         parse_dbeaver_json(&text)?
-    } else if name.ends_with(".xml") || name.ends_with(".ncx") || text.trim_start().starts_with('<') {
+    } else if name.ends_with(".xml") || name.ends_with(".ncx") || text.trim_start().starts_with('<')
+    {
         parse_navicat_xml(&text)?
     } else if name.ends_with(".yml") || name.ends_with(".yaml") || name == "docker-compose" {
         parse_compose_yaml(&text)?
@@ -28,7 +29,7 @@ pub fn parse_external(path: &Path) -> Result<ConnectionBundle, String> {
         parse_dotenv(&text).unwrap_or_else(|| parse_compose_yaml(&text).unwrap_or_default())
     };
     if bundle.connections.is_empty() {
-        return Err(crate::i18n::tr("s0819").into());
+        return Err(crate::i18n::tr("s0819"));
     }
     Ok(bundle)
 }
@@ -92,8 +93,16 @@ fn preset_for_label(label: &str) -> Option<(usize, &'static str, &'static str)> 
 }
 
 fn build_jdbc_url(db_type: &str, host: &str, port: u16, database: &str) -> String {
-    let host = if host.trim().is_empty() { "127.0.0.1" } else { host.trim() };
-    let port = if port == 0 { db_hint_to_preset(db_type).1 } else { port };
+    let host = if host.trim().is_empty() {
+        "127.0.0.1"
+    } else {
+        host.trim()
+    };
+    let port = if port == 0 {
+        db_hint_to_preset(db_type).1
+    } else {
+        port
+    };
     let database = database.trim();
     match preset_for_label(db_type) {
         Some((_, _, template)) if template.contains('{') => template
@@ -104,8 +113,18 @@ fn build_jdbc_url(db_type: &str, host: &str, port: u16, database: &str) -> Strin
     }
 }
 
-fn make_profile(id: String, name: String, db_type: &str, url: String, user: String, password: String, group: Vec<String>) -> ConnectionProfile {
-    let driver = preset_for_label(db_type).map(|(_, d, _)| d.to_string()).unwrap_or_default();
+fn make_profile(
+    id: String,
+    name: String,
+    db_type: &str,
+    url: String,
+    user: String,
+    password: String,
+    group: Vec<String>,
+) -> ConnectionProfile {
+    let driver = preset_for_label(db_type)
+        .map(|(_, d, _)| d.to_string())
+        .unwrap_or_default();
     ConnectionProfile {
         id,
         name,
@@ -121,8 +140,8 @@ fn make_profile(id: String, name: String, db_type: &str, url: String, user: Stri
 
 /// 从 DBeaver `data-sources.json` 读取连接（文件夹映射为分组，密码不可解密时留空）。
 pub fn parse_dbeaver_json(text: &str) -> Result<ConnectionBundle, String> {
-    let root: serde_json::Value = serde_json::from_str(text)
-        .map_err(|e| format!("不是有效的 DBeaver JSON: {e}"))?;
+    let root: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("不是有效的 DBeaver JSON: {e}"))?;
     let mut folders = BTreeMap::new();
     if let Some(arr) = root.get("folders").and_then(|v| v.as_array()) {
         for f in arr {
@@ -135,7 +154,10 @@ pub fn parse_dbeaver_json(text: &str) -> Result<ConnectionBundle, String> {
                     parts.push(name.to_string());
                 }
                 folders.insert(
-                    f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    f.get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
                     parts,
                 );
             }
@@ -155,21 +177,37 @@ pub fn parse_dbeaver_json(text: &str) -> Result<ConnectionBundle, String> {
         }
         let hint = ds.get("driver").and_then(|v| v.as_str()).unwrap_or("");
         let (db_type, _) = db_hint_to_preset(hint);
-        let user = ds.get("user").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let user = ds
+            .get("user")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         // DBeaver 通常会加密或打码导出密码；只接收常见占位符以外的明文。
-        let password = ds.get("password").and_then(|v| v.as_str())
+        let password = ds
+            .get("password")
+            .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty() && !s.chars().all(|c| c == '*'))
             .unwrap_or("")
             .to_string();
-        let group = ds.get("folder").and_then(|v| v.as_str())
+        let group = ds
+            .get("folder")
+            .and_then(|v| v.as_str())
             .and_then(|f| folders.get(f).cloned())
             .unwrap_or_default();
         let id = format!("ext-dbeaver-{i}-{}", hex_of(name));
         out.connections.push(make_profile(
             id,
-            if name.is_empty() { crate::i18n::tr_args("s0937", &[("arg0", &(i + 1))]) } else { name.to_string() },
+            if name.is_empty() {
+                crate::i18n::tr_args("s0937", &[("arg0", &(i + 1))])
+            } else {
+                name.to_string()
+            },
             db_type,
-            if url.is_empty() { build_jdbc_url(db_type, "127.0.0.1", 0, "") } else { url.to_string() },
+            if url.is_empty() {
+                build_jdbc_url(db_type, "127.0.0.1", 0, "")
+            } else {
+                url.to_string()
+            },
             user,
             password,
             group,
@@ -210,7 +248,7 @@ fn decode_xml_entities(s: &str) -> String {
 /// Navicat 部分版本会用十六进制存储密码；仅在可打印 UTF-8 时解码。
 fn maybe_hex_decode(s: &str) -> String {
     let s = s.trim();
-    if s.len() < 4 || s.len() % 2 != 0 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if s.len() < 4 || !s.len().is_multiple_of(2) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return s.to_string();
     }
     let bytes: Option<Vec<u8>> = (0..s.len())
@@ -218,12 +256,15 @@ fn maybe_hex_decode(s: &str) -> String {
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
         .collect();
     if let Some(bytes) = bytes {
-        if let Ok(text) = String::from_utf8(bytes.clone()) {
-            if !text.chars().any(|c| c.is_control()) {
-                return text;
-            }
+        if let Ok(text) = String::from_utf8(bytes.clone())
+            && !text.chars().any(|c| c.is_control())
+        {
+            return text;
         }
-        if bytes.iter().all(|b| *b == 0 || (0x20..0x7f).contains(b) || *b >= 0x80) {
+        if bytes
+            .iter()
+            .all(|b| *b == 0 || (0x20..0x7f).contains(b) || *b >= 0x80)
+        {
             return String::from_utf8_lossy(&bytes).into_owned();
         }
     }
@@ -236,7 +277,9 @@ pub fn parse_navicat_xml(text: &str) -> Result<ConnectionBundle, String> {
     let mut search = 0;
     while let Some(rel) = text[search..].find("<Connection") {
         let start = search + rel;
-        let Some(end_rel) = text[start..].find("</Connection>") else { break };
+        let Some(end_rel) = text[start..].find("</Connection>") else {
+            break;
+        };
         let block = &text[start..start + end_rel];
         search = start + end_rel + "</Connection>".len();
         let name = xml_tag(block, "ConnectionName")
@@ -253,7 +296,8 @@ pub fn parse_navicat_xml(text: &str) -> Result<ConnectionBundle, String> {
             .or_else(|| xml_tag(block, "ServerType"))
             .or_else(|| xml_tag(block, "Provider"))
             .unwrap_or_default();
-        let (db_type, default_port) = db_hint_to_preset(if hint.is_empty() { &name } else { &hint });
+        let (db_type, default_port) =
+            db_hint_to_preset(if hint.is_empty() { &name } else { &hint });
         let port = xml_tag(block, "Port")
             .and_then(|p| p.parse::<u16>().ok())
             .unwrap_or(default_port);
@@ -279,7 +323,11 @@ pub fn parse_navicat_xml(text: &str) -> Result<ConnectionBundle, String> {
         idx += 1;
         out.connections.push(make_profile(
             format!("ext-navicat-{idx}-{}", hex_of(&name)),
-            if name.is_empty() { crate::i18n::tr_args("s1001", &[("idx", &(idx))]) } else { name },
+            if name.is_empty() {
+                crate::i18n::tr_args("s1001", &[("idx", &(idx))])
+            } else {
+                name
+            },
             db_type,
             final_url,
             user,
@@ -300,10 +348,11 @@ fn environ_kv(line: &str) -> Option<(String, String)> {
     }
     let mut val = val.trim().to_string();
     // Strip inline comment only when unquoted.
-    if !val.starts_with('"') && !val.starts_with('\'') {
-        if let Some(pos) = val.find(" #") {
-            val = val[..pos].trim().to_string();
-        }
+    if !val.starts_with('"')
+        && !val.starts_with('\'')
+        && let Some(pos) = val.find(" #")
+    {
+        val = val[..pos].trim().to_string();
     }
     if val.len() >= 2
         && ((val.starts_with('"') && val.ends_with('"'))
@@ -325,7 +374,10 @@ fn parse_uri_url(url: &str) -> Option<(String /*db_type*/, String, u16, String, 
     let (user, password) = match auth {
         Some(a) => {
             let mut it = a.splitn(2, ':');
-            (it.next().unwrap_or("").to_string(), it.next().unwrap_or("").to_string())
+            (
+                it.next().unwrap_or("").to_string(),
+                it.next().unwrap_or("").to_string(),
+            )
         }
         None => (String::new(), String::new()),
     };
@@ -364,11 +416,15 @@ pub fn parse_dotenv(text: &str) -> Option<ConnectionBundle> {
         let (db_type, host, port, database, user, password) = if val.starts_with("jdbc:") {
             let hint = val.strip_prefix("jdbc:").unwrap_or("");
             let (t, p) = db_hint_to_preset(hint);
-            let u = envs.get(&key.replace("URL", "USERNAME"))
+            let u = envs
+                .get(&key.replace("URL", "USERNAME"))
                 .or_else(|| envs.get(&key.replace("URL", "USER")))
                 .cloned()
                 .unwrap_or_default();
-            let pw = envs.get(&key.replace("URL", "PASSWORD")).cloned().unwrap_or_default();
+            let pw = envs
+                .get(&key.replace("URL", "PASSWORD"))
+                .cloned()
+                .unwrap_or_default();
             (t.to_string(), String::new(), p, String::new(), u, pw)
         } else if let Some(parts) = parse_uri_url(val) {
             parts
@@ -378,17 +434,31 @@ pub fn parse_dotenv(text: &str) -> Option<ConnectionBundle> {
         let prefix = key.split('_').next().unwrap_or("ENV").to_string();
         seen_prefixes.insert(prefix.clone());
         let final_user = if user.is_empty() {
-            envs.get(&format!("{prefix}_USER")).or_else(|| envs.get("DB_USER")).cloned().unwrap_or_default()
-        } else { user };
+            envs.get(&format!("{prefix}_USER"))
+                .or_else(|| envs.get("DB_USER"))
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            user
+        };
         let final_pass = if password.is_empty() {
-            envs.get(&format!("{prefix}_PASSWORD")).or_else(|| envs.get("DB_PASSWORD")).cloned().unwrap_or_default()
-        } else { password };
+            envs.get(&format!("{prefix}_PASSWORD"))
+                .or_else(|| envs.get("DB_PASSWORD"))
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            password
+        };
         out.connections.push(make_profile(
             format!("ext-env-url-{}-{}", seen_prefixes.len(), hex_of(key)),
             prefix.clone(),
             &db_type,
             if val.starts_with("jdbc:") {
-                if host.is_empty() { val.clone() } else { build_jdbc_url(&db_type, &host, port, &database) }
+                if host.is_empty() {
+                    val.clone()
+                } else {
+                    build_jdbc_url(&db_type, &host, port, &database)
+                }
             } else {
                 build_jdbc_url(&db_type, &host, port, &database)
             },
@@ -402,36 +472,57 @@ pub fn parse_dotenv(text: &str) -> Option<ConnectionBundle> {
     let mut groups: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for (key, val) in &envs {
         let upper = key.to_ascii_uppercase();
-        let suffix = ["HOST", "PORT", "DATABASE", "DB", "NAME", "USER", "USERNAME", "PASSWORD", "PASS", "TYPE", "ENGINE", "DRIVER"]
-            .iter()
-            .find(|s| upper.ends_with(*s) || upper.ends_with(&format!("_{s}")));
+        let suffix = [
+            "HOST", "PORT", "DATABASE", "DB", "NAME", "USER", "USERNAME", "PASSWORD", "PASS",
+            "TYPE", "ENGINE", "DRIVER",
+        ]
+        .iter()
+        .find(|s| upper.ends_with(*s) || upper.ends_with(&format!("_{s}")));
         let Some(suffix) = suffix else { continue };
-        let prefix = upper[..upper.len() - suffix.len()].trim_end_matches('_').to_string();
+        let prefix = upper[..upper.len() - suffix.len()]
+            .trim_end_matches('_')
+            .to_string();
         let prefix = prefix.strip_suffix("_DB").unwrap_or(&prefix).to_string();
         if prefix.is_empty() || seen_prefixes.contains(&prefix) {
             continue;
         }
-        groups.entry(prefix).or_default().insert(suffix.to_string(), val.clone());
+        groups
+            .entry(prefix)
+            .or_default()
+            .insert(suffix.to_string(), val.clone());
     }
     for (prefix, fields) in groups {
-        let Some(host) = fields.get("HOST") else { continue };
+        let Some(host) = fields.get("HOST") else {
+            continue;
+        };
         if host.is_empty() {
             continue;
         }
-        let hint = fields.get("TYPE").or_else(|| fields.get("ENGINE"))
+        let hint = fields
+            .get("TYPE")
+            .or_else(|| fields.get("ENGINE"))
             .or_else(|| fields.get("DRIVER"))
             .map(String::as_str)
             .unwrap_or(&prefix);
         let (db_type, default_port) = db_hint_to_preset(hint);
-        let port = fields.get("PORT").and_then(|p| p.parse::<u16>().ok()).unwrap_or(default_port);
-        let database = fields.get("DATABASE").or_else(|| fields.get("DB"))
+        let port = fields
+            .get("PORT")
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(default_port);
+        let database = fields
+            .get("DATABASE")
+            .or_else(|| fields.get("DB"))
             .or_else(|| fields.get("NAME"))
             .cloned()
             .unwrap_or_default();
-        let user = fields.get("USER").or_else(|| fields.get("USERNAME"))
+        let user = fields
+            .get("USER")
+            .or_else(|| fields.get("USERNAME"))
             .cloned()
             .unwrap_or_default();
-        let password = fields.get("PASSWORD").or_else(|| fields.get("PASS"))
+        let password = fields
+            .get("PASSWORD")
+            .or_else(|| fields.get("PASS"))
             .cloned()
             .unwrap_or_default();
         out.connections.push(make_profile(
@@ -444,12 +535,17 @@ pub fn parse_dotenv(text: &str) -> Option<ConnectionBundle> {
             Vec::new(),
         ));
     }
-    if out.connections.is_empty() { None } else { Some(out) }
+    if out.connections.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 /// 解析 docker-compose.yml 中的数据库服务（支持 environment 列表/映射与 ports 映射）。
 pub fn parse_compose_yaml(text: &str) -> Result<ConnectionBundle, String> {
-    let lines: Vec<(usize, &str)> = text.lines()
+    let lines: Vec<(usize, &str)> = text
+        .lines()
         .map(|l| {
             let indent = l.chars().take_while(|c| *c == ' ').count();
             (indent, l.trim())
@@ -464,8 +560,16 @@ pub fn parse_compose_yaml(text: &str) -> Result<ConnectionBundle, String> {
             i += 1;
             continue;
         }
-        let Some(name) = line.strip_suffix(':') else { i += 1; continue };
-        if indent != 2 || name.is_empty() || name == "services" || name == "volumes" || name == "networks" {
+        let Some(name) = line.strip_suffix(':') else {
+            i += 1;
+            continue;
+        };
+        if indent != 2
+            || name.is_empty()
+            || name == "services"
+            || name == "volumes"
+            || name == "networks"
+        {
             i += 1;
             continue;
         }
@@ -488,7 +592,10 @@ pub fn parse_compose_yaml(text: &str) -> Result<ConnectionBundle, String> {
                             env.insert(ek, ev);
                         }
                     } else if let Some((ek, ev)) = line.split_once(':') {
-                        env.insert(ek.trim().to_string(), ev.trim().trim_matches('"').trim_matches('\'').to_string());
+                        env.insert(
+                            ek.trim().to_string(),
+                            ev.trim().trim_matches('"').trim_matches('\'').to_string(),
+                        );
                     }
                     k += 1;
                 }
@@ -515,36 +622,65 @@ pub fn parse_compose_yaml(text: &str) -> Result<ConnectionBundle, String> {
         let Some((db_type, default_port)) = db_hint_to_preset_opt(hint) else {
             continue;
         };
-        let (user, password, database) = if db_type == "PostgreSQL" || db_type == "openGauss" || db_type == "GaussDB" {
-            (
-                env.get("POSTGRES_USER").cloned().unwrap_or_else(|| "postgres".into()),
-                env.get("POSTGRES_PASSWORD").cloned().unwrap_or_default(),
-                env.get("POSTGRES_DB").cloned().unwrap_or_else(|| "postgres".into()),
-            )
-        } else if db_type == "SQL Server" {
-            (
-                "sa".into(),
-                env.get("MSSQL_SA_PASSWORD").or_else(|| env.get("SA_PASSWORD")).cloned().unwrap_or_default(),
-                env.get("MSSQL_DATABASE").cloned().unwrap_or_else(|| "master".into()),
-            )
-        } else if db_type == "ClickHouse" {
-            (
-                env.get("CLICKHOUSE_USER").cloned().unwrap_or_else(|| "default".into()),
-                env.get("CLICKHOUSE_PASSWORD").cloned().unwrap_or_default(),
-                env.get("CLICKHOUSE_DB").cloned().unwrap_or_else(|| "default".into()),
-            )
-        } else {
-            (
-                env.get("MYSQL_ROOT_USER").or_else(|| env.get("MYSQL_USER")).cloned().unwrap_or_else(|| "root".into()),
-                env.get("MYSQL_ROOT_PASSWORD").or_else(|| env.get("MYSQL_PASSWORD")).cloned().unwrap_or_default(),
-                env.get("MYSQL_DATABASE").cloned().unwrap_or_default(),
-            )
-        };
+        let (user, password, database) =
+            if db_type == "PostgreSQL" || db_type == "openGauss" || db_type == "GaussDB" {
+                (
+                    env.get("POSTGRES_USER")
+                        .cloned()
+                        .unwrap_or_else(|| "postgres".into()),
+                    env.get("POSTGRES_PASSWORD").cloned().unwrap_or_default(),
+                    env.get("POSTGRES_DB")
+                        .cloned()
+                        .unwrap_or_else(|| "postgres".into()),
+                )
+            } else if db_type == "SQL Server" {
+                (
+                    "sa".into(),
+                    env.get("MSSQL_SA_PASSWORD")
+                        .or_else(|| env.get("SA_PASSWORD"))
+                        .cloned()
+                        .unwrap_or_default(),
+                    env.get("MSSQL_DATABASE")
+                        .cloned()
+                        .unwrap_or_else(|| "master".into()),
+                )
+            } else if db_type == "ClickHouse" {
+                (
+                    env.get("CLICKHOUSE_USER")
+                        .cloned()
+                        .unwrap_or_else(|| "default".into()),
+                    env.get("CLICKHOUSE_PASSWORD").cloned().unwrap_or_default(),
+                    env.get("CLICKHOUSE_DB")
+                        .cloned()
+                        .unwrap_or_else(|| "default".into()),
+                )
+            } else {
+                (
+                    env.get("MYSQL_ROOT_USER")
+                        .or_else(|| env.get("MYSQL_USER"))
+                        .cloned()
+                        .unwrap_or_else(|| "root".into()),
+                    env.get("MYSQL_ROOT_PASSWORD")
+                        .or_else(|| env.get("MYSQL_PASSWORD"))
+                        .cloned()
+                        .unwrap_or_default(),
+                    env.get("MYSQL_DATABASE").cloned().unwrap_or_default(),
+                )
+            };
         out.connections.push(make_profile(
             format!("ext-compose-{}-{}", hex_of(name), hex_of(&image)),
             format!("Compose · {name}"),
             db_type,
-            build_jdbc_url(db_type, "127.0.0.1", if host_port == 0 { default_port } else { host_port }, &database),
+            build_jdbc_url(
+                db_type,
+                "127.0.0.1",
+                if host_port == 0 {
+                    default_port
+                } else {
+                    host_port
+                },
+                &database,
+            ),
             user,
             password,
             vec!["Docker Compose".into()],

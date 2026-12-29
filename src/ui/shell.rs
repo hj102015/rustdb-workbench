@@ -4,7 +4,7 @@ use super::*;
 
 use cpui::{IconName, Ui};
 
-use crate::app::{Workbench};
+use crate::app::Workbench;
 use crate::model::{PendingAction, TabKind};
 
 /// Standard row height for database tables and metadata grids.
@@ -20,7 +20,13 @@ pub fn grid_cell<R>(
     row.cell(|ui| {
         ui.row().w_fill().h(GRID_ROW_HEIGHT).children(|ui| {
             let result = ui.column().w_fill().h_fill().children(|ui| {
-                let result = ui.row().w_fill().h_fill().items_center().px(6).children(content);
+                let result = ui
+                    .row()
+                    .w_fill()
+                    .h_fill()
+                    .items_center()
+                    .px(6)
+                    .children(content);
                 ui.separator();
                 result
             });
@@ -36,32 +42,66 @@ pub fn grid_cell<R>(
 /// and empty space drags (double-click toggles maximize) the frameless window.
 pub fn title_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
     let bg = ui.theme().background;
-    ui.row().w_fill().drag_window().bg(bg).px(4).py(2).children(|ui| {
-        ui.row().children(|ui| menu_bar(wb, ui));
-        ui.spacer();
-        ui.text("RustDB Workbench").text_sm().muted();
-        ui.spacer();
-        ui.row().gap(0).children(|ui| {
-            if ui.button("").icon(IconName::Minus).icon_only().ghost()
-                .w(36).tab_stop(false).tooltip(crate::i18n::tr("s0618")).clicked()
-            {
-                ui.minimize_window();
-            }
-            let maximized = ui.window_maximized();
-            if ui.button("")
-                .icon(if maximized { IconName::WindowRestore } else { IconName::WindowMaximize })
-                .icon_only().ghost().w(36).tab_stop(false).maximize_button()
-                .tooltip(if maximized { crate::i18n::tr("s0619") } else { crate::i18n::tr("s0620") }).clicked()
-            {
-                ui.set_window_maximized(!maximized);
-            }
-            if ui.button("").icon(IconName::Close).icon_only().ghost()
-                .w(36).tab_stop(false).tooltip(crate::i18n::tr("s0235")).clicked()
-            {
-                ui.request_close();
-            }
+    ui.row()
+        .w_fill()
+        .drag_window()
+        .bg(bg)
+        .px(4)
+        .py(2)
+        .children(|ui| {
+            ui.row().children(|ui| menu_bar(wb, ui));
+            ui.spacer();
+            ui.text("RustDB Workbench").text_sm().muted();
+            ui.spacer();
+            ui.row().gap(0).children(|ui| {
+                if ui
+                    .button("")
+                    .icon(IconName::Minus)
+                    .icon_only()
+                    .ghost()
+                    .w(36)
+                    .tab_stop(false)
+                    .tooltip(crate::i18n::tr("s0618"))
+                    .clicked()
+                {
+                    ui.minimize_window();
+                }
+                let maximized = ui.window_maximized();
+                if ui
+                    .button("")
+                    .icon(if maximized {
+                        IconName::WindowRestore
+                    } else {
+                        IconName::WindowMaximize
+                    })
+                    .icon_only()
+                    .ghost()
+                    .w(36)
+                    .tab_stop(false)
+                    .maximize_button()
+                    .tooltip(if maximized {
+                        crate::i18n::tr("s0619")
+                    } else {
+                        crate::i18n::tr("s0620")
+                    })
+                    .clicked()
+                {
+                    ui.set_window_maximized(!maximized);
+                }
+                if ui
+                    .button("")
+                    .icon(IconName::Close)
+                    .icon_only()
+                    .ghost()
+                    .w(36)
+                    .tab_stop(false)
+                    .tooltip(crate::i18n::tr("s0235"))
+                    .clicked()
+                {
+                    ui.request_close();
+                }
+            });
         });
-    });
 }
 
 pub fn is_active_sql_tab(wb: &Workbench) -> bool {
@@ -102,7 +142,12 @@ pub fn main_area(wb: &mut Workbench, ui: &mut Ui<'_>) {
             .icon(IconName::Layers)
             .description(crate::i18n::tr("s0622"))
             .children(|ui| {
-                if ui.button(crate::i18n::tr("s0172")).icon(IconName::FileCode).primary().clicked() {
+                if ui
+                    .button(crate::i18n::tr("s0172"))
+                    .icon(IconName::FileCode)
+                    .primary()
+                    .clicked()
+                {
                     wb.open_sql_tab(wb.active_conn_id(), String::new());
                 }
             });
@@ -118,16 +163,18 @@ pub fn status_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             crate::i18n::tr("s0624")
         };
         ui.text(dot).text_sm();
-        if !alive {
-            if let Some(err) = wb.bridge.as_ref().and_then(|b| b.last_error()) {
-                ui.text(err).text_sm().muted();
-            }
+        if !alive && let Some(err) = wb.bridge.as_ref().and_then(|b| b.last_error()) {
+            ui.text(err).text_sm().muted();
         }
-        if let Some(db) = wb.active_conn_id().as_deref()
+        if let Some(db) = wb
+            .active_conn_id()
+            .as_deref()
             .and_then(|cid| wb.conn_database.get(cid))
             .filter(|db| !db.is_empty())
         {
-            ui.text(crate::i18n::tr_args("s0973", &[("db", &(db))])).text_sm().muted();
+            ui.text(crate::i18n::tr_args("s0973", &[("db", &(db))]))
+                .text_sm()
+                .muted();
         }
         ui.text(&wb.status).text_sm().muted();
         // Long-running export / script execution has no other cancel affordance.
@@ -137,18 +184,27 @@ pub fn status_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             }
             _ => None,
         });
-        if let Some(conn_id) = busy {
-            if ui.button(crate::i18n::tr("s0625")).icon(IconName::Stop).small().clicked() {
-                wb.cancel_query(&conn_id);
-            }
+        if let Some(conn_id) = busy
+            && ui
+                .button(crate::i18n::tr("s0625"))
+                .icon(IconName::Stop)
+                .small()
+                .clicked()
+        {
+            wb.cancel_query(&conn_id);
         }
         if let Some(conn_id) = wb.active_conn_id().filter(|id| wb.connected.contains(id)) {
-            let tx = if wb.is_auto_commit(&conn_id) { crate::i18n::tr("s0626") } else { crate::i18n::tr("s0627") };
+            let tx = if wb.is_auto_commit(&conn_id) {
+                crate::i18n::tr("s0626")
+            } else {
+                crate::i18n::tr("s0627")
+            };
             ui.text(tx).text_sm().muted();
         }
         ui.spacer();
         // Entry point for closing several tabs at once.
-        if ui.button(crate::i18n::tr_args("s0908", &[("arg0", &wb.tabs.len())]))
+        if ui
+            .button(crate::i18n::tr_args("s0908", &[("arg0", &wb.tabs.len())]))
             .icon(IconName::Layers)
             .ghost()
             .small()
@@ -157,7 +213,14 @@ pub fn status_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
         {
             wb.open_tab_manager();
         }
-        ui.text(crate::i18n::tr_args("s0909", &[("arg0", &wb.info.java_version), ("arg1", &wb.drivers.len()), ("arg2", &wb.connected.len())]))
+        ui.text(crate::i18n::tr_args(
+            "s0909",
+            &[
+                ("arg0", &wb.info.java_version),
+                ("arg1", &wb.drivers.len()),
+                ("arg2", &wb.connected.len()),
+            ],
+        ))
         .text_sm()
         .muted();
     });

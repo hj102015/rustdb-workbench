@@ -41,7 +41,13 @@ pub fn export_csv(block: &ResultSetBlock, path: &Path) -> io::Result<()> {
     let header: Vec<String> = block
         .columns
         .iter()
-        .map(|c| csv_cell(&Some(if c.label.is_empty() { c.name.clone() } else { c.label.clone() })))
+        .map(|c| {
+            csv_cell(&Some(if c.label.is_empty() {
+                c.name.clone()
+            } else {
+                c.label.clone()
+            }))
+        })
         .collect();
     writeln!(file, "{}", header.join(","))?;
     for row in &block.rows {
@@ -88,7 +94,7 @@ pub fn open_url(url: &str) -> Result<(), String> {
         || url.contains('\n')
         || url.contains('\r')
     {
-        return Err(crate::i18n::tr("s0822").into());
+        return Err(crate::i18n::tr("s0822"));
     }
     let null = || std::process::Stdio::null();
     #[cfg(target_os = "windows")]

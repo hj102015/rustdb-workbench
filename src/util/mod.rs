@@ -7,13 +7,11 @@
 mod ddl;
 pub mod external_connections;
 mod io;
-mod sql_text;
 pub mod sql_library;
+mod sql_text;
 #[cfg(test)]
 mod tests;
 
 pub use ddl::*;
 pub use io::*;
 pub use sql_text::*;
-
-

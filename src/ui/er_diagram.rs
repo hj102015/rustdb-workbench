@@ -37,11 +37,16 @@ pub fn layout_positions(model: &ErModel) -> BTreeMap<String, (f32, f32)> {
                 changed = true;
             }
         }
-        if !changed { break; }
+        if !changed {
+            break;
+        }
     }
     let mut by_layer: BTreeMap<usize, Vec<&ErTable>> = BTreeMap::new();
     for t in &model.tables {
-        by_layer.entry(layer.get(&t.name).copied().unwrap_or(0)).or_default().push(t);
+        by_layer
+            .entry(layer.get(&t.name).copied().unwrap_or(0))
+            .or_default()
+            .push(t);
     }
     let mut out = BTreeMap::new();
     for (&col, tables) in &by_layer {
@@ -56,11 +61,16 @@ pub fn layout_positions(model: &ErModel) -> BTreeMap<String, (f32, f32)> {
 
 fn visible_tables<'a>(tables: &'a [ErTable], filter: &str) -> Vec<&'a ErTable> {
     let key = filter.trim().to_ascii_lowercase();
-    tables.iter().filter(|t| {
-        key.is_empty()
-            || t.name.to_ascii_lowercase().contains(&key)
-            || t.columns.iter().any(|c| c.name.to_ascii_lowercase().contains(&key))
-    }).collect()
+    tables
+        .iter()
+        .filter(|t| {
+            key.is_empty()
+                || t.name.to_ascii_lowercase().contains(&key)
+                || t.columns
+                    .iter()
+                    .any(|c| c.name.to_ascii_lowercase().contains(&key))
+        })
+        .collect()
 }
 
 fn column_row(table: &ErTable, column: &str) -> Option<usize> {
@@ -68,8 +78,12 @@ fn column_row(table: &ErTable, column: &str) -> Option<usize> {
 }
 
 pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
-    let Some(tab) = wb.tabs.iter().find(|t| t.id == tab_id) else { return };
-    let TabKind::ErDiagram(d) = &tab.kind else { return };
+    let Some(tab) = wb.tabs.iter().find(|t| t.id == tab_id) else {
+        return;
+    };
+    let TabKind::ErDiagram(d) = &tab.kind else {
+        return;
+    };
     let tables = d.tables.clone();
     let relations = d.relations.clone();
     let mut positions = d.positions.clone();
@@ -80,7 +94,11 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     let mut last_pointer = d.last_pointer;
     let status = d.status.clone();
     let loading = d.loading;
-    let scope = d.schema.clone().or_else(|| d.catalog.clone()).unwrap_or_default();
+    let scope = d
+        .schema
+        .clone()
+        .or_else(|| d.catalog.clone())
+        .unwrap_or_default();
     let mut refresh = false;
     let mut relayout = false;
     let mut open_data = None;
@@ -89,29 +107,75 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     let shown = visible_tables(&tables, &filter);
     let shown_names: BTreeSet<String> = shown.iter().map(|t| t.name.clone()).collect();
     let by_name: BTreeMap<String, &ErTable> = shown.iter().map(|t| (t.name.clone(), *t)).collect();
-    let max_x = shown.iter()
+    let max_x = shown
+        .iter()
         .filter_map(|t| positions.get(&t.name).map(|(x, _)| *x + CARD_W))
         .fold(600.0, f32::max);
-    let max_y = shown.iter()
-        .filter_map(|t| positions.get(&t.name).map(|(_, y)| *y + card_height(t.columns.len())))
+    let max_y = shown
+        .iter()
+        .filter_map(|t| {
+            positions
+                .get(&t.name)
+                .map(|(_, y)| *y + card_height(t.columns.len()))
+        })
         .fold(400.0, f32::max);
     let canvas_w = (max_x + 40.0) * zoom;
     let canvas_h = (max_y + 40.0) * zoom;
 
     ui.column().w_fill().h_fill().gap(6).children(|ui| {
-        ui.row().w_fill().gap(8).px(8).py(4).items_center().children(|ui| {
-            ui.text(crate::i18n::tr_args("s0951", &[("scope", &(scope))])).font_bold();
-            ui.text(crate::i18n::tr_args("s0891", &[("arg0", &shown.len()), ("arg1", &relations.iter()
-                .filter(|r| shown_names.contains(&r.from_table) && shown_names.contains(&r.to_table))
-                .count())])).text_sm().muted();
-            ui.text_input(&mut filter).placeholder(crate::i18n::tr("s0445")).w(180);
-            if ui.button(crate::i18n::tr("s0323")).icon(IconName::Refresh).small().clicked() { refresh = true; }
-            if ui.button(crate::i18n::tr("s0446")).small().clicked() { relayout = true; }
-            if ui.button(crate::i18n::tr("s0447")).small().clicked() { zoom = (zoom - 0.15).max(0.4); }
-            ui.text(format!("{}%", (zoom * 100.0) as i32)).text_sm().muted();
-            if ui.button(crate::i18n::tr("s0448")).small().clicked() { zoom = (zoom + 0.15).min(2.0); }
-            if let Some(name) = &selected {
-                if let Some(t) = by_name.get(name) {
+        ui.row()
+            .w_fill()
+            .gap(8)
+            .px(8)
+            .py(4)
+            .items_center()
+            .children(|ui| {
+                ui.text(crate::i18n::tr_args("s0951", &[("scope", &(scope))]))
+                    .font_bold();
+                ui.text(crate::i18n::tr_args(
+                    "s0891",
+                    &[
+                        ("arg0", &shown.len()),
+                        (
+                            "arg1",
+                            &relations
+                                .iter()
+                                .filter(|r| {
+                                    shown_names.contains(&r.from_table)
+                                        && shown_names.contains(&r.to_table)
+                                })
+                                .count(),
+                        ),
+                    ],
+                ))
+                .text_sm()
+                .muted();
+                ui.text_input(&mut filter)
+                    .placeholder(crate::i18n::tr("s0445"))
+                    .w(180);
+                if ui
+                    .button(crate::i18n::tr("s0323"))
+                    .icon(IconName::Refresh)
+                    .small()
+                    .clicked()
+                {
+                    refresh = true;
+                }
+                if ui.button(crate::i18n::tr("s0446")).small().clicked() {
+                    relayout = true;
+                }
+                if ui.button(crate::i18n::tr("s0447")).small().clicked() {
+                    zoom = (zoom - 0.15).max(0.4);
+                }
+                ui.text(format!("{}%", (zoom * 100.0) as i32))
+                    .text_sm()
+                    .muted();
+                if ui.button(crate::i18n::tr("s0448")).small().clicked() {
+                    zoom = (zoom + 0.15).min(2.0);
+                }
+                if let Some(name) = &selected
+                    && let Some(t) = by_name.get(name)
+                {
                     let node = DbNode {
                         id: format!("er:{name}"),
                         label: t.name.clone(),
@@ -124,20 +188,34 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                         children_loaded: true,
                         children: Vec::new(),
                     };
-                    if ui.button(crate::i18n::tr("s0449")).icon(IconName::Table).small().clicked() {
+                    if ui
+                        .button(crate::i18n::tr("s0449"))
+                        .icon(IconName::Table)
+                        .small()
+                        .clicked()
+                    {
                         open_data = Some(node.clone());
                     }
-                    if ui.button(crate::i18n::tr("s0450")).icon(IconName::Layers).small().clicked() {
+                    if ui
+                        .button(crate::i18n::tr("s0450"))
+                        .icon(IconName::Layers)
+                        .small()
+                        .clicked()
+                    {
                         open_structure = Some(node);
                     }
                 }
-            }
-            ui.spacer();
-            ui.text(crate::i18n::tr("s0451")).text_sm().muted();
-        });
+                ui.spacer();
+                ui.text(crate::i18n::tr("s0451")).text_sm().muted();
+            });
         ui.row().w_fill().gap(8).px(8).children(|ui| {
-            ui.text(if loading { crate::i18n::tr("s0452") } else { status.clone() })
-                .text_sm().muted();
+            ui.text(if loading {
+                crate::i18n::tr("s0452")
+            } else {
+                status.clone()
+            })
+            .text_sm()
+            .muted();
         });
 
         let bg = ui.theme().background;
@@ -156,7 +234,9 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 p.rect(cpui::Rect::new(0.0, 0.0, canvas_w, canvas_h), bg);
                 // Foreign-key edges first so they pass behind the table cards.
                 for rel in &relations {
-                    if !shown_names.contains(&rel.from_table) || !shown_names.contains(&rel.to_table) {
+                    if !shown_names.contains(&rel.from_table)
+                        || !shown_names.contains(&rel.to_table)
+                    {
                         continue;
                     }
                     let (Some((fx, fy)), Some((tx, ty)), Some(from), Some(to)) = (
@@ -164,7 +244,9 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                         positions.get(&rel.to_table),
                         by_name.get(&rel.from_table),
                         by_name.get(&rel.to_table),
-                    ) else { continue };
+                    ) else {
+                        continue;
+                    };
                     let fy_row = column_row(from, &rel.from_column).unwrap_or(0);
                     let ty_row = column_row(to, &rel.to_column).unwrap_or(0);
                     let start = (
@@ -178,7 +260,11 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     let mid_x = (start.0 + end.0) * 0.5;
                     let line_color = if selected.as_deref() == Some(&rel.from_table)
                         || selected.as_deref() == Some(&rel.to_table)
-                    { accent } else { border };
+                    {
+                        accent
+                    } else {
+                        border
+                    };
                     p.line(start, (mid_x, start.1), 1.5, line_color);
                     p.line((mid_x, start.1), (mid_x, end.1), 1.5, line_color);
                     p.line((mid_x, end.1), end, 1.5, line_color);
@@ -186,7 +272,9 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 }
                 // Table cards.
                 for t in &shown {
-                    let Some(&(x, y)) = positions.get(&t.name) else { continue };
+                    let Some(&(x, y)) = positions.get(&t.name) else {
+                        continue;
+                    };
                     let x = x * zoom;
                     let y = y * zoom;
                     let w = CARD_W * zoom;
@@ -194,11 +282,28 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     let is_selected = selected.as_deref() == Some(t.name.as_str());
                     p.rounded(cpui::Rect::new(x, y, w, h), 6.0 * zoom, surface);
                     p.rect(cpui::Rect::new(x, y, w, HEADER_H * zoom), muted);
-                    p.rect(cpui::Rect::new(x, y, w, 1.0), if is_selected { accent } else { border });
-                    p.rect(cpui::Rect::new(x, y + h - 1.0, w, 1.0), if is_selected { accent } else { border });
-                    p.rect(cpui::Rect::new(x, y, 1.0, h), if is_selected { accent } else { border });
-                    p.rect(cpui::Rect::new(x + w - 1.0, y, 1.0, h), if is_selected { accent } else { border });
-                    p.text(title_font, (x + 8.0 * zoom, y + 6.0 * zoom), &t.name, foreground);
+                    p.rect(
+                        cpui::Rect::new(x, y, w, 1.0),
+                        if is_selected { accent } else { border },
+                    );
+                    p.rect(
+                        cpui::Rect::new(x, y + h - 1.0, w, 1.0),
+                        if is_selected { accent } else { border },
+                    );
+                    p.rect(
+                        cpui::Rect::new(x, y, 1.0, h),
+                        if is_selected { accent } else { border },
+                    );
+                    p.rect(
+                        cpui::Rect::new(x + w - 1.0, y, 1.0, h),
+                        if is_selected { accent } else { border },
+                    );
+                    p.text(
+                        title_font,
+                        (x + 8.0 * zoom, y + 6.0 * zoom),
+                        &t.name,
+                        foreground,
+                    );
                     for (i, c) in t.columns.iter().enumerate() {
                         let cy = y + (HEADER_H + i as f32 * ROW_H + 3.0) * zoom;
                         if c.primary_key {
@@ -211,8 +316,13 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                             if c.primary_key { foreground } else { muted_fg },
                         );
                         let label_w = p.measure(text_font, &c.name);
-                        let start_x = x + (if c.primary_key { 34.0 } else { 10.0 }) * zoom + label_w;
-                        let type_label = if c.nullable { c.type_name.clone() } else { format!("{} NOT NULL", c.type_name) };
+                        let start_x =
+                            x + (if c.primary_key { 34.0 } else { 10.0 }) * zoom + label_w;
+                        let type_label = if c.nullable {
+                            c.type_name.clone()
+                        } else {
+                            format!("{} NOT NULL", c.type_name)
+                        };
                         p.text(text_font, (start_x + 6.0, cy), type_label, danger);
                     }
                 }
@@ -226,10 +336,13 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         });
         let hit = local.and_then(|(x, y)| {
             for t in &shown {
-                if let Some(&(tx, ty)) = positions.get(&t.name) {
-                    if x >= tx && x <= tx + CARD_W && y >= ty && y <= ty + card_height(t.columns.len()) {
-                        return Some(t.name.clone());
-                    }
+                if let Some(&(tx, ty)) = positions.get(&t.name)
+                    && x >= tx
+                    && x <= tx + CARD_W
+                    && y >= ty
+                    && y <= ty + card_height(t.columns.len())
+                {
+                    return Some(t.name.clone());
                 }
             }
             None
@@ -256,31 +369,36 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         }
     });
 
-    if let Some(tab) = wb.tabs.iter_mut().find(|t| t.id == tab_id) {
-        if let TabKind::ErDiagram(ref mut d) = tab.kind {
-            d.filter = filter;
-            d.zoom = zoom;
-            d.selected = selected;
-            d.positions = positions;
-            d.dragging = dragging;
-            d.last_pointer = last_pointer;
-        }
+    if let Some(tab) = wb.tabs.iter_mut().find(|t| t.id == tab_id)
+        && let TabKind::ErDiagram(ref mut d) = tab.kind
+    {
+        d.filter = filter;
+        d.zoom = zoom;
+        d.selected = selected;
+        d.positions = positions;
+        d.dragging = dragging;
+        d.last_pointer = last_pointer;
     }
     if refresh || relayout {
-        if let Some(tab) = wb.tabs.iter_mut().find(|t| t.id == tab_id) {
-            if let TabKind::ErDiagram(ref mut d) = tab.kind {
-                if relayout {
-                    d.positions = layout_positions(&ErModel {
-                        tables: d.tables.clone(),
-                        relations: d.relations.clone(),
-                    });
-                }
-            }
+        if let Some(tab) = wb.tabs.iter_mut().find(|t| t.id == tab_id)
+            && let TabKind::ErDiagram(ref mut d) = tab.kind
+            && relayout
+        {
+            d.positions = layout_positions(&ErModel {
+                tables: d.tables.clone(),
+                relations: d.relations.clone(),
+            });
         }
-        if refresh { wb.send_er_model(tab_id); }
+        if refresh {
+            wb.send_er_model(tab_id);
+        }
     }
-    if let Some(node) = open_data { wb.open_data_tab(&node); }
-    if let Some(node) = open_structure { wb.open_structure_tab(&node); }
+    if let Some(node) = open_data {
+        wb.open_data_tab(&node);
+    }
+    if let Some(node) = open_structure {
+        wb.open_structure_tab(&node);
+    }
 }
 
 #[cfg(test)]
@@ -291,15 +409,18 @@ mod tests {
     #[test]
     fn layers_referenced_tables_before_referencing_tables() {
         let model = ErModel {
-            tables: ["ORDERS", "USERS", "AUDIT"].iter().map(|n| ErTable {
-                name: n.to_string(),
-                columns: vec![ErColumn {
-                    name: "ID".into(),
-                    primary_key: true,
+            tables: ["ORDERS", "USERS", "AUDIT"]
+                .iter()
+                .map(|n| ErTable {
+                    name: n.to_string(),
+                    columns: vec![ErColumn {
+                        name: "ID".into(),
+                        primary_key: true,
+                        ..Default::default()
+                    }],
                     ..Default::default()
-                }],
-                ..Default::default()
-            }).collect(),
+                })
+                .collect(),
             relations: vec![
                 ErRelation {
                     from_table: "ORDERS".into(),

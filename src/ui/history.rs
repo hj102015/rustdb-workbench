@@ -6,12 +6,14 @@ use crate::app::Workbench;
 
 fn connection_name(wb: &Workbench, id: &str) -> String {
     if id.is_empty() {
-        return crate::i18n::tr("s0472").into();
+        return crate::i18n::tr("s0472");
     }
-    wb.config.connections.iter()
+    wb.config
+        .connections
+        .iter()
         .find(|c| c.id == id)
         .map(|c| c.name.clone())
-        .unwrap_or_else(|| crate::i18n::tr("s0014").into())
+        .unwrap_or_else(|| crate::i18n::tr("s0014"))
 }
 
 fn format_time(secs: u64) -> String {
@@ -23,17 +25,22 @@ fn format_time(secs: u64) -> String {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let age = now.saturating_sub(secs);
-    if age < 60 { crate::i18n::tr("s0473").into() }
-    else if age < 3600 { crate::i18n::tr_args("s0893", &[("arg0", &(age / 60))]) }
-    else if age < 86400 { crate::i18n::tr_args("s0894", &[("arg0", &(age / 3600))]) }
-    else { crate::i18n::tr_args("s0895", &[("arg0", &(age / 86400))]) }
+    if age < 60 {
+        crate::i18n::tr("s0473")
+    } else if age < 3600 {
+        crate::i18n::tr_args("s0893", &[("arg0", &(age / 60))])
+    } else if age < 86400 {
+        crate::i18n::tr_args("s0894", &[("arg0", &(age / 3600))])
+    } else {
+        crate::i18n::tr_args("s0895", &[("arg0", &(age / 86400))])
+    }
 }
 
 pub fn history(wb: &mut Workbench, ui: &mut Ui<'_>) {
     let items = wb.history_records.clone();
     let keyword = wb.history_search.trim().to_ascii_lowercase();
     let filter = wb.history_conn_filter.clone();
-    let mut conn_options: Vec<(String, String)> = vec![("".into(), crate::i18n::tr("s0474").into())];
+    let mut conn_options: Vec<(String, String)> = vec![("".into(), crate::i18n::tr("s0474"))];
     for c in &wb.config.connections {
         conn_options.push((c.id.clone(), c.name.clone()));
     }
@@ -54,7 +61,12 @@ pub fn history(wb: &mut Workbench, ui: &mut Ui<'_>) {
     ui.column().w_fill().h_fill().gap(8).p(12).children(|ui| {
         ui.row().w_fill().gap(8).children(|ui| {
             ui.heading(crate::i18n::tr("s0185"));
-            ui.text(crate::i18n::tr_args("s0896", &[("arg0", &(shown.len())), ("arg1", &(items.len()))])).text_sm().muted();
+            ui.text(crate::i18n::tr_args(
+                "s0896",
+                &[("arg0", &(shown.len())), ("arg1", &(items.len()))],
+            ))
+            .text_sm()
+            .muted();
             ui.spacer();
             if ui.button(crate::i18n::tr("s0475")).small().clicked() {
                 wb.history.clear();
@@ -63,11 +75,14 @@ pub fn history(wb: &mut Workbench, ui: &mut Ui<'_>) {
             }
         });
         ui.row().w_fill().gap(8).children(|ui| {
-            ui.text_input(&mut wb.history_search).placeholder(crate::i18n::tr("s0476")).w_fill();
+            ui.text_input(&mut wb.history_search)
+                .placeholder(crate::i18n::tr("s0476"))
+                .w_fill();
             ui.select(&mut wb.history_conn_filter, &conn_options).w(180);
         });
         if shown.is_empty() {
-            ui.empty(crate::i18n::tr("s0477")).description(crate::i18n::tr("s0478"));
+            ui.empty(crate::i18n::tr("s0477"))
+                .description(crate::i18n::tr("s0478"));
         } else {
             ui.scroll().w_fill().h_fill().children(|ui| {
                 for (i, rec) in shown {

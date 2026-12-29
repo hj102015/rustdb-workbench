@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use russh::client::{self, Config, Handle};
-use russh::keys::{HashAlg, PrivateKeyWithHashAlg, load_secret_key, PublicKeyOrCertificate};
+use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key};
 use russh::{ChannelMsg, Disconnect};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -36,7 +36,9 @@ pub struct SshOptions {
 #[derive(Debug, Clone)]
 pub enum TunnelError {
     /// First connection to this host: the caller must confirm the fingerprint.
-    NeedsTrust { fingerprint: String },
+    NeedsTrust {
+        fingerprint: String,
+    },
     Failed(String),
 }
 
@@ -44,7 +46,11 @@ impl std::fmt::Display for TunnelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             TunnelError::NeedsTrust { fingerprint } => {
-                write!(f, "{}", crate::i18n::tr_args("s0212", &[("fingerprint", fingerprint)]))
+                write!(
+                    f,
+                    "{}",
+                    crate::i18n::tr_args("s0212", &[("fingerprint", fingerprint)])
+                )
             }
             TunnelError::Failed(message) => f.write_str(message),
         }
@@ -92,8 +98,10 @@ impl SshManager {
         options: &SshOptions,
         jdbc_url: &str,
     ) -> Result<(String, String), TunnelError> {
-        let existing = self.tunnels.lock().ok()
-            .and_then(|t| t.get(key).map(|x| (x.local_port, x.fingerprint.clone(), Arc::clone(&x.alive))));
+        let existing = self.tunnels.lock().ok().and_then(|t| {
+            t.get(key)
+                .map(|x| (x.local_port, x.fingerprint.clone(), Arc::clone(&x.alive)))
+        });
         if let Some((port, fingerprint, alive)) = existing {
             if alive.load(Ordering::Relaxed) {
                 return rewrite_jdbc_url(jdbc_url, port)
@@ -113,18 +121,19 @@ impl SshManager {
         });
         let (local_port, fingerprint) = self
             .runtime
-            .block_on(async {
-                tokio::time::timeout(Duration::from_secs(20), rx).await
-            })
+            .block_on(async { tokio::time::timeout(Duration::from_secs(20), rx).await })
             .map_err(|_| TunnelError::Failed(crate::i18n::tr("s0213").to_string()))?
             .map_err(|_| TunnelError::Failed(crate::i18n::tr("s0214").to_string()))??;
         if let Ok(mut map) = self.tunnels.lock() {
-            map.insert(key.to_string(), Tunnel {
-                local_port,
-                fingerprint: fingerprint.clone(),
-                stop: stop_tx,
-                alive,
-            });
+            map.insert(
+                key.to_string(),
+                Tunnel {
+                    local_port,
+                    fingerprint: fingerprint.clone(),
+                    stop: stop_tx,
+                    alive,
+                },
+            );
         }
         rewrite_jdbc_url(jdbc_url, local_port)
             .map(|url| (url, fingerprint))
@@ -144,10 +153,10 @@ impl SshManager {
     }
 
     pub fn stop_tunnel(&self, key: &str) {
-        if let Ok(mut map) = self.tunnels.lock() {
-            if let Some(tunnel) = map.remove(key) {
-                let _ = tunnel.stop.send(());
-            }
+        if let Ok(mut map) = self.tunnels.lock()
+            && let Some(tunnel) = map.remove(key)
+        {
+            let _ = tunnel.stop.send(());
         }
     }
 
@@ -189,12 +198,15 @@ impl client::Handler for ClientHandler {
         &mut self,
         server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let fp = server_public_key.public_key().fingerprint(HashAlg::Sha256).to_string();
-        if let Some(expected) = &self.expected {
-            if !expected.eq_ignore_ascii_case(&fp) {
-                self.mismatch.store(true, Ordering::Relaxed);
-                return Ok(false);
-            }
+        let fp = server_public_key
+            .public_key()
+            .fingerprint(HashAlg::Sha256)
+            .to_string();
+        if let Some(expected) = &self.expected
+            && !expected.eq_ignore_ascii_case(&fp)
+        {
+            self.mismatch.store(true, Ordering::Relaxed);
+            return Ok(false);
         }
         if let Ok(mut observed) = self.observed.lock() {
             *observed = Some(fp);
@@ -230,10 +242,15 @@ async fn run_tunnel(
         mismatch: Arc::clone(&mismatch),
     };
     let mismatch_msg = crate::i18n::tr("s0215");
-    let mut session = match client::connect(Arc::new(config), (host.as_str(), port), handler).await {
+    let mut session = match client::connect(Arc::new(config), (host.as_str(), port), handler).await
+    {
         Ok(session) => session,
         Err(e) => {
-            let fingerprint = observed.lock().ok().and_then(|o| o.clone()).unwrap_or_default();
+            let fingerprint = observed
+                .lock()
+                .ok()
+                .and_then(|o| o.clone())
+                .unwrap_or_default();
             if mismatch.load(Ordering::Relaxed) {
                 return Err(TunnelError::Failed(mismatch_msg.to_string()));
             }
@@ -245,9 +262,13 @@ async fn run_tunnel(
             )));
         }
     };
-    let fingerprint = observed.lock().ok().and_then(|o| o.clone()).unwrap_or_default();
+    let fingerprint = observed
+        .lock()
+        .ok()
+        .and_then(|o| o.clone())
+        .unwrap_or_default();
     if opts.known_fingerprint.is_some() && fingerprint.is_empty() {
-        return Err(TunnelError::Failed(crate::i18n::tr("s0216").into()));
+        return Err(TunnelError::Failed(crate::i18n::tr("s0216")));
     }
 
     // Try the key first, then fall back to the password when both are configured:
@@ -257,7 +278,11 @@ async fn run_tunnel(
     if !opts.key_path.trim().is_empty() {
         match load_secret_key(opts.key_path.trim(), None) {
             Ok(key) => {
-                let hash = session.best_supported_rsa_hash().await.unwrap_or(None).flatten();
+                let hash = session
+                    .best_supported_rsa_hash()
+                    .await
+                    .unwrap_or(None)
+                    .flatten();
                 match session
                     .authenticate_publickey(
                         opts.user.clone(),
@@ -288,9 +313,12 @@ async fn run_tunnel(
             return Err(TunnelError::Failed(mismatch_msg.to_string()));
         }
         if failures.is_empty() {
-            return Err(TunnelError::Failed(crate::i18n::tr("s0219").into()));
+            return Err(TunnelError::Failed(crate::i18n::tr("s0219")));
         }
-        return Err(TunnelError::Failed(crate::i18n::tr_args("s0861", &[("arg0", &failures.join("；"))])));
+        return Err(TunnelError::Failed(crate::i18n::tr_args(
+            "s0861",
+            &[("arg0", &failures.join("；"))],
+        )));
     }
 
     let bind = format!("127.0.0.1:{}", opts.local_port);
@@ -395,14 +423,16 @@ pub fn rewrite_jdbc_url(url: &str, local_port: u16) -> Result<String, String> {
         let rest = &url[at + 1..];
         let host_end = rest.find([':', '/', '?']).unwrap_or(rest.len());
         let after_host = &rest[host_end..];
-        let port_len = if after_host.starts_with(':') {
-            after_host[1..].bytes().take_while(|b| b.is_ascii_digit()).count() + 1
-        } else {
-            0
+        let port_len = match after_host.strip_prefix(':') {
+            Some(port) => port.bytes().take_while(|b| b.is_ascii_digit()).count() + 1,
+            None => 0,
         };
-        return Ok(format!("{head}127.0.0.1:{local_port}{}", &after_host[port_len..]));
+        return Ok(format!(
+            "{head}127.0.0.1:{local_port}{}",
+            &after_host[port_len..]
+        ));
     }
-    Err(crate::i18n::tr("s0220").into())
+    Err(crate::i18n::tr("s0220"))
 }
 
 /// Extracts the database port from a JDBC URL so an empty "remote port" setting
@@ -411,10 +441,9 @@ pub fn url_port(url: &str) -> Option<u16> {
     let authority = if let Some(pos) = url.find("://") {
         let rest = &url[pos + 3..];
         &rest[..rest.find(['/', '?', ';']).unwrap_or(rest.len())]
-    } else if let Some(at) = url.rfind('@') {
-        &url[at + 1..]
     } else {
-        return None;
+        let at = url.rfind('@')?;
+        &url[at + 1..]
     };
     let host_port = match authority.rfind('@') {
         Some(i) => &authority[i + 1..],
@@ -426,7 +455,9 @@ pub fn url_port(url: &str) -> Option<u16> {
         .take_while(|b| b.is_ascii_digit())
         .map(char::from)
         .collect();
-    if digits.is_empty() { return None; }
+    if digits.is_empty() {
+        return None;
+    }
     digits.parse().ok()
 }
 
@@ -453,8 +484,14 @@ mod tests {
 
     #[test]
     fn extracts_port_from_jdbc_url() {
-        assert_eq!(url_port("jdbc:mysql://127.0.0.1:3306/db?useSSL=false"), Some(3306));
-        assert_eq!(url_port("jdbc:oracle:thin:user/pw@10.0.0.5:1521:ORCL"), Some(1521));
+        assert_eq!(
+            url_port("jdbc:mysql://127.0.0.1:3306/db?useSSL=false"),
+            Some(3306)
+        );
+        assert_eq!(
+            url_port("jdbc:oracle:thin:user/pw@10.0.0.5:1521:ORCL"),
+            Some(1521)
+        );
         assert_eq!(url_port("jdbc:postgresql://db.internal/db"), None);
     }
 }

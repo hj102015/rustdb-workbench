@@ -19,8 +19,16 @@ pub struct CompareSummary {
 }
 
 fn headers(block: &ResultSetBlock) -> Vec<String> {
-    block.columns.iter()
-        .map(|c| if c.label.is_empty() { c.name.clone() } else { c.label.clone() })
+    block
+        .columns
+        .iter()
+        .map(|c| {
+            if c.label.is_empty() {
+                c.name.clone()
+            } else {
+                c.label.clone()
+            }
+        })
         .collect()
 }
 
@@ -40,7 +48,9 @@ pub fn compare_results(left: &PinnedResult, right: &PinnedResult) -> CompareSumm
     out.removed_rows = l.rows.len().saturating_sub(r.rows.len());
     for (row_idx, (a, b)) in l.rows.iter().zip(&r.rows).enumerate() {
         for (col_idx, name) in lh.iter().enumerate() {
-            let Some(r_col) = rh.iter().position(|h| h == name) else { continue };
+            let Some(r_col) = rh.iter().position(|h| h == name) else {
+                continue;
+            };
             let av = a.get(col_idx).cloned().flatten();
             let bv = b.get(r_col).cloned().flatten();
             if av != bv {
@@ -52,24 +62,49 @@ pub fn compare_results(left: &PinnedResult, right: &PinnedResult) -> CompareSumm
 }
 
 pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
-    let Some(tab) = wb.tabs.iter().find(|t| t.id == tab_id) else { return };
-    let TabKind::ResultCompare(cmp) = &tab.kind else { return };
+    let Some(tab) = wb.tabs.iter().find(|t| t.id == tab_id) else {
+        return;
+    };
+    let TabKind::ResultCompare(cmp) = &tab.kind else {
+        return;
+    };
     let left = cmp.left.clone();
     let right = cmp.right.clone();
     let mut sub_tab = cmp.sub_tab;
     let summary = compare_results(&left, &right);
 
     ui.column().w_fill().h_fill().gap(6).children(|ui| {
-        ui.row().w_fill().gap(8).px(8).py(4).items_center().children(|ui| {
-            ui.text(crate::i18n::tr("s0540")).font_bold();
-            ui.text(crate::i18n::tr_args("s0899", &[("arg0", &summary.left_rows), ("arg1", &summary.right_rows), ("arg2", &summary.changed_cells.len())]))
-                .text_sm().muted();
-            ui.spacer();
-            if ui.button(crate::i18n::tr("s0541")).small().clicked() {
-                wb.close_active_tab();
-            }
-        });
-        ui.tabs(&mut sub_tab, &[(0, crate::i18n::tr("s0542")), (1, crate::i18n::tr("s0543")), (2, crate::i18n::tr("s0544"))]);
+        ui.row()
+            .w_fill()
+            .gap(8)
+            .px(8)
+            .py(4)
+            .items_center()
+            .children(|ui| {
+                ui.text(crate::i18n::tr("s0540")).font_bold();
+                ui.text(crate::i18n::tr_args(
+                    "s0899",
+                    &[
+                        ("arg0", &summary.left_rows),
+                        ("arg1", &summary.right_rows),
+                        ("arg2", &summary.changed_cells.len()),
+                    ],
+                ))
+                .text_sm()
+                .muted();
+                ui.spacer();
+                if ui.button(crate::i18n::tr("s0541")).small().clicked() {
+                    wb.close_active_tab();
+                }
+            });
+        ui.tabs(
+            &mut sub_tab,
+            &[
+                (0, crate::i18n::tr("s0542")),
+                (1, crate::i18n::tr("s0543")),
+                (2, crate::i18n::tr("s0544")),
+            ],
+        );
         match sub_tab {
             0 => {
                 let i18n_col_s0545 = crate::i18n::tr("s0545");
@@ -85,46 +120,89 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                     + summary.column_removed.len()
                     + summary.added_rows
                     + summary.removed_rows;
-                ui.table(&cols, rows).h_fill().row_height(crate::ui::GRID_ROW_HEIGHT)
-                    .scrollbar_gutter().show(|row, i| {
+                ui.table(&cols, rows)
+                    .h_fill()
+                    .row_height(crate::ui::GRID_ROW_HEIGHT)
+                    .scrollbar_gutter()
+                    .show(|row, i| {
                         let mut offset = i;
                         if offset < summary.changed_cells.len() {
                             let (r, name, a, b) = &summary.changed_cells[offset];
-                            crate::ui::grid_cell(row, false, |ui| { ui.text((r + 1).to_string()).muted(); });
-                            crate::ui::grid_cell(row, false, |ui| { ui.text(name).mono(); });
-                            crate::ui::grid_cell(row, false, |ui| { ui.text(a.as_deref().unwrap_or("NULL").to_string()).mono(); });
-                            crate::ui::grid_cell(row, true, |ui| { ui.text(b.as_deref().unwrap_or("NULL").to_string()).mono(); });
+                            crate::ui::grid_cell(row, false, |ui| {
+                                ui.text((r + 1).to_string()).muted();
+                            });
+                            crate::ui::grid_cell(row, false, |ui| {
+                                ui.text(name).mono();
+                            });
+                            crate::ui::grid_cell(row, false, |ui| {
+                                ui.text(a.as_deref().unwrap_or("NULL").to_string()).mono();
+                            });
+                            crate::ui::grid_cell(row, true, |ui| {
+                                ui.text(b.as_deref().unwrap_or("NULL").to_string()).mono();
+                            });
                             return;
                         }
                         offset -= summary.changed_cells.len();
                         if offset < summary.column_added.len() {
                             let name = &summary.column_added[offset];
-                            crate::ui::grid_cell(row, false, |ui| { ui.text("—").muted(); });
-                            crate::ui::grid_cell(row, false, |ui| { ui.text(name).mono(); });
-                            crate::ui::grid_cell(row, false, |ui| { ui.text(crate::i18n::tr("s0547")).muted(); });
-                            crate::ui::grid_cell(row, true, |ui| { ui.text(crate::i18n::tr("s0548")).mono(); });
+                            crate::ui::grid_cell(row, false, |ui| {
+                                ui.text("—").muted();
+                            });
+                            crate::ui::grid_cell(row, false, |ui| {
+                                ui.text(name).mono();
+                            });
+                            crate::ui::grid_cell(row, false, |ui| {
+                                ui.text(crate::i18n::tr("s0547")).muted();
+                            });
+                            crate::ui::grid_cell(row, true, |ui| {
+                                ui.text(crate::i18n::tr("s0548")).mono();
+                            });
                             return;
                         }
                         offset -= summary.column_added.len();
                         if offset < summary.column_removed.len() {
                             let name = &summary.column_removed[offset];
-                            crate::ui::grid_cell(row, false, |ui| { ui.text("—").muted(); });
-                            crate::ui::grid_cell(row, false, |ui| { ui.text(name).mono(); });
-                            crate::ui::grid_cell(row, false, |ui| { ui.text(crate::i18n::tr("s0549")).mono(); });
-                            crate::ui::grid_cell(row, true, |ui| { ui.text(crate::i18n::tr("s0547")).muted(); });
+                            crate::ui::grid_cell(row, false, |ui| {
+                                ui.text("—").muted();
+                            });
+                            crate::ui::grid_cell(row, false, |ui| {
+                                ui.text(name).mono();
+                            });
+                            crate::ui::grid_cell(row, false, |ui| {
+                                ui.text(crate::i18n::tr("s0549")).mono();
+                            });
+                            crate::ui::grid_cell(row, true, |ui| {
+                                ui.text(crate::i18n::tr("s0547")).muted();
+                            });
                             return;
                         }
                         offset -= summary.column_removed.len();
                         let is_left = offset >= summary.added_rows;
-                        let r = if is_left { summary.left_rows - (offset - summary.added_rows + 1) } else { summary.right_rows - summary.added_rows + offset };
-                        crate::ui::grid_cell(row, false, |ui| { ui.text((r + 1).to_string()).muted(); });
-                        crate::ui::grid_cell(row, false, |ui| { ui.text(crate::i18n::tr("s0550")).muted(); });
-                        if is_left {
-                            crate::ui::grid_cell(row, false, |ui| { ui.text(crate::i18n::tr("s0551")).muted(); });
-                            crate::ui::grid_cell(row, true, |ui| { ui.text("").mono(); });
+                        let r = if is_left {
+                            summary.left_rows - (offset - summary.added_rows + 1)
                         } else {
-                            crate::ui::grid_cell(row, false, |ui| { ui.text("").mono(); });
-                            crate::ui::grid_cell(row, true, |ui| { ui.text(crate::i18n::tr("s0552")).muted(); });
+                            summary.right_rows - summary.added_rows + offset
+                        };
+                        crate::ui::grid_cell(row, false, |ui| {
+                            ui.text((r + 1).to_string()).muted();
+                        });
+                        crate::ui::grid_cell(row, false, |ui| {
+                            ui.text(crate::i18n::tr("s0550")).muted();
+                        });
+                        if is_left {
+                            crate::ui::grid_cell(row, false, |ui| {
+                                ui.text(crate::i18n::tr("s0551")).muted();
+                            });
+                            crate::ui::grid_cell(row, true, |ui| {
+                                ui.text("").mono();
+                            });
+                        } else {
+                            crate::ui::grid_cell(row, false, |ui| {
+                                ui.text("").mono();
+                            });
+                            crate::ui::grid_cell(row, true, |ui| {
+                                ui.text(crate::i18n::tr("s0552")).muted();
+                            });
                         }
                     });
                 if rows == 0 {
@@ -142,10 +220,10 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         }
     });
 
-    if let Some(t) = wb.tabs.iter_mut().find(|t| t.id == tab_id) {
-        if let TabKind::ResultCompare(c) = &mut t.kind {
-            c.sub_tab = sub_tab;
-        }
+    if let Some(t) = wb.tabs.iter_mut().find(|t| t.id == tab_id)
+        && let TabKind::ResultCompare(c) = &mut t.kind
+    {
+        c.sub_tab = sub_tab;
     }
 }
 
@@ -161,8 +239,14 @@ mod tests {
             result: QueryResult {
                 statements: vec![ResultSetBlock {
                     columns: vec![
-                        ColumnMeta { name: "id".into(), ..Default::default() },
-                        ColumnMeta { name: "name".into(), ..Default::default() },
+                        ColumnMeta {
+                            name: "id".into(),
+                            ..Default::default()
+                        },
+                        ColumnMeta {
+                            name: "name".into(),
+                            ..Default::default()
+                        },
                     ],
                     rows,
                     ..Default::default()
@@ -175,10 +259,13 @@ mod tests {
     #[test]
     fn compares_cells_and_row_count() {
         let l = pinned(vec![vec![Some("1".into()), Some("a".into())]], "select 1");
-        let r = pinned(vec![
-            vec![Some("1".into()), Some("b".into())],
-            vec![Some("2".into()), Some("c".into())],
-        ], "select 2");
+        let r = pinned(
+            vec![
+                vec![Some("1".into()), Some("b".into())],
+                vec![Some("2".into()), Some("c".into())],
+            ],
+            "select 2",
+        );
         let s = compare_results(&l, &r);
         assert_eq!(s.changed_cells.len(), 1);
         assert_eq!(s.changed_cells[0].1, "name");

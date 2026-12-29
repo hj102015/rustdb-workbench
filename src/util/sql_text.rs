@@ -3,6 +3,10 @@
 //! 只读判定规范与 Java `Session.isSelectOnly` 保持一致，由 `tests/bridge_e2e.rs`
 //! 的跨语言一致性测试守护：
 //! - 词法：`'`、`"`、`` ` ``、`[...]` 为引用；`--`、`#`、`/* */` 为注释。
+//! - `#` **只在 MySQL / MariaDB 是行注释**：PostgreSQL 里它是按位异或运算符，SQL Server 里
+//!   `#tmp` 是临时表名。因此只有方言为 `mysql` 时才把 `#` 当注释；其余方言（含未知的
+//!   `generic`）一律当普通代码——这个方向是保守的：扫描器会看到更多关键字，绝不会更少。
+//!   没有方言信息的入口同样走保守默认。
 //! - MySQL / MariaDB 的可执行注释 `/*! ... */`、`/*M! ... */` 按代码处理，否则
 //!   `/*!50000 DELETE FROM t */` 会被当成空语句放行。
 //! - `--` 只有后面跟空白、控制字符或文件结尾才算注释（MySQL 规则）；`--x` 按代码处理，
@@ -70,18 +74,27 @@ fn block_comment_end(chars: &[char], from: usize) -> usize {
     chars.len()
 }
 
-/// `#` always starts a comment; `--` only does when followed by whitespace, a control
-/// character or the end of input (the MySQL rule). Everything else is code, so a dialect
-/// that treats `--x` as a comment only makes the guard see extra keywords.
-fn line_comment_start(chars: &[char], i: usize) -> bool {
+/// `#` starts a comment only when `hash_is_comment` is set (MySQL / MariaDB); `--` only does
+/// when followed by whitespace, a control character or the end of input (the MySQL rule).
+/// Everything else is code, so a dialect that treats `--x` as a comment only makes the guard
+/// see extra keywords.
+fn line_comment_start(chars: &[char], i: usize, hash_is_comment: bool) -> bool {
     match chars.get(i) {
-        Some('#') => true,
+        Some('#') => hash_is_comment,
         Some('-') if chars.get(i + 1) == Some(&'-') => match chars.get(i + 2) {
             None => true,
             Some(c) => c.is_whitespace() || c.is_control(),
         },
         _ => false,
     }
+}
+
+/// `#` is a line comment **iff** the dialect is `mysql` (Java `D_MYSQL`). Every other dialect,
+/// including the unknown `generic` one, treats `#` as ordinary code: PostgreSQL uses it as the
+/// bitwise XOR operator and SQL Server as a temporary-table prefix, so swallowing the rest of
+/// the line would hide a `; DROP TABLE t` behind it.
+fn hash_is_comment_for(dialect: &str) -> bool {
+    dialect == "mysql"
 }
 
 /// Index just past the quoted run starting at `i` (`'...'`, `"..."`, `` `...` ``, `[...]`).
@@ -125,7 +138,11 @@ fn delimiter_directive(chars: &[char], i: usize) -> Option<(String, usize)> {
     while j < chars.len() && chars[j] != '\n' && chars[j] != '\r' {
         j += 1;
     }
-    let delim: String = chars[start..j].iter().collect::<String>().trim().to_string();
+    let delim: String = chars[start..j]
+        .iter()
+        .collect::<String>()
+        .trim()
+        .to_string();
     if delim.is_empty() {
         return None;
     }
@@ -136,26 +153,32 @@ fn delimiter_directive(chars: &[char], i: usize) -> Option<(String, usize)> {
 }
 
 fn starts_with_str(chars: &[char], i: usize, s: &str) -> bool {
-    let mut j = i;
-    for c in s.chars() {
-        if chars.get(j) != Some(&c) {
-            return false;
-        }
-        j += 1;
-    }
-    true
+    s.chars()
+        .enumerate()
+        .all(|(offset, c)| chars.get(i + offset) == Some(&c))
 }
 
 /// Strip SQL comments while respecting quoted strings, identifiers and `$tag$` bodies.
 /// MySQL executable comments are kept verbatim so the server still sees what the user wrote.
+///
+/// Conservative default: `#` is code, because no dialect is known here.
 pub fn strip_comments(sql: &str) -> String {
+    strip_comments_with(sql, false)
+}
+
+/// Same as [`strip_comments`], but `#` is a line comment only for the `mysql` dialect.
+pub fn strip_comments_for_dialect(sql: &str, dialect: &str) -> String {
+    strip_comments_with(sql, hash_is_comment_for(dialect))
+}
+
+fn strip_comments_with(sql: &str, hash_is_comment: bool) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len());
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
-        if line_comment_start(&chars, i) {
+        if line_comment_start(&chars, i, hash_is_comment) {
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
@@ -176,14 +199,13 @@ pub fn strip_comments(sql: &str) -> String {
         }
         // A dollar-quoted body is a PostgreSQL string literal: keep it verbatim so that
         // `--` or `;` inside a function body is never mistaken for a comment or boundary.
-        if c == '$' {
-            if let Some((tag, after)) = dollar_tag(&chars, i) {
-                if let Some(end) = find_tag_end(&chars, after, &tag) {
-                    out.extend(&chars[i..end]);
-                    i = end;
-                    continue;
-                }
-            }
+        if c == '$'
+            && let Some((tag, after)) = dollar_tag(&chars, i)
+            && let Some(end) = find_tag_end(&chars, after, &tag)
+        {
+            out.extend(&chars[i..end]);
+            i = end;
+            continue;
         }
         if c == '[' || c == '\'' || c == '"' || c == '`' {
             let end = skip_quoted(&chars, i);
@@ -197,21 +219,22 @@ pub fn strip_comments(sql: &str) -> String {
     out
 }
 
+/// Conservative default: `#` is code, because no dialect is known here.
 pub fn first_keyword(sql: &str) -> String {
-    keywords(sql).into_iter().next().unwrap_or_default()
+    keywords(sql, false).into_iter().next().unwrap_or_default()
 }
 
 /// Alphabetic keywords of a statement, skipping string literals, quoted identifiers,
 /// `$tag$` bodies and comments. Used for the read-only / dangerous checks so that a
 /// keyword inside `'...'` never changes the verdict.
-fn keywords(sql: &str) -> Vec<String> {
+fn keywords(sql: &str, hash_is_comment: bool) -> Vec<String> {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
-        if line_comment_start(&chars, i) {
+        if line_comment_start(&chars, i, hash_is_comment) {
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
@@ -227,13 +250,12 @@ fn keywords(sql: &str) -> Vec<String> {
             i = block_comment_end(&chars, i + 2);
             continue;
         }
-        if c == '$' {
-            if let Some((tag, after)) = dollar_tag(&chars, i) {
-                if let Some(end) = find_tag_end(&chars, after, &tag) {
-                    i = end;
-                    continue;
-                }
-            }
+        if c == '$'
+            && let Some((tag, after)) = dollar_tag(&chars, i)
+            && let Some(end) = find_tag_end(&chars, after, &tag)
+        {
+            i = end;
+            continue;
         }
         if c == '[' || c == '\'' || c == '"' || c == '`' {
             i = skip_quoted(&chars, i);
@@ -256,10 +278,35 @@ fn keywords(sql: &str) -> Vec<String> {
 }
 
 const WRITE_KEYWORDS: &[&str] = &[
-    "INSERT", "UPDATE", "DELETE", "MERGE", "UPSERT", "REPLACE", "CREATE", "DROP", "ALTER",
-    "TRUNCATE", "RENAME", "GRANT", "REVOKE", "CALL", "EXEC", "EXECUTE", "DO", "LOCK",
-    "VACUUM", "REINDEX", "ATTACH", "DETACH", "LOAD", "COPY", "SET", "BEGIN", "COMMIT",
-    "ROLLBACK", "SAVEPOINT",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "MERGE",
+    "UPSERT",
+    "REPLACE",
+    "CREATE",
+    "DROP",
+    "ALTER",
+    "TRUNCATE",
+    "RENAME",
+    "GRANT",
+    "REVOKE",
+    "CALL",
+    "EXEC",
+    "EXECUTE",
+    "DO",
+    "LOCK",
+    "VACUUM",
+    "REINDEX",
+    "ATTACH",
+    "DETACH",
+    "LOAD",
+    "COPY",
+    "SET",
+    "BEGIN",
+    "COMMIT",
+    "ROLLBACK",
+    "SAVEPOINT",
 ];
 
 fn is_write_keyword(word: &str) -> bool {
@@ -269,16 +316,14 @@ fn is_write_keyword(word: &str) -> bool {
 /// Whether a single statement only reads. `WITH` may end in a write on PostgreSQL,
 /// `SELECT ... INTO` creates a table, `FOR UPDATE` locks rows, and
 /// `EXPLAIN ANALYZE` actually executes the statement, so all need a closer look.
-fn statement_is_readonly(stmt: &str) -> bool {
-    let words = keywords(stmt);
+fn statement_is_readonly(stmt: &str, hash_is_comment: bool) -> bool {
+    let words = keywords(stmt, hash_is_comment);
     let Some(first) = words.first().map(String::as_str) else {
         return true;
     };
     match first {
         "EXPLAIN" => !words.iter().any(|w| w == "ANALYZE" || w == "ANALYSE"),
-        "WITH" | "SELECT" => !words
-            .iter()
-            .any(|w| w == "INTO" || is_write_keyword(w)),
+        "WITH" | "SELECT" => !words.iter().any(|w| w == "INTO" || is_write_keyword(w)),
         "SHOW" | "DESCRIBE" | "DESC" | "PRAGMA" | "VALUES" => true,
         _ => false,
     }
@@ -286,33 +331,74 @@ fn statement_is_readonly(stmt: &str) -> bool {
 
 /// Every statement in the script must be read-only; a trailing `; DROP ...`
 /// must not slip through on the strength of the first keyword.
+///
+/// Conservative default (no dialect known): `#` is ordinary code.
 pub fn sql_is_readonly(sql: &str) -> bool {
-    split_statements(sql)
+    sql_is_readonly_with(sql, false)
+}
+
+/// Dialect-aware read-only guard: `#` starts a line comment only for the `mysql` dialect.
+/// Any other dialect (including the unknown `generic` one) sees `#` as code, so a
+/// `SELECT 1 # 1; DROP TABLE t` on PostgreSQL / SQL Server can no longer hide its second
+/// statement behind a comment that dialect does not have.
+pub fn sql_is_readonly_for_dialect(sql: &str, dialect: &str) -> bool {
+    sql_is_readonly_with(sql, hash_is_comment_for(dialect))
+}
+
+fn sql_is_readonly_with(sql: &str, hash_is_comment: bool) -> bool {
+    split_statements_with(sql, hash_is_comment)
         .iter()
-        .all(|stmt| statement_is_readonly(stmt))
+        .all(|stmt| statement_is_readonly(stmt, hash_is_comment))
 }
 
 /// Dangerous operations that deserve a confirmation dialog on production connections.
+///
+/// Conservative default (no dialect known): `#` is ordinary code.
 pub fn sql_is_dangerous(sql: &str) -> bool {
-    split_statements(sql).iter().any(|stmt| {
-        let words = keywords(stmt);
-        match words.first().map(String::as_str) {
-            Some("DROP" | "TRUNCATE" | "ALTER" | "DELETE" | "UPDATE" | "GRANT" | "REVOKE"
-            | "REPLACE" | "MERGE" | "UPSERT") => true,
-            Some("WITH") => words.iter().any(|w| is_write_keyword(w)),
-            // `EXPLAIN ANALYZE` really runs the statement, so a write behind it is dangerous.
-            Some("EXPLAIN") => {
-                words.iter().any(|w| w == "ANALYZE" || w == "ANALYSE")
-                    && words.iter().any(|w| is_write_keyword(w))
+    sql_is_dangerous_with(sql, false)
+}
+
+/// Dialect-aware variant of [`sql_is_dangerous`]; `#` is a comment only for `mysql`.
+pub fn sql_is_dangerous_for_dialect(sql: &str, dialect: &str) -> bool {
+    sql_is_dangerous_with(sql, hash_is_comment_for(dialect))
+}
+
+fn sql_is_dangerous_with(sql: &str, hash_is_comment: bool) -> bool {
+    split_statements_with(sql, hash_is_comment)
+        .iter()
+        .any(|stmt| {
+            let words = keywords(stmt, hash_is_comment);
+            match words.first().map(String::as_str) {
+                Some(
+                    "DROP" | "TRUNCATE" | "ALTER" | "DELETE" | "UPDATE" | "GRANT" | "REVOKE"
+                    | "REPLACE" | "MERGE" | "UPSERT",
+                ) => true,
+                Some("WITH") => words.iter().any(|w| is_write_keyword(w)),
+                // `EXPLAIN ANALYZE` really runs the statement, so a write behind it is dangerous.
+                Some("EXPLAIN") => {
+                    words.iter().any(|w| w == "ANALYZE" || w == "ANALYSE")
+                        && words.iter().any(|w| is_write_keyword(w))
+                }
+                _ => false,
             }
-            _ => false,
-        }
-    })
+        })
 }
 
 /// Split a SQL script into statements, respecting quotes, `$tag$` bodies, comments and
 /// MySQL `DELIMITER` directives.
+///
+/// Conservative default (no dialect known): `#` is ordinary code. Editor helpers that only
+/// need "the statement under the caret" keep this signature so their behaviour is unchanged.
 pub fn split_statements(sql: &str) -> Vec<String> {
+    split_statements_with(sql, false)
+}
+
+/// Dialect-aware variant of [`split_statements`]; `#` is a comment only for `mysql`.
+pub fn split_statements_for_dialect(sql: &str, dialect: &str) -> Vec<String> {
+    split_statements_with(sql, hash_is_comment_for(dialect))
+}
+
+fn split_statements_with(sql: &str, hash_is_comment: bool) -> Vec<String> {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -335,7 +421,7 @@ pub fn split_statements(sql: &str) -> Vec<String> {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
         line_start = false;
-        if line_comment_start(&chars, i) {
+        if line_comment_start(&chars, i, hash_is_comment) {
             while i < chars.len() && chars[i] != '\n' {
                 cur.push(chars[i]);
                 i += 1;
@@ -352,14 +438,14 @@ pub fn split_statements(sql: &str) -> Vec<String> {
         }
         // `$tag$` is a literal only while the current separator does not itself start with
         // `$`; in a `DELIMITER $$` script the same characters are statement boundaries.
-        if c == '$' && !delimiter.starts_with('$') {
-            if let Some((tag, after)) = dollar_tag(&chars, i) {
-                if let Some(end) = find_tag_end(&chars, after, &tag) {
-                    cur.extend(&chars[i..end]);
-                    i = end;
-                    continue;
-                }
-            }
+        if c == '$'
+            && !delimiter.starts_with('$')
+            && let Some((tag, after)) = dollar_tag(&chars, i)
+            && let Some(end) = find_tag_end(&chars, after, &tag)
+        {
+            cur.extend(&chars[i..end]);
+            i = end;
+            continue;
         }
         if c == '[' || c == '\'' || c == '"' || c == '`' {
             let end = skip_quoted(&chars, i);
@@ -369,7 +455,9 @@ pub fn split_statements(sql: &str) -> Vec<String> {
         }
         if starts_with_str(&chars, i, &delimiter) {
             i += delimiter.chars().count();
-            let piece = strip_comments(&cur).trim().to_string();
+            let piece = strip_comments_with(&cur, hash_is_comment)
+                .trim()
+                .to_string();
             if !piece.is_empty() {
                 out.push(piece);
             }
@@ -383,7 +471,9 @@ pub fn split_statements(sql: &str) -> Vec<String> {
             line_start = true;
         }
     }
-    let piece = strip_comments(&cur).trim().to_string();
+    let piece = strip_comments_with(&cur, hash_is_comment)
+        .trim()
+        .to_string();
     if !piece.is_empty() {
         out.push(piece);
     }
@@ -421,12 +511,63 @@ pub fn statement_at(sql: &str, range: std::ops::Range<usize>) -> String {
 /// Basic SQL keyword uppercasing for selected SQL.
 pub fn format_sql(sql: &str) -> String {
     const KEYWORDS: &[&str] = &[
-        "select", "from", "where", "group", "by", "order", "having", "limit", "offset",
-        "insert", "into", "values", "update", "set", "delete", "create", "table", "view",
-        "alter", "drop", "join", "left", "right", "inner", "outer", "on", "as", "and", "or",
-        "not", "null", "distinct", "count", "sum", "avg", "min", "max", "asc", "desc",
-        "primary", "key", "foreign", "references", "default", "unique", "index", "begin",
-        "commit", "rollback", "with", "union", "all", "case", "when", "then", "else", "end",
+        "select",
+        "from",
+        "where",
+        "group",
+        "by",
+        "order",
+        "having",
+        "limit",
+        "offset",
+        "insert",
+        "into",
+        "values",
+        "update",
+        "set",
+        "delete",
+        "create",
+        "table",
+        "view",
+        "alter",
+        "drop",
+        "join",
+        "left",
+        "right",
+        "inner",
+        "outer",
+        "on",
+        "as",
+        "and",
+        "or",
+        "not",
+        "null",
+        "distinct",
+        "count",
+        "sum",
+        "avg",
+        "min",
+        "max",
+        "asc",
+        "desc",
+        "primary",
+        "key",
+        "foreign",
+        "references",
+        "default",
+        "unique",
+        "index",
+        "begin",
+        "commit",
+        "rollback",
+        "with",
+        "union",
+        "all",
+        "case",
+        "when",
+        "then",
+        "else",
+        "end",
     ];
     let mut out = String::with_capacity(sql.len());
     let mut chars = sql.chars().peekable();

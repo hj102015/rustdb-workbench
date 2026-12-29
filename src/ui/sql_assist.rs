@@ -8,30 +8,177 @@ use crate::app::Workbench;
 
 /// Words highlighted as SQL keywords.
 const KEYWORDS: &[&str] = &[
-    "add", "all", "alter", "analyze", "and", "any", "as", "asc", "begin", "between", "by",
-    "cascade", "case", "cast", "check", "collate", "column", "commit", "constraint", "create",
-    "cross", "current", "current_date", "current_time", "current_timestamp", "database",
-    "default", "delete", "desc", "describe", "distinct", "drop", "else", "end", "except",
-    "exists", "explain", "fetch", "first", "for", "foreign", "from", "full", "group", "having",
-    "if", "in", "index", "inner", "insert", "intersect", "into", "is", "join", "key", "last",
-    "left", "like", "limit", "natural", "not", "null", "nulls", "offset", "on", "only", "or",
-    "order", "outer", "over", "partition", "primary", "references", "rename", "replace",
-    "returning", "revoke", "right", "rollback", "row", "rows", "savepoint", "schema", "select",
-    "set", "show", "table", "tablespace", "then", "to", "transaction", "trigger", "truncate",
-    "union", "unique", "update", "use", "using", "values", "view", "when", "where", "window",
+    "add",
+    "all",
+    "alter",
+    "analyze",
+    "and",
+    "any",
+    "as",
+    "asc",
+    "begin",
+    "between",
+    "by",
+    "cascade",
+    "case",
+    "cast",
+    "check",
+    "collate",
+    "column",
+    "commit",
+    "constraint",
+    "create",
+    "cross",
+    "current",
+    "current_date",
+    "current_time",
+    "current_timestamp",
+    "database",
+    "default",
+    "delete",
+    "desc",
+    "describe",
+    "distinct",
+    "drop",
+    "else",
+    "end",
+    "except",
+    "exists",
+    "explain",
+    "fetch",
+    "first",
+    "for",
+    "foreign",
+    "from",
+    "full",
+    "group",
+    "having",
+    "if",
+    "in",
+    "index",
+    "inner",
+    "insert",
+    "intersect",
+    "into",
+    "is",
+    "join",
+    "key",
+    "last",
+    "left",
+    "like",
+    "limit",
+    "natural",
+    "not",
+    "null",
+    "nulls",
+    "offset",
+    "on",
+    "only",
+    "or",
+    "order",
+    "outer",
+    "over",
+    "partition",
+    "primary",
+    "references",
+    "rename",
+    "replace",
+    "returning",
+    "revoke",
+    "right",
+    "rollback",
+    "row",
+    "rows",
+    "savepoint",
+    "schema",
+    "select",
+    "set",
+    "show",
+    "table",
+    "tablespace",
+    "then",
+    "to",
+    "transaction",
+    "trigger",
+    "truncate",
+    "union",
+    "unique",
+    "update",
+    "use",
+    "using",
+    "values",
+    "view",
+    "when",
+    "where",
+    "window",
     "with",
 ];
 
 /// Common functions offered by completion (and highlighted).
 const FUNCTIONS: &[&str] = &[
-    "abs", "avg", "cast", "ceil", "coalesce", "concat", "convert", "count", "current_database",
-    "current_schema", "current_user", "date_add", "date_part", "date_trunc", "datediff", "floor",
-    "format", "greatest", "ifnull", "initcap", "instr", "json_agg", "json_build_object", "lag",
-    "last_day", "lead", "least", "length", "lower", "lpad", "ltrim", "max", "md5", "min",
-    "now", "nvl", "nullif", "position", "random", "rank", "regexp_replace", "replace", "round",
-    "row_number", "rpad", "rtrim", "split_part", "sqrt", "string_agg", "strpos", "substr",
-    "substring", "sum", "sysdate", "to_char", "to_date", "to_number", "to_timestamp", "translate",
-    "trim", "trunc", "upper", "uuid",
+    "abs",
+    "avg",
+    "cast",
+    "ceil",
+    "coalesce",
+    "concat",
+    "convert",
+    "count",
+    "current_database",
+    "current_schema",
+    "current_user",
+    "date_add",
+    "date_part",
+    "date_trunc",
+    "datediff",
+    "floor",
+    "format",
+    "greatest",
+    "ifnull",
+    "initcap",
+    "instr",
+    "json_agg",
+    "json_build_object",
+    "lag",
+    "last_day",
+    "lead",
+    "least",
+    "length",
+    "lower",
+    "lpad",
+    "ltrim",
+    "max",
+    "md5",
+    "min",
+    "now",
+    "nvl",
+    "nullif",
+    "position",
+    "random",
+    "rank",
+    "regexp_replace",
+    "replace",
+    "round",
+    "row_number",
+    "rpad",
+    "rtrim",
+    "split_part",
+    "sqrt",
+    "string_agg",
+    "strpos",
+    "substr",
+    "substring",
+    "sum",
+    "sysdate",
+    "to_char",
+    "to_date",
+    "to_number",
+    "to_timestamp",
+    "translate",
+    "trim",
+    "trunc",
+    "upper",
+    "uuid",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,7 +370,10 @@ fn tokenize(sql: &str) -> Vec<(Token, Range<usize>)> {
         if b.is_ascii_alphabetic() || b == b'_' || b >= 0x80 {
             let start = i;
             while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$' || bytes[i] >= 0x80)
+                && (bytes[i].is_ascii_alphanumeric()
+                    || bytes[i] == b'_'
+                    || bytes[i] == b'$'
+                    || bytes[i] >= 0x80)
             {
                 i += 1;
             }
@@ -252,9 +402,9 @@ fn tokenize(sql: &str) -> Vec<(Token, Range<usize>)> {
 /// Whether `caret` sits inside a string literal or a comment, where completion would be noise.
 pub fn in_literal_or_comment(sql: &str, caret: usize) -> bool {
     let caret = caret.min(sql.len());
-    tokenize(sql)
-        .into_iter()
-        .any(|(kind, range)| matches!(kind, Token::String | Token::Comment) && range.start < caret && caret < range.end)
+    tokenize(sql).into_iter().any(|(kind, range)| {
+        matches!(kind, Token::String | Token::Comment) && range.start < caret && caret < range.end
+    })
 }
 
 /// The word being completed at `caret`: its start byte and typed prefix, plus a
@@ -324,7 +474,10 @@ fn words(sql: &str) -> Vec<(String, usize, usize)> {
         if b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80 {
             let start = i;
             while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$' || bytes[i] >= 0x80)
+                && (bytes[i].is_ascii_alphanumeric()
+                    || bytes[i] == b'_'
+                    || bytes[i] == b'$'
+                    || bytes[i] >= 0x80)
             {
                 i += 1;
             }
@@ -343,9 +496,28 @@ fn words(sql: &str) -> Vec<(String, usize, usize)> {
 /// `(table, alias)` pairs referenced by FROM / JOIN in `sql`.
 pub fn referenced_tables(sql: &str) -> Vec<(String, Option<String>)> {
     const CLAUSE_END: &[&str] = &[
-        "where", "group", "order", "limit", "having", "union", "join", "left", "right", "inner",
-        "outer", "full", "cross", "on", "using", "set", "values", "returning", "offset", "fetch",
-        "for", "window",
+        "where",
+        "group",
+        "order",
+        "limit",
+        "having",
+        "union",
+        "join",
+        "left",
+        "right",
+        "inner",
+        "outer",
+        "full",
+        "cross",
+        "on",
+        "using",
+        "set",
+        "values",
+        "returning",
+        "offset",
+        "fetch",
+        "for",
+        "window",
     ];
     let words = words(sql);
     let mut out: Vec<(String, Option<String>)> = Vec::new();
@@ -419,7 +591,11 @@ pub fn suggestions(
 
     if let Some(qualifier) = &ctx.qualifier {
         let qualifier = qualifier.to_ascii_lowercase();
-        let tail = qualifier.rsplit('.').next().unwrap_or(&qualifier).to_string();
+        let tail = qualifier
+            .rsplit('.')
+            .next()
+            .unwrap_or(&qualifier)
+            .to_string();
         let resolved = referenced_tables(sql)
             .into_iter()
             .find(|(table, alias)| {
@@ -457,7 +633,7 @@ pub fn suggestions(
                     text: keyword.to_uppercase(),
                     insert: keyword.to_uppercase(),
                     kind: Kind::Keyword,
-                    detail: crate::i18n::tr("s0664").into(),
+                    detail: crate::i18n::tr("s0664"),
                     caret_from_end: 0,
                 },
             ));
@@ -469,7 +645,7 @@ pub fn suggestions(
                     text: format!("{}()", function.to_uppercase()),
                     insert: format!("{}(", function.to_uppercase()),
                     kind: Kind::Function,
-                    detail: crate::i18n::tr("s0665").into(),
+                    detail: crate::i18n::tr("s0665"),
                     caret_from_end: 0,
                 },
             ));
@@ -482,7 +658,7 @@ pub fn suggestions(
                         text: table.clone(),
                         insert: table.clone(),
                         kind: Kind::Table,
-                        detail: schema.clone().unwrap_or_else(|| crate::i18n::tr("s0667").into()),
+                        detail: schema.clone().unwrap_or_else(|| crate::i18n::tr("s0667")),
                         caret_from_end: 0,
                     },
                 ));
@@ -504,8 +680,7 @@ pub fn suggestions(
             }
         }
         for snippet in &wb.snippets {
-            let rank = matches(&snippet.prefix, prefix)
-                .or_else(|| matches(&snippet.title, prefix));
+            let rank = matches(&snippet.prefix, prefix).or_else(|| matches(&snippet.title, prefix));
             if let Some(rank) = rank {
                 let (body, caret) = crate::snippets::expand(&snippet.body);
                 let caret_from_end = caret.map(|c| body.len().saturating_sub(c)).unwrap_or(0);
@@ -542,15 +717,15 @@ pub fn suggestions(
             }
         }
         for (table, _) in &tables {
-            if !wb.column_cache.contains_key(table) {
-                if let Some(conn) = conn_id {
-                    wb.request_completion_columns(conn, table);
-                }
+            if !wb.column_cache.contains_key(table)
+                && let Some(conn) = conn_id
+            {
+                wb.request_completion_columns(conn, table);
             }
         }
     }
 
-    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.sort_by_key(|a| a.0);
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for (_, item) in found {
@@ -565,13 +740,7 @@ pub fn suggestions(
 }
 
 /// Replaces the word at the caret with `item` and leaves the caret in a useful spot.
-pub fn apply_choice(
-    ui: &mut Ui<'_>,
-    input: &Response,
-    sql: &str,
-    caret: usize,
-    item: &Suggestion,
-) {
+pub fn apply_choice(ui: &mut Ui<'_>, input: &Response, sql: &str, caret: usize, item: &Suggestion) {
     let ctx = context(sql, caret);
     let end = caret.min(sql.len());
     ui.replace_text(input, ctx.start..end, &item.insert);
@@ -584,7 +753,7 @@ fn keywords(prefix: &str) -> Vec<(usize, &'static str)> {
         .iter()
         .filter_map(|k| matches(k, prefix).map(|rank| (rank, *k)))
         .collect();
-    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.sort_by_key(|a| a.0);
     out
 }
 
@@ -593,7 +762,7 @@ fn functions(prefix: &str) -> Vec<(usize, &'static str)> {
         .iter()
         .filter_map(|f| matches(f, prefix).map(|rank| (rank + 1, *f)))
         .collect();
-    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.sort_by_key(|a| a.0);
     out
 }
 
@@ -615,11 +784,31 @@ mod tests {
     fn highlights_keywords_strings_numbers_and_comments() {
         let sql = "SELECT id, 'a''b' FROM t -- note\nWHERE n = 42";
         let kinds = tokenize(sql);
-        assert!(kinds.iter().any(|(k, r)| *k == Token::Keyword && &sql[r.clone()] == "SELECT"));
-        assert!(kinds.iter().any(|(k, r)| *k == Token::Keyword && &sql[r.clone()] == "WHERE"));
-        assert!(kinds.iter().any(|(k, r)| *k == Token::String && &sql[r.clone()] == "'a''b'"));
-        assert!(kinds.iter().any(|(k, r)| *k == Token::Number && &sql[r.clone()] == "42"));
-        assert!(kinds.iter().any(|(k, r)| *k == Token::Comment && &sql[r.clone()] == "-- note"));
+        assert!(
+            kinds
+                .iter()
+                .any(|(k, r)| *k == Token::Keyword && &sql[r.clone()] == "SELECT")
+        );
+        assert!(
+            kinds
+                .iter()
+                .any(|(k, r)| *k == Token::Keyword && &sql[r.clone()] == "WHERE")
+        );
+        assert!(
+            kinds
+                .iter()
+                .any(|(k, r)| *k == Token::String && &sql[r.clone()] == "'a''b'")
+        );
+        assert!(
+            kinds
+                .iter()
+                .any(|(k, r)| *k == Token::Number && &sql[r.clone()] == "42")
+        );
+        assert!(
+            kinds
+                .iter()
+                .any(|(k, r)| *k == Token::Comment && &sql[r.clone()] == "-- note")
+        );
     }
 
     #[test]

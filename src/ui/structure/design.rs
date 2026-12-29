@@ -1,9 +1,12 @@
 //! 表设计器的类型映射与 ALTER 语句生成。
 
-
 use crate::model::{ColumnEditMode, ColumnEditor};
 use crate::util::{self};
-pub(super) fn qualified_name(catalog: &Option<String>, schema: &Option<String>, table: &str) -> String {
+pub(super) fn qualified_name(
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &str,
+) -> String {
     match (catalog, schema) {
         (Some(c), Some(s)) => format!("{c}.{s}.{table}"),
         (None, Some(s)) => format!("{s}.{table}"),
@@ -38,15 +41,49 @@ pub(super) const CUSTOM_TYPE: &str = "自定义…";
 pub fn type_options(mysql: bool, current: Option<&str>) -> Vec<(usize, String)> {
     let names: &[&str] = if mysql {
         &[
-            "BIGINT", "INT", "SMALLINT", "TINYINT", "DECIMAL(10,2)", "DOUBLE", "FLOAT",
-            "VARCHAR(64)", "VARCHAR(128)", "VARCHAR(255)", "CHAR(36)", "TEXT", "LONGTEXT",
-            "DATE", "DATETIME", "TIMESTAMP", "TIME", "BOOLEAN", "JSON", "BLOB", CUSTOM_TYPE,
+            "BIGINT",
+            "INT",
+            "SMALLINT",
+            "TINYINT",
+            "DECIMAL(10,2)",
+            "DOUBLE",
+            "FLOAT",
+            "VARCHAR(64)",
+            "VARCHAR(128)",
+            "VARCHAR(255)",
+            "CHAR(36)",
+            "TEXT",
+            "LONGTEXT",
+            "DATE",
+            "DATETIME",
+            "TIMESTAMP",
+            "TIME",
+            "BOOLEAN",
+            "JSON",
+            "BLOB",
+            CUSTOM_TYPE,
         ]
     } else {
         &[
-            "BIGINT", "INTEGER", "SMALLINT", "NUMERIC(10,2)", "DOUBLE PRECISION", "REAL",
-            "VARCHAR(64)", "VARCHAR(128)", "VARCHAR(255)", "TEXT", "DATE", "TIMESTAMP",
-            "TIMESTAMPTZ", "TIME", "BOOLEAN", "JSONB", "BYTEA", "UUID", CUSTOM_TYPE,
+            "BIGINT",
+            "INTEGER",
+            "SMALLINT",
+            "NUMERIC(10,2)",
+            "DOUBLE PRECISION",
+            "REAL",
+            "VARCHAR(64)",
+            "VARCHAR(128)",
+            "VARCHAR(255)",
+            "TEXT",
+            "DATE",
+            "TIMESTAMP",
+            "TIMESTAMPTZ",
+            "TIME",
+            "BOOLEAN",
+            "JSONB",
+            "BYTEA",
+            "UUID",
+            CUSTOM_TYPE,
         ]
     };
     let mut out: Vec<String> = names.iter().map(|n| (*n).to_string()).collect();
@@ -56,7 +93,7 @@ pub fn type_options(mysql: bool, current: Option<&str>) -> Vec<(usize, String)> 
         let custom_at = out.len() - 1;
         out.insert(custom_at, cur.to_string());
     }
-    out.into_iter().enumerate().map(|(i, n)| (i, n)).collect()
+    out.into_iter().enumerate().collect()
 }
 
 pub(super) fn type_index_for(name: &str, options: &[(usize, String)]) -> usize {
@@ -107,7 +144,14 @@ pub fn build_design_changes(
     let mut stmts = Vec::new();
     for old in original {
         if !current.iter().any(|c| same_column(c, old)) {
-            stmts.push(util::alter_drop_column(dialect, catalog, schema, table, quote, old.name.trim()));
+            stmts.push(util::alter_drop_column(
+                dialect,
+                catalog,
+                schema,
+                table,
+                quote,
+                old.name.trim(),
+            ));
         }
     }
     for new in current {
@@ -115,11 +159,15 @@ pub fn build_design_changes(
             continue;
         }
         if !original.iter().any(|o| same_column(o, new)) {
-            stmts.push(util::alter_add_column(dialect, catalog, schema, table, quote, new));
+            stmts.push(util::alter_add_column(
+                dialect, catalog, schema, table, quote, new,
+            ));
         } else if let Some(old) = original.iter().find(|o| same_column(o, new))
             && !same_definition(old, new)
         {
-            stmts.push(util::alter_modify_column(dialect, catalog, schema, table, quote, new));
+            stmts.push(util::alter_modify_column(
+                dialect, catalog, schema, table, quote, new,
+            ));
         }
     }
     let old_pk: Vec<String> = original

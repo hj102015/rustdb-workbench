@@ -6,8 +6,12 @@ use crate::app::Workbench;
 use crate::model::TabKind;
 
 pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
-    let Some(tab) = wb.tabs.iter().find(|t| t.id == tab_id) else { return };
-    let TabKind::Source(s) = &tab.kind else { return };
+    let Some(tab) = wb.tabs.iter().find(|t| t.id == tab_id) else {
+        return;
+    };
+    let TabKind::Source(s) = &tab.kind else {
+        return;
+    };
     let sql = s.sql.clone();
     let status = s.status.clone();
     let note = s.note.clone();
@@ -20,27 +24,59 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     let mut save = false;
 
     ui.column().w_fill().h_fill().gap(6).children(|ui| {
-        ui.row().w_fill().gap(8).px(8).py(4).items_center().children(|ui| {
-            ui.text(format!("{object_type} · {name}")).font_bold();
-            ui.spacer();
-            if ui.button(crate::i18n::tr("s0323")).icon(IconName::Refresh).small().clicked() { refresh = true; }
-            if ui.button(crate::i18n::tr("s0649")).icon(IconName::Code).small().clicked() {
-                edit_sql = Some(sql.clone());
-            }
-            if ui.button(crate::i18n::tr("s0663")).icon(IconName::Download).small().clicked() {
-                save = true;
-            }
-        });
+        ui.row()
+            .w_fill()
+            .gap(8)
+            .px(8)
+            .py(4)
+            .items_center()
+            .children(|ui| {
+                ui.text(format!("{object_type} · {name}")).font_bold();
+                ui.spacer();
+                if ui
+                    .button(crate::i18n::tr("s0323"))
+                    .icon(IconName::Refresh)
+                    .small()
+                    .clicked()
+                {
+                    refresh = true;
+                }
+                if ui
+                    .button(crate::i18n::tr("s0649"))
+                    .icon(IconName::Code)
+                    .small()
+                    .clicked()
+                {
+                    edit_sql = Some(sql.clone());
+                }
+                if ui
+                    .button(crate::i18n::tr("s0663"))
+                    .icon(IconName::Download)
+                    .small()
+                    .clicked()
+                {
+                    save = true;
+                }
+            });
         ui.row().w_fill().gap(8).px(8).children(|ui| {
-            ui.text(if loading { crate::i18n::tr("s0055") } else { status.clone() })
-                .text_sm().muted();
+            ui.text(if loading {
+                crate::i18n::tr("s0055")
+            } else {
+                status.clone()
+            })
+            .text_sm()
+            .muted();
             if !note.is_empty() {
                 ui.text(&note).text_sm().muted();
             }
         });
         ui.column().w_fill().h_fill().px(8).children(|ui| {
             let mut source = sql.clone();
-            ui.textarea(&mut source).mono().read_only().w_fill().h_fill();
+            ui.textarea(&mut source)
+                .mono()
+                .read_only()
+                .w_fill()
+                .h_fill();
         });
     });
 

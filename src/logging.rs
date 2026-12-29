@@ -43,10 +43,13 @@ pub fn init() {
     let dir = log_dir();
     let _ = std::fs::create_dir_all(&dir);
     rotate_if_needed(&log_path());
-    if let Ok(file) = OpenOptions::new().create(true).append(true).open(log_path()) {
-        if let Ok(mut slot) = file_slot().lock() {
-            *slot = Some(file);
-        }
+    if let Ok(file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path())
+        && let Ok(mut slot) = file_slot().lock()
+    {
+        *slot = Some(file);
     }
     std::panic::set_hook(Box::new(|info| {
         let payload = info
@@ -54,11 +57,11 @@ pub fn init() {
             .downcast_ref::<&str>()
             .map(|s| (*s).to_string())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| crate::i18n::tr("s0157").into());
+            .unwrap_or_else(|| crate::i18n::tr("s0157"));
         let location = info
             .location()
             .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-            .unwrap_or_else(|| crate::i18n::tr("s0158").into());
+            .unwrap_or_else(|| crate::i18n::tr("s0158"));
         let backtrace = std::backtrace::Backtrace::force_capture();
         let text = format!(
             "[{}] PANIC {location}: {payload}\n版本: {}\n{backtrace}\n",
@@ -100,7 +103,11 @@ pub fn write(level: &str, message: &str) {
     if let Ok(mut slot) = file_slot().lock() {
         if slot.is_none() {
             let _ = std::fs::create_dir_all(log_dir());
-            *slot = OpenOptions::new().create(true).append(true).open(log_path()).ok();
+            *slot = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_path())
+                .ok();
         }
         if let Some(file) = slot.as_mut() {
             let _ = file.write_all(line.as_bytes());

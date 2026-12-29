@@ -25,7 +25,7 @@ fn random_bytes<const N: usize>() -> [u8; N] {
 
 fn derive_key(passphrase: &str, salt: &[u8]) -> Result<[u8; 32], String> {
     if passphrase.is_empty() {
-        return Err(crate::i18n::tr("s0111").into());
+        return Err(crate::i18n::tr("s0111"));
     }
     let mut key = [0u8; 32];
     Argon2::default()
@@ -38,7 +38,10 @@ fn encrypt_raw(plaintext: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String> {
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| format!(" cipher 初始化失败: {e}"))?;
     let nonce_bytes = random_bytes::<NONCE_LEN>();
     let ciphertext = cipher
-        .encrypt(&Nonce::try_from(&nonce_bytes[..]).map_err(|_| crate::i18n::tr("s0112").to_string())?, plaintext)
+        .encrypt(
+            &Nonce::try_from(&nonce_bytes[..]).map_err(|_| crate::i18n::tr("s0112").to_string())?,
+            plaintext,
+        )
         .map_err(|_| crate::i18n::tr("s0113").to_string())?;
     let mut out = Vec::with_capacity(NONCE_LEN + ciphertext.len());
     out.extend_from_slice(&nonce_bytes);
@@ -48,12 +51,16 @@ fn encrypt_raw(plaintext: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String> {
 
 fn decrypt_raw(blob: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String> {
     if blob.len() < NONCE_LEN {
-        return Err(crate::i18n::tr("s0114").into());
+        return Err(crate::i18n::tr("s0114"));
     }
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| format!("cipher 初始化失败: {e}"))?;
     cipher
-        .decrypt(&Nonce::try_from(&blob[..NONCE_LEN]).map_err(|_| crate::i18n::tr("s0112").to_string())?, &blob[NONCE_LEN..])
-        .map_err(|_| crate::i18n::tr("s0115").into())
+        .decrypt(
+            &Nonce::try_from(&blob[..NONCE_LEN])
+                .map_err(|_| crate::i18n::tr("s0112").to_string())?,
+            &blob[NONCE_LEN..],
+        )
+        .map_err(|_| crate::i18n::tr("s0115"))
 }
 
 /// 用口令加密一段文本，输出带算法标识与随机盐的单行字符串（可直接保存为文件）。
@@ -70,15 +77,21 @@ pub fn encrypt_with_passphrase(plaintext: &str, passphrase: &str) -> Result<Stri
 
 /// 解密 `encrypt_with_passphrase` 的输出。
 pub fn decrypt_with_passphrase(text: &str, passphrase: &str) -> Result<String, String> {
-    let body = text.trim().strip_prefix(ENCRYPTED_HEADER)
+    let body = text
+        .trim()
+        .strip_prefix(ENCRYPTED_HEADER)
         .ok_or_else(|| crate::i18n::tr("s0116").to_string())?;
-    let (salt_b64, blob_b64) = body.split_once(':')
+    let (salt_b64, blob_b64) = body
+        .split_once(':')
         .ok_or_else(|| crate::i18n::tr("s0117").to_string())?;
-    let salt = b64().decode(salt_b64).map_err(|_| crate::i18n::tr("s0118").to_string())?;
-    let blob = b64().decode(blob_b64).map_err(|_| crate::i18n::tr("s0119").to_string())?;
+    let salt = b64()
+        .decode(salt_b64)
+        .map_err(|_| crate::i18n::tr("s0118").to_string())?;
+    let blob = b64()
+        .decode(blob_b64)
+        .map_err(|_| crate::i18n::tr("s0119").to_string())?;
     let key = derive_key(passphrase, &salt)?;
-    String::from_utf8(decrypt_raw(&blob, &key)?)
-        .map_err(|_| crate::i18n::tr("s0120").into())
+    String::from_utf8(decrypt_raw(&blob, &key)?).map_err(|_| crate::i18n::tr("s0120"))
 }
 
 /// 读取或创建本机 32 字节密钥文件（权限 600）。
@@ -88,14 +101,13 @@ pub fn local_key_path() -> std::path::PathBuf {
 
 pub fn load_or_create_local_key() -> std::io::Result<[u8; 32]> {
     let path = local_key_path();
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        if let Ok(bytes) = b64().decode(text.trim()) {
-            if bytes.len() == 32 {
-                let mut key = [0u8; 32];
-                key.copy_from_slice(&bytes);
-                return Ok(key);
-            }
-        }
+    if let Ok(text) = std::fs::read_to_string(&path)
+        && let Ok(bytes) = b64().decode(text.trim())
+        && bytes.len() == 32
+    {
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&bytes);
+        return Ok(key);
     }
     std::fs::create_dir_all(path.parent().unwrap_or(std::path::Path::new(".")))?;
     let key = random_bytes::<32>();
@@ -113,7 +125,10 @@ pub fn load_or_create_local_key() -> std::io::Result<[u8; 32]> {
 /// 用本机密钥加密单个密码字段（格式 `ENC1:<base64>`）。
 pub fn encrypt_local(plaintext: &str) -> Result<String, String> {
     let key = load_or_create_local_key().map_err(|e| format!("读取本机密钥失败: {e}"))?;
-    Ok(format!("ENC1:{}", b64().encode(encrypt_raw(plaintext.as_bytes(), &key)?)))
+    Ok(format!(
+        "ENC1:{}",
+        b64().encode(encrypt_raw(plaintext.as_bytes(), &key)?)
+    ))
 }
 
 /// 解密 `ENC1:` 开头的密码字段；其他值原样返回（兼容明文旧配置）。
@@ -122,9 +137,10 @@ pub fn decrypt_local(value: &str) -> Result<String, String> {
         return Ok(value.to_string());
     };
     let key = load_or_create_local_key().map_err(|e| format!("读取本机密钥失败: {e}"))?;
-    let blob = b64().decode(blob_b64).map_err(|_| crate::i18n::tr("s0121").to_string())?;
-    String::from_utf8(decrypt_raw(&blob, &key)?)
-        .map_err(|_| crate::i18n::tr("s0122").into())
+    let blob = b64()
+        .decode(blob_b64)
+        .map_err(|_| crate::i18n::tr("s0121").to_string())?;
+    String::from_utf8(decrypt_raw(&blob, &key)?).map_err(|_| crate::i18n::tr("s0122"))
 }
 
 #[cfg(test)]
@@ -136,7 +152,10 @@ mod tests {
         let enc = encrypt_with_passphrase("{\"password\":\"s3cret\"}", "正确口令").unwrap();
         assert!(enc.starts_with(ENCRYPTED_HEADER));
         assert!(!enc.contains("s3cret"));
-        assert_eq!(decrypt_with_passphrase(&enc, "正确口令").unwrap(), "{\"password\":\"s3cret\"}");
+        assert_eq!(
+            decrypt_with_passphrase(&enc, "正确口令").unwrap(),
+            "{\"password\":\"s3cret\"}"
+        );
         assert!(decrypt_with_passphrase(&enc, "错误口令").is_err());
         assert!(decrypt_with_passphrase("plain json", "任意").is_err());
     }

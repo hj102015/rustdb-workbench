@@ -319,7 +319,8 @@ mod tests {
 
         let info: ConnectInfo = serde_json::from_value(json!({
             "dbProduct": "MySQL", "dbVersion": "8.0", "identifierQuote": "`"
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(info.db_product, "MySQL");
         assert_eq!(info.identifier_quote.as_deref(), Some("`"));
 

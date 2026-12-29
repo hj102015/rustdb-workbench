@@ -4,7 +4,7 @@ use super::*;
 
 use cpui::{IconName, Ui};
 
-use crate::app::{Workbench};
+use crate::app::Workbench;
 
 pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
     cell_view_dialog(wb, ui);
@@ -20,7 +20,10 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
             }
             let confirmed = ui
                 .alert_dialog("ssh-trust", crate::i18n::tr("s0404"))
-                .description(crate::i18n::tr_args("s0886", &[("arg0", &prompt.host_key), ("arg1", &prompt.fingerprint)]))
+                .description(crate::i18n::tr_args(
+                    "s0886",
+                    &[("arg0", &prompt.host_key), ("arg1", &prompt.fingerprint)],
+                ))
                 .confirm(crate::i18n::tr("s0405"))
                 .confirmed();
             if confirmed {
@@ -37,10 +40,7 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
             .is_some_and(|d| d.stage == crate::app::ImportStage::Running);
         wb.transfer.import = None;
         if running {
-            wb.toast = Some((
-                crate::i18n::tr("s0406").into(),
-                false,
-            ));
+            wb.toast = Some((crate::i18n::tr("s0406"), false));
         }
     }
     if wb.transfer.import.is_some() && !ui.is_dialog_open("import-data") {
@@ -76,9 +76,7 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
         }
         let confirmed = ui
             .alert_dialog("discard-data", crate::i18n::tr("s0409"))
-            .description(
-                crate::i18n::tr("s0410"),
-            )
+            .description(crate::i18n::tr("s0410"))
             .confirm(crate::i18n::tr("s0411"))
             .danger()
             .confirmed();
@@ -119,7 +117,13 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
         }
         let confirmed = ui
             .alert_dialog("confirm-sql", crate::i18n::tr("s0414"))
-            .description(crate::i18n::tr_args("s0888", &[("arg0", &confirm.conn_id), ("arg1", &truncate(&confirm.sql, 260))]))
+            .description(crate::i18n::tr_args(
+                "s0888",
+                &[
+                    ("arg0", &confirm.conn_id),
+                    ("arg1", &truncate(&confirm.sql, 260)),
+                ],
+            ))
             .confirm(crate::i18n::tr("s0415"))
             .danger()
             .confirmed();
@@ -128,7 +132,12 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
             if let Some(mutation) = confirm.mutation {
                 wb.dispatch_mutation(confirm.tab_id, confirm.conn_id, confirm.sql, mutation);
             } else {
-                wb.dispatch_sql(confirm.tab_id, confirm.conn_id, confirm.sql, confirm.explain);
+                wb.dispatch_sql(
+                    confirm.tab_id,
+                    confirm.conn_id,
+                    confirm.sql,
+                    confirm.explain,
+                );
             }
         }
     }
@@ -161,7 +170,10 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
         }
         let confirmed = ui
             .alert_dialog("delete-group", crate::i18n::tr("s0418"))
-            .description(crate::i18n::tr_args("s0889", &[("arg0", &crate::config::join_group_path(&path))]))
+            .description(crate::i18n::tr_args(
+                "s0889",
+                &[("arg0", &crate::config::join_group_path(&path))],
+            ))
             .confirm(crate::i18n::tr("s0261"))
             .danger()
             .confirmed();
@@ -181,32 +193,55 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
         let mut submit = false;
         let mut delete = false;
         let mut cancelled = false;
-        ui.dialog("snippet").title(crate::i18n::tr("s0419")).children(|ui| {
-            ui.column().w_fill().gap(10).children(|ui| {
-                ui.field(crate::i18n::tr("s0245")).children(|ui| {
-                    ui.text_input(&mut dialog.title).placeholder(crate::i18n::tr("s0420")).w_fill();
-                });
-                ui.field(crate::i18n::tr("s0421")).children(|ui| {
-                    ui.text_input(&mut dialog.prefix).placeholder(crate::i18n::tr("s0422")).w_fill();
-                });
-                ui.field(crate::i18n::tr("s0423")).children(|ui| {
-                    ui.textarea(&mut dialog.body).mono().w_fill().h(150);
-                });
-                ui.row().w_fill().gap(8).children(|ui| {
-                    if dialog.editing.is_some() && ui.button(crate::i18n::tr("s0424")).danger().small().clicked() {
-                        delete = true;
-                    }
-                    ui.spacer();
-                    if ui.button(crate::i18n::tr("s0302")).small().clicked() { cancelled = true; }
-                    if ui.button(crate::i18n::tr("s0425")).primary().small().clicked() { submit = true; }
+        ui.dialog("snippet")
+            .title(crate::i18n::tr("s0419"))
+            .children(|ui| {
+                ui.column().w_fill().gap(10).children(|ui| {
+                    ui.field(crate::i18n::tr("s0245")).children(|ui| {
+                        ui.text_input(&mut dialog.title)
+                            .placeholder(crate::i18n::tr("s0420"))
+                            .w_fill();
+                    });
+                    ui.field(crate::i18n::tr("s0421")).children(|ui| {
+                        ui.text_input(&mut dialog.prefix)
+                            .placeholder(crate::i18n::tr("s0422"))
+                            .w_fill();
+                    });
+                    ui.field(crate::i18n::tr("s0423")).children(|ui| {
+                        ui.textarea(&mut dialog.body).mono().w_fill().h(150);
+                    });
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        if dialog.editing.is_some()
+                            && ui
+                                .button(crate::i18n::tr("s0424"))
+                                .danger()
+                                .small()
+                                .clicked()
+                        {
+                            delete = true;
+                        }
+                        ui.spacer();
+                        if ui.button(crate::i18n::tr("s0302")).small().clicked() {
+                            cancelled = true;
+                        }
+                        if ui
+                            .button(crate::i18n::tr("s0425"))
+                            .primary()
+                            .small()
+                            .clicked()
+                        {
+                            submit = true;
+                        }
+                    });
                 });
             });
-        });
         if cancelled {
             wb.snippet_dialog = None;
             ui.close_dialog("snippet");
         } else if delete {
-            if let Some(idx) = dialog.editing { wb.delete_snippet(idx); }
+            if let Some(idx) = dialog.editing {
+                wb.delete_snippet(idx);
+            }
             ui.close_dialog("snippet");
         } else if submit {
             wb.snippet_dialog = Some(dialog);
@@ -236,16 +271,19 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         .placeholder(crate::i18n::tr("s0428"))
                         .autofocus();
                 });
-                ui.text(crate::i18n::tr("s0429"))
-                    .text_sm()
-                    .muted();
+                ui.text(crate::i18n::tr("s0429")).text_sm().muted();
                 ui.row().w_fill().gap(8).children(|ui| {
                     ui.spacer();
                     if ui.button(crate::i18n::tr("s0302")).small().clicked() {
                         wb.group_dialog = None;
                         ui.close_dialog("group");
                     }
-                    if ui.button(crate::i18n::tr("s0430")).primary().small().clicked() {
+                    if ui
+                        .button(crate::i18n::tr("s0430"))
+                        .primary()
+                        .small()
+                        .clicked()
+                    {
                         submit = true;
                     }
                 });
@@ -293,7 +331,10 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
         };
         let confirmed = ui
             .alert_dialog("delete-table", crate::i18n::tr("s0431"))
-            .description(crate::i18n::tr_args("s0962", &[("verb", &(verb)), ("target", &(target))]))
+            .description(crate::i18n::tr_args(
+                "s0962",
+                &[("verb", &(verb)), ("target", &(target))],
+            ))
             .confirm(crate::i18n::tr("s0261"))
             .danger()
             .confirmed();
@@ -319,72 +360,101 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
             .cloned()
             .unwrap_or_else(|| "\"".into());
         let dialect = wb.dialect_of(&dialog.conn_id);
-        ui.dialog("create-table").title(crate::i18n::tr("s0432")).children(|ui| {
-            ui.column().w_fill().gap(10).children(|ui| {
-                ui.field(crate::i18n::tr("s0433")).children(|ui| {
-                    ui.text_input(&mut dialog.name).placeholder(crate::i18n::tr("s0434")).mono().autofocus();
-                });
-                ui.row().w_fill().items_center().children(|ui| {
-                    ui.text(crate::i18n::tr("s0435")).text_sm().muted();
-                    ui.spacer();
-                    if ui.button(crate::i18n::tr("s0436")).icon(IconName::Plus).small().clicked() {
-                        dialog.columns.push(crate::model::ColumnEditor {
-                            mode: crate::model::ColumnEditMode::Add,
-                            name: String::new(),
-                            type_name: "VARCHAR(64)".into(),
-                            type_idx: 0,
-                            nullable: true,
-                            primary_key: false,
-                            default_value: String::new(),
-                            remark: String::new(),
-                        });
-                    }
-                    if ui.button(crate::i18n::tr("s0437")).icon(IconName::Refresh).small().clicked() {
-                        Workbench::regenerate_create_sql(&mut dialog, &quote, dialect);
-                    }
-                });
-                ui.scroll().h(160).w_fill().children(|ui| {
-                    ui.column().w_fill().gap(4).children(|ui| {
-                        for i in 0..dialog.columns.len() {
-                            let col = &mut dialog.columns[i];
-                            ui.row().w_fill().gap(4).items_center().children(|ui| {
-                                ui.text_input(&mut col.name).placeholder(crate::i18n::tr("s0438")).mono().w(120);
-                                ui.text_input(&mut col.type_name).mono().w(110);
-                                ui.checkbox(&mut col.primary_key, "PK");
-                                ui.checkbox(&mut col.nullable, crate::i18n::tr("s0439"));
-                                if ui.button("").icon(IconName::Trash).ghost().small().clicked() {
-                                    remove_column = Some(i);
-                                }
+        ui.dialog("create-table")
+            .title(crate::i18n::tr("s0432"))
+            .children(|ui| {
+                ui.column().w_fill().gap(10).children(|ui| {
+                    ui.field(crate::i18n::tr("s0433")).children(|ui| {
+                        ui.text_input(&mut dialog.name)
+                            .placeholder(crate::i18n::tr("s0434"))
+                            .mono()
+                            .autofocus();
+                    });
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.text(crate::i18n::tr("s0435")).text_sm().muted();
+                        ui.spacer();
+                        if ui
+                            .button(crate::i18n::tr("s0436"))
+                            .icon(IconName::Plus)
+                            .small()
+                            .clicked()
+                        {
+                            dialog.columns.push(crate::model::ColumnEditor {
+                                mode: crate::model::ColumnEditMode::Add,
+                                name: String::new(),
+                                type_name: "VARCHAR(64)".into(),
+                                type_idx: 0,
+                                nullable: true,
+                                primary_key: false,
+                                default_value: String::new(),
+                                remark: String::new(),
                             });
+                        }
+                        if ui
+                            .button(crate::i18n::tr("s0437"))
+                            .icon(IconName::Refresh)
+                            .small()
+                            .clicked()
+                        {
+                            Workbench::regenerate_create_sql(&mut dialog, &quote, dialect);
+                        }
+                    });
+                    ui.scroll().h(160).w_fill().children(|ui| {
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            for i in 0..dialog.columns.len() {
+                                let col = &mut dialog.columns[i];
+                                ui.row().w_fill().gap(4).items_center().children(|ui| {
+                                    ui.text_input(&mut col.name)
+                                        .placeholder(crate::i18n::tr("s0438"))
+                                        .mono()
+                                        .w(120);
+                                    ui.text_input(&mut col.type_name).mono().w(110);
+                                    ui.checkbox(&mut col.primary_key, "PK");
+                                    ui.checkbox(&mut col.nullable, crate::i18n::tr("s0439"));
+                                    if ui
+                                        .button("")
+                                        .icon(IconName::Trash)
+                                        .ghost()
+                                        .small()
+                                        .clicked()
+                                    {
+                                        remove_column = Some(i);
+                                    }
+                                });
+                            }
+                        });
+                    });
+                    ui.field(crate::i18n::tr("s0440")).children(|ui| {
+                        let spans = crate::ui::sql_assist::highlight_sql(ui, &dialog.sql);
+                        let mut element = ui.textarea(&mut dialog.sql).mono().h(140);
+                        for (range, color) in spans {
+                            element = element.highlight(range, color);
+                        }
+                        let resp = element.response();
+                        if resp.changed() {
+                            dialog.sql_edited = true;
+                        }
+                    });
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        ui.spacer();
+                        if ui.button(crate::i18n::tr("s0302")).small().clicked() {
+                            cancel = true;
+                        }
+                        if ui
+                            .button(crate::i18n::tr("s0441"))
+                            .primary()
+                            .small()
+                            .clicked()
+                        {
+                            submit = true;
                         }
                     });
                 });
-                ui.field(crate::i18n::tr("s0440")).children(|ui| {
-                    let spans = crate::ui::sql_assist::highlight_sql(ui, &dialog.sql);
-                    let mut element = ui.textarea(&mut dialog.sql).mono().h(140);
-                    for (range, color) in spans {
-                        element = element.highlight(range, color);
-                    }
-                    let resp = element.response();
-                    if resp.changed() {
-                        dialog.sql_edited = true;
-                    }
-                });
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.spacer();
-                    if ui.button(crate::i18n::tr("s0302")).small().clicked() {
-                        cancel = true;
-                    }
-                    if ui.button(crate::i18n::tr("s0441")).primary().small().clicked() {
-                        submit = true;
-                    }
-                });
             });
-        });
-        if let Some(i) = remove_column {
-            if i < dialog.columns.len() {
-                dialog.columns.remove(i);
-            }
+        if let Some(i) = remove_column
+            && i < dialog.columns.len()
+        {
+            dialog.columns.remove(i);
         }
         if cancel {
             wb.create_table_dialog = None;
@@ -406,21 +476,32 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
         let mut pass = wb.conn_io.import_passphrase.clone();
         let mut cancel = false;
         let mut submit = false;
-        ui.dialog("import-passphrase").title(crate::i18n::tr("s0442")).children(|ui| {
-            ui.column().w_fill().gap(10).children(|ui| {
-                ui.text(crate::i18n::tr_args("s0890", &[("arg0", &path.display())]))
-                    .text_sm()
-                    .muted();
-                ui.field(crate::i18n::tr("s0443")).children(|ui| {
-                    ui.text_input(&mut pass).password().autofocus().w_fill();
-                });
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.spacer();
-                    if ui.button(crate::i18n::tr("s0302")).small().clicked() { cancel = true; }
-                    if ui.button(crate::i18n::tr("s0444")).primary().small().clicked() { submit = true; }
+        ui.dialog("import-passphrase")
+            .title(crate::i18n::tr("s0442"))
+            .children(|ui| {
+                ui.column().w_fill().gap(10).children(|ui| {
+                    ui.text(crate::i18n::tr_args("s0890", &[("arg0", &path.display())]))
+                        .text_sm()
+                        .muted();
+                    ui.field(crate::i18n::tr("s0443")).children(|ui| {
+                        ui.text_input(&mut pass).password().autofocus().w_fill();
+                    });
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        ui.spacer();
+                        if ui.button(crate::i18n::tr("s0302")).small().clicked() {
+                            cancel = true;
+                        }
+                        if ui
+                            .button(crate::i18n::tr("s0444"))
+                            .primary()
+                            .small()
+                            .clicked()
+                        {
+                            submit = true;
+                        }
+                    });
                 });
             });
-        });
         if cancel {
             wb.conn_io.pending_import_passphrase = None;
             wb.conn_io.import_passphrase.clear();

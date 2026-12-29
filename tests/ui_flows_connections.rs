@@ -12,22 +12,46 @@ fn connection_dialog_creates_profile_and_edit_keeps_form_fields() {
     let mut ctx = Context::new(Theme::dark());
     render(&mut ctx, &mut target, &mut wb);
 
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "新建连接", Some(Role::Button)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "新建连接",
+        Some(Role::Button)
+    ));
     assert!(wb.connection_dialog.is_some());
 
-    let inputs: Vec<NodeId> = ctx.accessibility().nodes.into_iter()
+    let inputs: Vec<NodeId> = ctx
+        .accessibility()
+        .nodes
+        .into_iter()
         .filter(|(_, n)| n.role() == Role::TextInput)
         .map(|(id, _)| id)
         .collect();
     assert!(!inputs.is_empty(), "connection name input not found");
-    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[0], "本地 MySQL"));
+    assert!(set_value(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        inputs[0],
+        "本地 MySQL"
+    ));
     assert_eq!(wb.connection_dialog.as_ref().unwrap().name, "本地 MySQL");
 
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "创建", Some(Role::Button)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "创建",
+        Some(Role::Button)
+    ));
     assert!(wb.connection_dialog.is_none());
     assert_eq!(wb.config.connections.len(), 1);
     assert_eq!(wb.config.connections[0].name, "本地 MySQL");
-    assert_eq!(wb.config.connections[0].url, "jdbc:mysql://127.0.0.1:3306/?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai");
+    assert_eq!(
+        wb.config.connections[0].url,
+        "jdbc:mysql://127.0.0.1:3306/?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai"
+    );
 
     // Reopening an existing connection must populate host/port/database from its URL.
     let profile = wb.config.connections[0].clone();
@@ -45,13 +69,35 @@ fn group_dialog_creates_nested_group() {
     let mut ctx = Context::new(Theme::dark());
     render(&mut ctx, &mut target, &mut wb);
 
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "分组", Some(Role::Button)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "分组",
+        Some(Role::Button)
+    ));
     let inputs = text_inputs(&ctx);
     assert!(!inputs.is_empty());
-    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[0], "生产 / 华东 / 核心"));
+    assert!(set_value(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        inputs[0],
+        "生产 / 华东 / 核心"
+    ));
     assert_eq!(wb.group_dialog.as_ref().unwrap().path, "生产 / 华东 / 核心");
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "确定", Some(Role::Button)));
-    assert!(wb.config.groups.contains(&vec!["生产".into(), "华东".into(), "核心".into()]));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "确定",
+        Some(Role::Button)
+    ));
+    assert!(
+        wb.config
+            .groups
+            .contains(&vec!["生产".into(), "华东".into(), "核心".into()])
+    );
     assert!(wb.nodes.iter().any(|n| n.label == "生产"));
 }
 
@@ -68,9 +114,18 @@ fn delete_connection_confirmation_appears_and_deletes() {
     let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
     let mut ctx = Context::new(Theme::dark());
     render(&mut ctx, &mut target, &mut wb);
-    assert_eq!(node_ids(&ctx, "删除连接？", Some(Role::Dialog)).len(), 1,
-        "delete connection dialog must be visible");
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "删除", Some(Role::Button)));
+    assert_eq!(
+        node_ids(&ctx, "删除连接？", Some(Role::Dialog)).len(),
+        1,
+        "delete connection dialog must be visible"
+    );
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "删除",
+        Some(Role::Button)
+    ));
     assert!(wb.config.connections.is_empty());
 }
 
@@ -91,14 +146,32 @@ fn driver_manager_maps_database_type_to_jar_paths() {
     // 0 = sidebar search, 1 = java path, 2 = driver class, 3 = driver path,
     // 4 = page size, 5 = timeout.
     assert!(inputs.len() >= 6, "expected settings inputs");
-    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[3], "/opt/jdbc/opengauss-jdbc.jar"));
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "添加路径", Some(Role::Button)));
+    assert!(set_value(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        inputs[3],
+        "/opt/jdbc/opengauss-jdbc.jar"
+    ));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "添加路径",
+        Some(Role::Button)
+    ));
     assert_eq!(
         wb.settings_form.driver_bindings["openGauss"],
         vec!["/opt/jdbc/opengauss-jdbc.jar"]
     );
 
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "保存并重启 JDBC 桥接", Some(Role::Button)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "保存并重启 JDBC 桥接",
+        Some(Role::Button)
+    ));
     assert_eq!(
         wb.config.settings.driver_bindings["openGauss"],
         vec!["/opt/jdbc/opengauss-jdbc.jar"]
@@ -124,10 +197,34 @@ fn driver_manager_custom_class_is_saved_and_used() {
     render(&mut ctx, &mut target, &mut wb);
 
     let inputs = text_inputs(&ctx);
-    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[2], "com.vendor.OpenGaussDriver"));
-    assert!(set_value(&mut ctx, &mut target, &mut wb, inputs[3], "/opt/jdbc/opengauss-jdbc.jar"));
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "添加路径", Some(Role::Button)));
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "保存并重启 JDBC 桥接", Some(Role::Button)));
+    assert!(set_value(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        inputs[2],
+        "com.vendor.OpenGaussDriver"
+    ));
+    assert!(set_value(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        inputs[3],
+        "/opt/jdbc/opengauss-jdbc.jar"
+    ));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "添加路径",
+        Some(Role::Button)
+    ));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "保存并重启 JDBC 桥接",
+        Some(Role::Button)
+    ));
 
     assert_eq!(
         wb.config.settings.driver_classes["openGauss"],
@@ -158,7 +255,13 @@ fn connection_dialog_warns_when_type_has_no_jar() {
     let mut ctx = Context::new(Theme::dark());
     render(&mut ctx, &mut target, &mut wb);
 
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "新建连接", Some(Role::Button)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "新建连接",
+        Some(Role::Button)
+    ));
     {
         let profile = wb.connection_dialog.as_mut().unwrap();
         profile.db_type = "openGauss".into();
@@ -167,6 +270,12 @@ fn connection_dialog_warns_when_type_has_no_jar() {
     render(&mut ctx, &mut target, &mut wb);
     assert_eq!(wb.driver_status("openGauss"), DriverStatus::MissingJar);
 
-    assert!(click_label(&mut ctx, &mut target, &mut wb, "测试连接", Some(Role::Button)));
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "测试连接",
+        Some(Role::Button)
+    ));
     assert!(wb.status.contains("尚未配置可用的 JDBC 驱动 JAR"));
 }

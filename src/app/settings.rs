@@ -2,8 +2,7 @@
 
 use super::*;
 
-
-use crate::config::self;
+use crate::config;
 
 impl Workbench {
     pub fn sync_settings_drafts(&mut self) {
@@ -12,14 +11,18 @@ impl Workbench {
         self.settings_form.driver_path_edit.clear();
         if !self.settings_form.driver_type.is_empty()
             && crate::ui::connections::preset_by_label(&self.settings_form.driver_type).is_none()
-            && !self.settings_form.driver_bindings.contains_key(&self.settings_form.driver_type)
+            && !self
+                .settings_form
+                .driver_bindings
+                .contains_key(&self.settings_form.driver_type)
             && self.settings_form.driver_type != config::LEGACY_DRIVER_GROUP
         {
             self.settings_form.driver_type = crate::ui::connections::PRESETS[0].0.to_string();
         }
         self.settings_form.driver_classes = self.config.settings.driver_classes.clone();
         self.settings_form.driver_class_edit = self
-            .settings_form.driver_classes
+            .settings_form
+            .driver_classes
             .get(&self.settings_form.driver_type)
             .cloned()
             .unwrap_or_default();
@@ -38,7 +41,8 @@ impl Workbench {
         self.store_driver_class_edit();
         self.settings_form.driver_type = db_type;
         self.settings_form.driver_class_edit = self
-            .settings_form.driver_classes
+            .settings_form
+            .driver_classes
             .get(&self.settings_form.driver_type)
             .cloned()
             .unwrap_or_default();
@@ -52,9 +56,12 @@ impl Workbench {
         }
         let value = self.settings_form.driver_class_edit.trim().to_string();
         if value.is_empty() {
-            self.settings_form.driver_classes.remove(&self.settings_form.driver_type);
+            self.settings_form
+                .driver_classes
+                .remove(&self.settings_form.driver_type);
         } else {
-            self.settings_form.driver_classes
+            self.settings_form
+                .driver_classes
                 .insert(self.settings_form.driver_type.clone(), value);
         }
     }
@@ -110,9 +117,9 @@ impl Workbench {
         let paths = self.driver_binding_paths(db_type);
         let expected = self.driver_class_for(db_type);
         let has = |group: &str| {
-            self.drivers.iter().any(|d| {
-                d.group == group && (expected.is_empty() || d.class_name == expected)
-            })
+            self.drivers
+                .iter()
+                .any(|d| d.group == group && (expected.is_empty() || d.class_name == expected))
         };
         if paths.iter().all(|p| p.trim().is_empty()) {
             // Old global driver paths are kept in `__legacy__` as a compatibility fallback.
@@ -135,7 +142,11 @@ impl Workbench {
         if path.is_empty() || db_type.trim().is_empty() {
             return;
         }
-        let entry = self.settings_form.driver_bindings.entry(db_type.to_string()).or_default();
+        let entry = self
+            .settings_form
+            .driver_bindings
+            .entry(db_type.to_string())
+            .or_default();
         if !entry.contains(&path) {
             entry.push(path);
         }

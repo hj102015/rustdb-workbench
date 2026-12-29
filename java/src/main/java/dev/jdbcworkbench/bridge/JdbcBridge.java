@@ -55,7 +55,7 @@ import java.util.jar.JarFile;
 public final class JdbcBridge {
 
     /** Must match `version` in Cargo.toml; `bridge_version_matches_crate` guards the pair. */
-    private static final String BRIDGE_VERSION = "1.0.2";
+    private static final String BRIDGE_VERSION = "1.1.0";
     private static final PrintStream OUT = protocolOut();
 
     private static PrintStream protocolOut() {
@@ -161,8 +161,26 @@ public final class JdbcBridge {
                 String.valueOf(Session.isSelectOnly("EXPLAIN (ANALYZE, BUFFERS) DELETE FROM t")));
         check(failures, "select for update blocked", "false",
                 String.valueOf(Session.isSelectOnly("SELECT * FROM t FOR UPDATE")));
-        check(failures, "hash comment ignored", "true",
+        check(failures, "hash comment ignored on mysql", "true",
+                String.valueOf(Session.isSelectOnly("# DROP TABLE t\nSELECT 1", true)));
+        check(failures, "hash is code without a dialect", "false",
                 String.valueOf(Session.isSelectOnly("# DROP TABLE t\nSELECT 1")));
+        // `#` is a comment only on MySQL / MariaDB: on PostgreSQL it is bitwise XOR and on
+        // SQL Server `#tmp` is a temporary table, so the guard must still see what follows.
+        check(failures, "mysql hash comment is read-only", "true",
+                String.valueOf(Session.isSelectOnly("SELECT 1 # c", true)));
+        check(failures, "mysql hash comment splits one", "1",
+                String.valueOf(Session.splitStatements("SELECT 1 # c", true).size()));
+        check(failures, "mysql hash comment keeps the tail as comment", "1",
+                String.valueOf(Session.splitStatements("SELECT 1 # c; DROP TABLE t", true).size()));
+        check(failures, "postgres hash xor splits two", "2",
+                String.valueOf(Session.splitStatements("SELECT 1 # 1; DROP TABLE t", false).size()));
+        check(failures, "postgres hash xor is not read-only", "false",
+                String.valueOf(Session.isSelectOnly("SELECT 1 # 1; DROP TABLE t", false)));
+        check(failures, "temp table then write splits two", "2",
+                String.valueOf(Session.splitStatements("SELECT * FROM #tmp; DROP TABLE t", false).size()));
+        check(failures, "temp table then write blocked", "false",
+                String.valueOf(Session.isSelectOnly("SELECT * FROM #tmp; DROP TABLE t", false)));
         check(failures, "bracket identifier ignored", "true",
                 String.valueOf(Session.isSelectOnly("SELECT [DROP] FROM [UPDATE]")));
         check(failures, "mysql executable comment blocked", "false",
@@ -420,7 +438,7 @@ public final class JdbcBridge {
             return session.summary();
         }
         if ("sql_classify".equals(cmd)) {
-            return classifySql(Json.asString(p.get("sql"), ""));
+            return classifySql(Json.asString(p.get("sql"), ""), Json.asString(p.get("dialect"), ""));
         }
         if ("dialect_info".equals(cmd)) {
             Map<String, Object> out = Json.map();
@@ -531,7 +549,7 @@ public final class JdbcBridge {
                     Json.asLong(p.get("maxRows"), 500),
                     Json.asLong(p.get("timeout"), 30),
                     (int) Json.asLong(p.get("fetchSize"), 200),
-                    false, false, s.isReadOnly());
+                    false, false, s.isReadOnly(), false);
         }
         if ("execute".equals(cmd)) {
             s.ensureDatabase(p);
@@ -539,7 +557,8 @@ public final class JdbcBridge {
                     Json.asLong(p.get("maxRows"), 500),
                     Json.asLong(p.get("timeout"), 30),
                     (int) Json.asLong(p.get("fetchSize"), 200),
-                    true, Json.asBool(p.get("generatedKeys"), false), s.isReadOnly());
+                    true, Json.asBool(p.get("generatedKeys"), false), s.isReadOnly(),
+                    Json.asBool(p.get("atomic"), false));
         }
         if ("explain".equals(cmd)) {
             s.ensureDatabase(p);
@@ -549,12 +568,17 @@ public final class JdbcBridge {
         throw new IllegalArgumentException("Unknown command: " + cmd);
     }
 
-    /** Authoritative read-only classification exposed for cross-language conformance tests. */
-    private Map<String, Object> classifySql(String sql) {
+    /**
+     * Authoritative read-only classification exposed for cross-language conformance tests.
+     * `dialect` is a `Session.D_*` identifier (see `Session.dialectFor`); a missing or unknown
+     * value falls back to the conservative default where `#` is code, not a comment.
+     */
+    private Map<String, Object> classifySql(String sql, String dialect) {
+        boolean hashIsComment = Session.D_MYSQL.equals(dialect);
         List<Object> flags = new ArrayList<Object>();
         boolean readonly = true;
-        for (String stmt : Session.splitStatements(sql)) {
-            boolean ok = Session.isSelectOnly(stmt);
+        for (String stmt : Session.splitStatements(sql, hashIsComment)) {
+            boolean ok = Session.isSelectOnly(stmt, hashIsComment);
             flags.add(ok);
             readonly &= ok;
         }
@@ -1216,24 +1240,36 @@ public final class JdbcBridge {
                 throw new SQLException("Driver " + driver.getClass().getName()
                         + " returned null connection for " + url);
             }
-            conn.setReadOnly(readOnly);
-            conn.setAutoCommit(true);
+            // The server-side session exists from here on: any failure while initialising it
+            // must close the connection, otherwise a rejected login / unsupported option leaks
+            // one session per attempt and repeated failures exhaust the database's pool.
             try {
-                DatabaseMetaData md = conn.getMetaData();
-                String name = md.getDatabaseProductName();
-                product = name == null ? "" : name.toLowerCase(Locale.ROOT);
-                dialect = dialectFor(product);
-                majorVersion = md.getDatabaseMajorVersion();
-            } catch (Throwable ignored) {
-                // Dialect detection is best effort.
-            }
-            int networkTimeout = (int) (Json.asLong(p.get("timeout"), 30) * 1000);
-            if (networkTimeout > 0) {
+                conn.setReadOnly(readOnly);
+                conn.setAutoCommit(true);
                 try {
-                    conn.setNetworkTimeout(timeoutExecutor, networkTimeout);
+                    DatabaseMetaData md = conn.getMetaData();
+                    String name = md.getDatabaseProductName();
+                    product = name == null ? "" : name.toLowerCase(Locale.ROOT);
+                    dialect = dialectFor(product);
+                    majorVersion = md.getDatabaseMajorVersion();
                 } catch (Throwable ignored) {
-                    // Some embedded drivers do not support network timeouts.
+                    // Dialect detection is best effort.
                 }
+                int networkTimeout = (int) (Json.asLong(p.get("timeout"), 30) * 1000);
+                if (networkTimeout > 0) {
+                    try {
+                        conn.setNetworkTimeout(timeoutExecutor, networkTimeout);
+                    } catch (Throwable ignored) {
+                        // Some embedded drivers do not support network timeouts.
+                    }
+                }
+            } catch (Throwable t) {
+                try { conn.close(); } catch (Throwable ignored) {}
+                conn = null;
+                if (t instanceof SQLException) throw (SQLException) t;
+                if (t instanceof RuntimeException) throw (RuntimeException) t;
+                if (t instanceof Error) throw (Error) t;
+                throw new SQLException("Connection initialization failed: " + t, t);
             }
         }
 
@@ -1251,6 +1287,13 @@ public final class JdbcBridge {
         }
 
         boolean isReadOnly() { return readOnly; }
+
+        /**
+         * `#` starts a line comment on MySQL / MariaDB only; every other dialect (including
+         * the unknown-driver fallback) must treat it as code so the read-only guard never
+         * loses the tail of a statement. See {@code lineCommentStart}.
+         */
+        boolean hashIsComment() { return D_MYSQL.equals(dialect); }
 
         private void requireOpen() throws SQLException {
             if (conn == null || conn.isClosed()) {
@@ -2345,7 +2388,7 @@ public final class JdbcBridge {
             int statements = 0;
             long updateCount = 0;
             List<Map<String, Object>> errors = new ArrayList<Map<String, Object>>();
-            StatementStream stream = new StatementStream();
+            StatementStream stream = new StatementStream(hashIsComment());
             boolean aborted = false;
             try {
                 String line;
@@ -2401,7 +2444,7 @@ public final class JdbcBridge {
         }
 
         private long runFileStatement(String stmtSql, long timeout) throws SQLException {
-            if (readOnly && !isSelectOnly(stmtSql)) {
+            if (readOnly && !isSelectOnly(stmtSql, hashIsComment())) {
                 throw new SQLException("Connection is read-only: write statements are blocked");
             }
             Statement st = conn.createStatement();
@@ -2420,9 +2463,18 @@ public final class JdbcBridge {
         /** Incrementally splits SQL text on top-level semicolons, respecting quotes/comments. */
         private static final class StatementStream {
             private final StringBuilder cur = new StringBuilder();
+            private final boolean hashIsComment;
             private char quote = 0;
             private boolean lineComment = false;
             private boolean blockComment = false;
+
+            StatementStream() {
+                this(false);
+            }
+
+            StatementStream(boolean hashIsComment) {
+                this.hashIsComment = hashIsComment;
+            }
 
             List<String> feed(String text) {
                 List<String> out = new ArrayList<String>();
@@ -2446,7 +2498,7 @@ public final class JdbcBridge {
                         }
                         continue;
                     }
-                    if (lineCommentStart(text, i)) {
+                    if (lineCommentStart(text, i, hashIsComment)) {
                         lineComment = true;
                         cur.append(c);
                         if (c == '-') { cur.append(next); i++; }
@@ -2788,7 +2840,7 @@ public final class JdbcBridge {
             String sql = pagedQuery(base.toString(), orderBy, limit, offset);
             return executeSql(sql, Math.max(limit, Json.asLong(p.get("maxRows"), 500)),
                     Json.asLong(p.get("timeout"), 30), (int) Json.asLong(p.get("fetchSize"), 200),
-                    false, false, readOnly);
+                    false, false, readOnly, false);
         }
 
         /**
@@ -2848,10 +2900,10 @@ public final class JdbcBridge {
             String trimmed = sql.trim();
             while (trimmed.endsWith(";")) trimmed = trimmed.substring(0, trimmed.length() - 1).trim();
             if (D_ORACLE.equals(dialect)) {
-                executeSql("EXPLAIN PLAN FOR " + trimmed, 10, timeout, 0, false, false, true);
+                executeSql("EXPLAIN PLAN FOR " + trimmed, 10, timeout, 0, false, false, true, false);
                 try {
                     return executeSql("SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY())",
-                            200, timeout, 100, false, false, true);
+                            200, timeout, 100, false, false, true, false);
                 } catch (SQLException e) {
                     throw new SQLException("执行计划已写入 PLAN_TABLE，但读取失败（需要 SELECT ON PLAN_TABLE 权限）: "
                             + e.getMessage(), e.getSQLState(), e.getErrorCode());
@@ -2860,85 +2912,121 @@ public final class JdbcBridge {
             if (D_DAMENG.equals(dialect)) {
                 // DM8 reports its plan as a single-column result set (and also supports
                 // EXPLAIN PLAN FOR + DBMS_XPLAN.DISPLAY in Oracle compatibility mode).
-                return executeSql("EXPLAIN " + trimmed, 200, timeout, 100, false, false, true);
+                return executeSql("EXPLAIN " + trimmed, 200, timeout, 100, false, false, true, false);
             }
             if (D_SQLSERVER.equals(dialect)) {
                 throw new SQLException("SQL Server 暂不支持一键执行计划，请用 SET SHOWPLAN_ALL ON 批处理查看");
             }
-            return executeSql("EXPLAIN " + trimmed, 200, timeout, 100, false, false, true);
+            return executeSql("EXPLAIN " + trimmed, 200, timeout, 100, false, false, true, false);
         }
 
         Map<String, Object> executeSql(String sql, long maxRows, long timeout, int fetchSize,
                                        boolean allowMultiple, boolean generatedKeys,
-                                       boolean readOnlyGuard) throws SQLException {
+                                       boolean readOnlyGuard, boolean atomic) throws SQLException {
             if (sql == null || sql.trim().isEmpty()) {
                 throw new SQLException("SQL is empty");
             }
+            boolean hashComment = hashIsComment();
+            // A read-only connection must never hand a multi-statement string to the driver:
+            // pgjdbc / SQL Server happily run every statement of one `execute()`, so the
+            // executed list is always the split one under the guard, whatever comment syntax
+            // the scanner still disagrees on.
+            List<String> statements = (readOnlyGuard || allowMultiple)
+                    ? splitStatements(sql, hashComment)
+                    : Collections.singletonList(sql.trim());
             if (readOnlyGuard) {
                 // Check every statement: `SELECT 1; DROP TABLE t` must never pass on the
                 // strength of its first keyword.
-                for (String stmtSql : splitStatements(sql)) {
-                    if (!isSelectOnly(stmtSql)) {
+                for (String stmtSql : statements) {
+                    if (!isSelectOnly(stmtSql, hashComment)) {
                         throw new SQLException("Connection is read-only: write statements are blocked");
                     }
                 }
             }
             long start = System.currentTimeMillis();
-            List<String> statements = allowMultiple
-                    ? splitStatements(sql)
-                    : Collections.singletonList(sql.trim());
             List<Object> results = new ArrayList<Object>();
             long totalUpdate = 0;
             boolean truncated = false;
-            for (String stmtSql : statements) {
-                if (stmtSql.trim().isEmpty()) continue;
-                Statement st = generatedKeys
-                        ? conn.createStatement(ResultSet.TYPE_FORWARD_ONLY,
-                                ResultSet.CONCUR_READ_ONLY,
-                                Statement.RETURN_GENERATED_KEYS)
-                        : conn.createStatement();
-                running = st;
-                try {
-                    st.setQueryTimeout((int) Math.max(1, timeout));
-                    if (fetchSize > 0) {
-                        try { st.setFetchSize(fetchSize); } catch (Throwable ignored) {}
-                    }
-                    boolean hasRs = st.execute(stmtSql);
-                    if (hasRs) {
-                        ResultSet rs = st.getResultSet();
-                        try {
-                            Map<String, Object> block = readResultSet(rs, maxRows);
-                            block.put("sql", stmtSql);
-                            results.add(block);
-                            if (Json.asBool(block.get("truncated"), false)) truncated = true;
-                        } finally {
-                            rs.close();
+            boolean atomicTxn = atomic && conn.getAutoCommit();
+            boolean rolledBack = false;
+            if (atomicTxn) {
+                conn.setAutoCommit(false);
+            }
+            try {
+                for (String stmtSql : statements) {
+                    if (stmtSql.trim().isEmpty()) continue;
+                    Statement st = generatedKeys
+                            ? conn.createStatement(ResultSet.TYPE_FORWARD_ONLY,
+                                    ResultSet.CONCUR_READ_ONLY,
+                                    Statement.RETURN_GENERATED_KEYS)
+                            : conn.createStatement();
+                    running = st;
+                    try {
+                        st.setQueryTimeout((int) Math.max(1, timeout));
+                        if (fetchSize > 0) {
+                            try { st.setFetchSize(fetchSize); } catch (Throwable ignored) {}
                         }
-                    } else {
-                        int count = st.getUpdateCount();
-                        totalUpdate += count;
-                        Map<String, Object> block = Json.map();
-                        block.put("sql", stmtSql);
-                        block.put("updateCount", count);
-                        results.add(block);
-                        if (generatedKeys && count > 0) {
+                        boolean hasRs = st.execute(stmtSql);
+                        if (hasRs) {
+                            ResultSet rs = st.getResultSet();
                             try {
-                                ResultSet keys = st.getGeneratedKeys();
-                                if (keys != null) {
-                                    try {
-                                        Map<String, Object> keyBlock = readResultSet(keys, 100);
-                                        if (!((List<?>) keyBlock.get("rows")).isEmpty()) {
-                                            keyBlock.put("sql", "-- generated keys");
-                                            results.add(keyBlock);
-                                        }
-                                    } finally { keys.close(); }
-                                }
-                            } catch (Throwable ignored) {}
+                                Map<String, Object> block = readResultSet(rs, maxRows);
+                                block.put("sql", stmtSql);
+                                results.add(block);
+                                if (Json.asBool(block.get("truncated"), false)) truncated = true;
+                            } finally {
+                                rs.close();
+                            }
+                        } else {
+                            int count = st.getUpdateCount();
+                            totalUpdate += count;
+                            Map<String, Object> block = Json.map();
+                            block.put("sql", stmtSql);
+                            block.put("updateCount", count);
+                            results.add(block);
+                            if (generatedKeys && count > 0) {
+                                try {
+                                    ResultSet keys = st.getGeneratedKeys();
+                                    if (keys != null) {
+                                        try {
+                                            Map<String, Object> keyBlock = readResultSet(keys, 100);
+                                            if (!((List<?>) keyBlock.get("rows")).isEmpty()) {
+                                                keyBlock.put("sql", "-- generated keys");
+                                                results.add(keyBlock);
+                                            }
+                                        } finally { keys.close(); }
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
                         }
+                    } finally {
+                        running = null;
+                        try { st.close(); } catch (Throwable ignored) {}
                     }
-                } finally {
-                    running = null;
-                    try { st.close(); } catch (Throwable ignored) {}
+                }
+                if (atomicTxn) {
+                    // 数据页保存把多条 DML 合成一个命令：只要有语句明确命中 0 行或多行，就整体
+                    // 回滚，避免“部分已提交、界面却提示未保存”。负数是驱动未返回计数，不能据此回滚。
+                    if (hasRowCountMismatch(results)) {
+                        conn.rollback();
+                        rolledBack = true;
+                    } else {
+                        conn.commit();
+                    }
+                }
+            } catch (SQLException e) {
+                if (atomicTxn) {
+                    try { conn.rollback(); } catch (Throwable ignored) {}
+                }
+                throw e;
+            } catch (RuntimeException e) {
+                if (atomicTxn) {
+                    try { conn.rollback(); } catch (Throwable ignored) {}
+                }
+                throw e;
+            } finally {
+                if (atomicTxn) {
+                    try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
                 }
             }
             Map<String, Object> out = Json.map();
@@ -2946,7 +3034,20 @@ public final class JdbcBridge {
             out.put("elapsedMs", System.currentTimeMillis() - start);
             out.put("updateCount", totalUpdate);
             out.put("truncated", truncated);
+            out.put("rolledBack", rolledBack);
             return out;
+        }
+
+        /** 事务模式下，明确返回 0 行或多行的语句需要整体回滚；负数表示驱动未返回计数。 */
+        private static boolean hasRowCountMismatch(List<Object> results) {
+            for (Object item : results) {
+                if (!(item instanceof Map)) continue;
+                Object value = ((Map<?, ?>) item).get("updateCount");
+                if (!(value instanceof Number)) continue;
+                int count = ((Number) value).intValue();
+                if (count >= 0 && count != 1) return true;
+            }
+            return false;
         }
 
         private Map<String, Object> readResultSet(ResultSet rs, long maxRows) throws SQLException {
@@ -3120,13 +3221,24 @@ public final class JdbcBridge {
         }
 
         /**
-         * {@code #} always starts a comment; {@code --} only does when whitespace, a control
-         * character or the end of input follows (the MySQL rule). Anything else is code, so a
-         * dialect that treats {@code --x} as a comment only makes the guard see extra keywords.
+         * {@code --} starts a comment only when whitespace, a control character or the end of
+         * input follows (the MySQL rule). Anything else is code, so a dialect that treats
+         * {@code --x} as a comment only makes the guard see extra keywords.
+         *
+         * <p>{@code #} is a comment on MySQL / MariaDB only: PostgreSQL reads it as bitwise XOR
+         * and SQL Server uses {@code #tmp} for temporary tables. Treating it as a comment
+         * everywhere would hide everything after it from the guard, so
+         * {@code SELECT 1 # 1; DROP TABLE t} looked read-only. The conservative default is
+         * therefore "not a comment" ({@code hashIsComment = false}): the scanner only ever sees
+         * more keywords that way.
          */
         private static boolean lineCommentStart(String sql, int i) {
+            return lineCommentStart(sql, i, false);
+        }
+
+        private static boolean lineCommentStart(String sql, int i, boolean hashIsComment) {
             char c = sql.charAt(i);
-            if (c == '#') return true;
+            if (c == '#') return hashIsComment;
             if (c != '-' || i + 1 >= sql.length() || sql.charAt(i + 1) != '-') return false;
             if (i + 2 >= sql.length()) return true;
             char after = sql.charAt(i + 2);
@@ -3139,6 +3251,10 @@ public final class JdbcBridge {
          * are scanned as code because the server really runs their body.
          */
         static List<String> keywords(String sql) {
+            return keywords(sql, false);
+        }
+
+        static List<String> keywords(String sql, boolean hashIsComment) {
             List<String> out = new ArrayList<String>();
             char quote = 0;
             boolean lineComment = false;
@@ -3162,7 +3278,7 @@ public final class JdbcBridge {
                     }
                     continue;
                 }
-                if (lineCommentStart(sql, i)) { if (c == '-') i++; lineComment = true; continue; }
+                if (lineCommentStart(sql, i, hashIsComment)) { if (c == '-') i++; lineComment = true; continue; }
                 if (c == '/' && next == '*') {
                     // MySQL executable comments are executed by the server, so scan their
                     // body as code (just like Rust `keywords`); digits in /*!50000 ... */
@@ -3188,7 +3304,11 @@ public final class JdbcBridge {
         }
 
         static boolean isSelectOnly(String sql) {
-            List<String> words = keywords(sql);
+            return isSelectOnly(sql, false);
+        }
+
+        static boolean isSelectOnly(String sql, boolean hashIsComment) {
+            List<String> words = keywords(sql, hashIsComment);
             if (words.isEmpty()) {
                 return true;
             }
@@ -3213,6 +3333,10 @@ public final class JdbcBridge {
         }
 
         static List<String> splitStatements(String sql) {
+            return splitStatements(sql, false);
+        }
+
+        static List<String> splitStatements(String sql, boolean hashIsComment) {
             List<String> out = new ArrayList<String>();
             StringBuilder cur = new StringBuilder();
             char quote = 0;
@@ -3240,24 +3364,28 @@ public final class JdbcBridge {
                     }
                     continue;
                 }
-                if (lineCommentStart(sql, i)) { lineComment = true; cur.append(c); continue; }
+                if (lineCommentStart(sql, i, hashIsComment)) { lineComment = true; cur.append(c); continue; }
                 if (c == '/' && next == '*') { blockComment = true; cur.append(c); continue; }
                 if (c == '[') { quote = ']'; cur.append(c); continue; }
                 if (c == '\'' || c == '"' || c == '`') { quote = c; cur.append(c); continue; }
                 if (c == ';') {
-                    String piece = stripComments(cur.toString()).trim();
+                    String piece = stripComments(cur.toString(), hashIsComment).trim();
                     if (!piece.isEmpty()) out.add(piece);
                     cur.setLength(0);
                     continue;
                 }
                 cur.append(c);
             }
-            String piece = stripComments(cur.toString()).trim();
+            String piece = stripComments(cur.toString(), hashIsComment).trim();
             if (!piece.isEmpty()) out.add(piece);
             return out;
         }
 
         static String stripComments(String sql) {
+            return stripComments(sql, false);
+        }
+
+        static String stripComments(String sql, boolean hashIsComment) {
             StringBuilder sb = new StringBuilder(sql.length());
             char quote = 0;
             boolean line = false;
@@ -3281,7 +3409,7 @@ public final class JdbcBridge {
                     }
                     continue;
                 }
-                if (lineCommentStart(sql, i)) { if (c == '-') i++; line = true; continue; }
+                if (lineCommentStart(sql, i, hashIsComment)) { if (c == '-') i++; line = true; continue; }
                 if (c == '/' && next == '*') {
                     int open = executableCommentOpen(sql, i);
                     if (open > 0) {

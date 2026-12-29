@@ -41,7 +41,10 @@ fn visible_items(tab: &ObjectBrowserTab) -> Vec<TableStat> {
     items.sort_by(|a, b| {
         let ord = match col {
             0 => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-            1 => a.object_type.to_lowercase().cmp(&b.object_type.to_lowercase()),
+            1 => a
+                .object_type
+                .to_lowercase()
+                .cmp(&b.object_type.to_lowercase()),
             2 => a.rows.cmp(&b.rows),
             3 => a.remark.to_lowercase().cmp(&b.remark.to_lowercase()),
             4 => a.size.cmp(&b.size),
@@ -54,8 +57,19 @@ fn visible_items(tab: &ObjectBrowserTab) -> Vec<TableStat> {
 
 fn node_for_tab(tab: &ObjectBrowserTab) -> DbNode {
     DbNode {
-        id: format!("browse:{}:{}", tab.schema.as_deref().or(tab.catalog.as_deref()).unwrap_or(""), ""),
-        label: tab.schema.clone().or_else(|| tab.catalog.clone()).unwrap_or_default(),
+        id: format!(
+            "browse:{}:{}",
+            tab.schema
+                .as_deref()
+                .or(tab.catalog.as_deref())
+                .unwrap_or(""),
+            ""
+        ),
+        label: tab
+            .schema
+            .clone()
+            .or_else(|| tab.catalog.clone())
+            .unwrap_or_default(),
         kind: NodeKind::Schema,
         conn_id: tab.conn_id.clone(),
         catalog: tab.catalog.clone(),
@@ -88,8 +102,12 @@ fn node_for(stat: &TableStat, tab: &ObjectBrowserTab) -> DbNode {
 }
 
 pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
-    let Some(tab) = wb.tabs.iter().find(|t| t.id == tab_id) else { return };
-    let TabKind::ObjectBrowser(b) = &tab.kind else { return };
+    let Some(tab) = wb.tabs.iter().find(|t| t.id == tab_id) else {
+        return;
+    };
+    let TabKind::ObjectBrowser(b) = &tab.kind else {
+        return;
+    };
     let scope = b.schema.as_deref().or(b.catalog.as_deref()).unwrap_or("");
     let status = b.status.clone();
     let visible = visible_items(b);
@@ -105,31 +123,58 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     let mut open_er = None;
 
     ui.column().w_fill().h_fill().gap(6).children(|ui| {
-        ui.row().w_fill().gap(8).px(8).py(4).items_center().children(|ui| {
-            ui.text(crate::i18n::tr_args("s0972", &[("scope", &(scope))])).font_bold();
-            ui.spacer();
-            ui.text_input(&mut filter).placeholder(crate::i18n::tr("s0525")).w(220);
-            if ui.button(crate::i18n::tr("s0526")).icon(IconName::Layers).small().clicked() {
-                open_er = Some(node_for_tab(b));
-            }
-            if ui.button(crate::i18n::tr("s0323")).icon(IconName::Refresh).small().clicked() {
-                refresh = true;
-            }
-            if let Some(idx) = selected.and_then(|i| visible.get(i)) {
-                if ui.button(crate::i18n::tr("s0449")).icon(IconName::Table).small().clicked() {
-                    open_data = Some(node_for(idx, b));
+        ui.row()
+            .w_fill()
+            .gap(8)
+            .px(8)
+            .py(4)
+            .items_center()
+            .children(|ui| {
+                ui.text(crate::i18n::tr_args("s0972", &[("scope", &(scope))]))
+                    .font_bold();
+                ui.spacer();
+                ui.text_input(&mut filter)
+                    .placeholder(crate::i18n::tr("s0525"))
+                    .w(220);
+                if ui
+                    .button(crate::i18n::tr("s0526"))
+                    .icon(IconName::Layers)
+                    .small()
+                    .clicked()
+                {
+                    open_er = Some(node_for_tab(b));
                 }
-                if ui.button(crate::i18n::tr("s0450")).icon(IconName::Layers).small().clicked() {
-                    open_structure = Some(node_for(idx, b));
+                if ui
+                    .button(crate::i18n::tr("s0323"))
+                    .icon(IconName::Refresh)
+                    .small()
+                    .clicked()
+                {
+                    refresh = true;
                 }
-            }
-        });
+                if let Some(idx) = selected.and_then(|i| visible.get(i)) {
+                    if ui
+                        .button(crate::i18n::tr("s0449"))
+                        .icon(IconName::Table)
+                        .small()
+                        .clicked()
+                    {
+                        open_data = Some(node_for(idx, b));
+                    }
+                    if ui
+                        .button(crate::i18n::tr("s0450"))
+                        .icon(IconName::Layers)
+                        .small()
+                        .clicked()
+                    {
+                        open_structure = Some(node_for(idx, b));
+                    }
+                }
+            });
         ui.row().w_fill().gap(8).px(8).children(|ui| {
             ui.text(&status).text_sm().muted();
             ui.spacer();
-            ui.text(crate::i18n::tr("s0527"))
-                .text_sm()
-                .muted();
+            ui.text(crate::i18n::tr("s0527")).text_sm().muted();
         });
 
         let i18n_col_s0245 = crate::i18n::tr("s0245");
@@ -138,10 +183,16 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
         let i18n_col_s0530 = crate::i18n::tr("s0530");
         let i18n_col_s0531 = crate::i18n::tr("s0531");
         let cols = [
-            TableColumn::new(&i18n_col_s0245).sortable().resizable().w(220),
+            TableColumn::new(&i18n_col_s0245)
+                .sortable()
+                .resizable()
+                .w(220),
             TableColumn::new(&i18n_col_s0528).sortable().w(110),
             TableColumn::new(&i18n_col_s0529).sortable().w(120),
-            TableColumn::new(&i18n_col_s0530).sortable().resizable().w_fill(),
+            TableColumn::new(&i18n_col_s0530)
+                .sortable()
+                .resizable()
+                .w_fill(),
             TableColumn::new(&i18n_col_s0531).sortable().w(120),
         ];
         let table = ui
@@ -156,7 +207,12 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 let Some(item) = visible.get(i) else { return };
                 let vals = [
                     item.name.clone(),
-                    if item.is_view() { crate::i18n::tr("s0022") } else { crate::i18n::tr("s0023") }.to_string(),
+                    if item.is_view() {
+                        crate::i18n::tr("s0022")
+                    } else {
+                        crate::i18n::tr("s0023")
+                    }
+                    .to_string(),
                     format_rows(item.rows),
                     item.remark.replace('\n', " "),
                     format_size(item.size),
@@ -169,37 +225,55 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                 }
             });
         ui.context_menu(&table.response()).children(|ui| {
-            let Some(stat) = selected.and_then(|i| visible.get(i)) else { return };
+            let Some(stat) = selected.and_then(|i| visible.get(i)) else {
+                return;
+            };
             let node = node_for(stat, b);
-            if ui.menu_item(crate::i18n::tr("s0449")).icon(IconName::Table).clicked() {
+            if ui
+                .menu_item(crate::i18n::tr("s0449"))
+                .icon(IconName::Table)
+                .clicked()
+            {
                 open_data = Some(node.clone());
             }
             if stat.is_view() {
-                if ui.menu_item(crate::i18n::tr("s0532")).icon(IconName::Layers).clicked() {
+                if ui
+                    .menu_item(crate::i18n::tr("s0532"))
+                    .icon(IconName::Layers)
+                    .clicked()
+                {
                     open_structure = Some(node.clone());
                 }
-            } else if ui.menu_item(crate::i18n::tr("s0533")).icon(IconName::Edit).clicked() {
+            } else if ui
+                .menu_item(crate::i18n::tr("s0533"))
+                .icon(IconName::Edit)
+                .clicked()
+            {
                 edit_structure = Some(node.clone());
             }
-            let label = if stat.is_view() { crate::i18n::tr("s0534") } else { crate::i18n::tr("s0535") };
+            let label = if stat.is_view() {
+                crate::i18n::tr("s0534")
+            } else {
+                crate::i18n::tr("s0535")
+            };
             if ui.menu_item(label).icon(IconName::Trash).danger().clicked() {
                 delete_table = Some(node);
             }
         });
-        if let Some(i) = table.activated() {
-            if let Some(stat) = visible.get(i) {
-                open_data = Some(node_for(stat, b));
-            }
+        if let Some(i) = table.activated()
+            && let Some(stat) = visible.get(i)
+        {
+            open_data = Some(node_for(stat, b));
         }
     });
 
-    if let Some(tab) = wb.tabs.iter_mut().find(|t| t.id == tab_id) {
-        if let TabKind::ObjectBrowser(ref mut b) = tab.kind {
-            b.filter = filter;
-            b.sort = sort;
-            b.selected = selected;
-            b.column_widths = widths;
-        }
+    if let Some(tab) = wb.tabs.iter_mut().find(|t| t.id == tab_id)
+        && let TabKind::ObjectBrowser(ref mut b) = tab.kind
+    {
+        b.filter = filter;
+        b.sort = sort;
+        b.selected = selected;
+        b.column_widths = widths;
     }
     if refresh {
         wb.send_object_browser(tab_id);

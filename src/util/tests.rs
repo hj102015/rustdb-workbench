@@ -121,13 +121,84 @@ fn readonly_check_handles_with_and_explain_analyze() {
 fn readonly_check_matches_java_rules_on_dialect_syntax() {
     assert!(!sql_is_readonly("SELECT * INTO t2 FROM t"));
     assert!(!sql_is_readonly("SELECT * FROM t FOR UPDATE"));
-    assert!(!sql_is_readonly("WITH x AS (SELECT 1) SELECT * FROM x FOR UPDATE"));
-    assert!(sql_is_readonly("# DROP TABLE t\nSELECT 1"));
+    assert!(!sql_is_readonly(
+        "WITH x AS (SELECT 1) SELECT * FROM x FOR UPDATE"
+    ));
+    // `#` is only a comment on MySQL, so the dialect-aware guard is used for these two.
+    assert!(sql_is_readonly_for_dialect(
+        "# DROP TABLE t\nSELECT 1",
+        "mysql"
+    ));
+    assert!(!sql_is_readonly_for_dialect(
+        "# DROP TABLE t\nSELECT 1",
+        "postgres"
+    ));
     assert!(sql_is_readonly("/* DELETE FROM t */ SELECT 1"));
     assert!(sql_is_readonly("SELECT [DROP], [UPDATE] FROM [INSERT]"));
-    assert!(!sql_is_readonly("SELECT 1 # comment\n; DROP TABLE t"));
+    assert!(!sql_is_readonly_for_dialect(
+        "SELECT 1 # comment\n; DROP TABLE t",
+        "mysql"
+    ));
     assert!(sql_is_readonly("SELECT `DROP`, \"DELETE\" FROM t"));
-    assert_eq!(split_statements("SELECT 1 # ;\n; SELECT 2").len(), 2);
+    assert_eq!(
+        split_statements_for_dialect("SELECT 1 # ;\n; SELECT 2", "mysql").len(),
+        2
+    );
+}
+
+/// `#` must be a line comment for MySQL only: PostgreSQL uses it as bitwise XOR and SQL Server
+/// as a temporary-table prefix, so the statements behind it stay visible to the guard.
+#[test]
+fn hash_comment_depends_on_the_dialect() {
+    // MySQL / MariaDB: the rest of the line is a comment.
+    assert!(sql_is_readonly_for_dialect("SELECT 1 # c", "mysql"));
+    assert!(sql_is_readonly_for_dialect(
+        "SELECT 1 # DROP TABLE t",
+        "mysql"
+    ));
+    assert!(sql_is_readonly_for_dialect(
+        "# DROP TABLE t\nSELECT 1",
+        "mysql"
+    ));
+    // PostgreSQL: `#` is code, so `DROP TABLE t` is a second statement and never read-only.
+    assert!(!sql_is_readonly_for_dialect(
+        "SELECT 1 # 1; DROP TABLE t",
+        "postgres"
+    ));
+    assert!(!sql_is_readonly_for_dialect(
+        "# DROP TABLE t\nSELECT 1",
+        "postgres"
+    ));
+    // SQL Server temporary tables and the unknown `generic` dialect are code as well.
+    assert!(!sql_is_readonly_for_dialect(
+        "SELECT 1 # 1; DROP TABLE t",
+        "sqlserver"
+    ));
+    assert!(!sql_is_readonly_for_dialect(
+        "SELECT 1 # 1; DROP TABLE t",
+        "generic"
+    ));
+    // No dialect information keeps the conservative default (`#` is code).
+    assert!(!sql_is_readonly("SELECT 1 # 1; DROP TABLE t"));
+    assert!(!sql_is_readonly("# DROP TABLE t\nSELECT 1"));
+    // `--` keeps its existing rule in every dialect.
+    assert!(sql_is_readonly_for_dialect(
+        "SELECT 1 -- DROP TABLE t",
+        "postgres"
+    ));
+    assert!(sql_is_readonly_for_dialect(
+        "SELECT 1 -- DROP TABLE t",
+        "mysql"
+    ));
+    // The dangerous check follows the same dialect rule.
+    assert!(!sql_is_dangerous_for_dialect(
+        "SELECT 1 # DROP TABLE t",
+        "mysql"
+    ));
+    assert!(sql_is_dangerous_for_dialect(
+        "SELECT 1 # 1; DROP TABLE t",
+        "postgres"
+    ));
 }
 
 #[test]
@@ -174,7 +245,10 @@ fn statement_at_resolves_repeated_text_to_the_caret() {
 
 #[test]
 fn formats_keywords_without_touching_strings() {
-    assert_eq!(format_sql("select 'select' from t"), "SELECT 'select' FROM t");
+    assert_eq!(
+        format_sql("select 'select' from t"),
+        "SELECT 'select' FROM t"
+    );
 }
 
 #[test]
@@ -200,9 +274,15 @@ fn generates_dialect_aware_schema_changes() {
     assert!(modify.contains("SET NOT NULL"));
     assert!(modify.contains("SET DEFAULT 'anon'"));
     let drop = alter_drop_column(Dialect::Mysql, &cat, &None, "sys_user", "`", "nick_name");
-    assert_eq!(drop, "ALTER TABLE `qiluoopen`.`sys_user` DROP COLUMN `nick_name`;");
+    assert_eq!(
+        drop,
+        "ALTER TABLE `qiluoopen`.`sys_user` DROP COLUMN `nick_name`;"
+    );
     let rename = rename_table_sql(Dialect::Mysql, &cat, &None, "sys_user", "`", "new_user");
-    assert_eq!(rename, "RENAME TABLE `qiluoopen`.`sys_user` TO `qiluoopen`.`new_user`;");
+    assert_eq!(
+        rename,
+        "RENAME TABLE `qiluoopen`.`sys_user` TO `qiluoopen`.`new_user`;"
+    );
     let mut pk = col.clone();
     pk.name = "id".into();
     pk.type_name = "BIGINT".into();
@@ -220,11 +300,22 @@ fn drops_the_qualifier_parts_a_dialect_rejects() {
     let cat = Some("sales".into());
     let sch = Some("public".into());
     // PostgreSQL / Oracle / 达梦 / DB2 只接受 schema.table
-    for d in [Dialect::Postgres, Dialect::Oracle, Dialect::Dameng, Dialect::Db2] {
-        assert_eq!(qualified_ident(d, &cat, &sch, "orders", "\""), "\"public\".\"orders\"");
+    for d in [
+        Dialect::Postgres,
+        Dialect::Oracle,
+        Dialect::Dameng,
+        Dialect::Db2,
+    ] {
+        assert_eq!(
+            qualified_ident(d, &cat, &sch, "orders", "\""),
+            "\"public\".\"orders\""
+        );
     }
     // MySQL 系列的 schema 与 catalog 是同一个库，两段都拼会得到非法的 db.db.table
-    assert_eq!(qualified_ident(Dialect::Mysql, &cat, &sch, "orders", "`"), "`sales`.`orders`");
+    assert_eq!(
+        qualified_ident(Dialect::Mysql, &cat, &sch, "orders", "`"),
+        "`sales`.`orders`"
+    );
     // SQL Server / H2 / 未知驱动保留三段式
     for d in [Dialect::SqlServer, Dialect::H2, Dialect::Generic] {
         assert_eq!(
@@ -233,10 +324,19 @@ fn drops_the_qualifier_parts_a_dialect_rejects() {
         );
     }
     // 只有 catalog 的 PG 连接退回裸表名，交给 search_path 解析
-    assert_eq!(qualified_ident(Dialect::Postgres, &cat, &None, "orders", "\""), "\"orders\"");
+    assert_eq!(
+        qualified_ident(Dialect::Postgres, &cat, &None, "orders", "\""),
+        "\"orders\""
+    );
     // 空字符串等价于没有该限定段
     assert_eq!(
-        qualified_ident(Dialect::Postgres, &Some(String::new()), &sch, "orders", "\""),
+        qualified_ident(
+            Dialect::Postgres,
+            &Some(String::new()),
+            &sch,
+            "orders",
+            "\""
+        ),
         "\"public\".\"orders\""
     );
     // 非 MySQL 方言的 RENAME TO 只接受非限定新名

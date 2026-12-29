@@ -15,67 +15,85 @@ pub fn tab_manager_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
     let mut close_selected: Option<Vec<usize>> = None;
     let mut dismiss = false;
     {
-        let Some(mgr) = wb.tab_manager.as_mut() else { return };
+        let Some(mgr) = wb.tab_manager.as_mut() else {
+            return;
+        };
         // Tabs may have been closed while the dialog stayed open.
-        mgr.selected.retain(|id| rows.iter().any(|(row_id, _, _)| row_id == id));
+        mgr.selected
+            .retain(|id| rows.iter().any(|(row_id, _, _)| row_id == id));
         let mut select_all = false;
         let mut select_none = false;
-        ui.dialog("tab-manager").title(crate::i18n::tr("s0810")).children(|ui| {
-            ui.column().w_fill().gap(10).children(|ui| {
-                ui.text(crate::i18n::tr_args("s0935", &[("arg0", &rows.len()), ("arg1", &mgr.selected.len())]))
-                .text_sm()
-                .muted();
-                ui.row().gap(8).children(|ui| {
-                    if ui.button(crate::i18n::tr("s0311")).icon(IconName::Check).small()
-                        .disabled(rows.is_empty()).clicked()
-                    {
-                        select_all = true;
-                    }
-                    if ui.button(crate::i18n::tr("s0312")).small().disabled(mgr.selected.is_empty()).clicked() {
-                        select_none = true;
-                    }
-                });
-                if rows.is_empty() {
-                    ui.text(crate::i18n::tr("s0621")).text_sm().muted();
-                } else {
-                    ui.scroll().h(260).w_fill().children(|ui| {
-                        ui.column().w_fill().gap(2).children(|ui| {
-                            for (id, title, is_active) in &rows {
-                                let mut checked = mgr.selected.contains(id);
-                                let label = if *is_active {
-                                    crate::i18n::tr_args("s0967", &[("title", &(title))])
-                                } else {
-                                    title.clone()
-                                };
-                                if ui.checkbox(&mut checked, label).changed() {
-                                    if checked {
-                                        mgr.selected.insert(*id);
+        ui.dialog("tab-manager")
+            .title(crate::i18n::tr("s0810"))
+            .children(|ui| {
+                ui.column().w_fill().gap(10).children(|ui| {
+                    ui.text(crate::i18n::tr_args(
+                        "s0935",
+                        &[("arg0", &rows.len()), ("arg1", &mgr.selected.len())],
+                    ))
+                    .text_sm()
+                    .muted();
+                    ui.row().gap(8).children(|ui| {
+                        if ui
+                            .button(crate::i18n::tr("s0311"))
+                            .icon(IconName::Check)
+                            .small()
+                            .disabled(rows.is_empty())
+                            .clicked()
+                        {
+                            select_all = true;
+                        }
+                        if ui
+                            .button(crate::i18n::tr("s0312"))
+                            .small()
+                            .disabled(mgr.selected.is_empty())
+                            .clicked()
+                        {
+                            select_none = true;
+                        }
+                    });
+                    if rows.is_empty() {
+                        ui.text(crate::i18n::tr("s0621")).text_sm().muted();
+                    } else {
+                        ui.scroll().h(260).w_fill().children(|ui| {
+                            ui.column().w_fill().gap(2).children(|ui| {
+                                for (id, title, is_active) in &rows {
+                                    let mut checked = mgr.selected.contains(id);
+                                    let label = if *is_active {
+                                        crate::i18n::tr_args("s0967", &[("title", &(title))])
                                     } else {
-                                        mgr.selected.remove(id);
+                                        title.clone()
+                                    };
+                                    if ui.checkbox(&mut checked, label).changed() {
+                                        if checked {
+                                            mgr.selected.insert(*id);
+                                        } else {
+                                            mgr.selected.remove(id);
+                                        }
                                     }
                                 }
-                            }
+                            });
                         });
+                    }
+                    ui.separator();
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        ui.spacer();
+                        if ui.button(crate::i18n::tr("s0302")).small().clicked() {
+                            dismiss = true;
+                        }
+                        if ui
+                            .button(crate::i18n::tr("s0811"))
+                            .icon(IconName::Trash)
+                            .danger()
+                            .small()
+                            .disabled(mgr.selected.is_empty())
+                            .clicked()
+                        {
+                            close_selected = Some(mgr.selected.iter().copied().collect());
+                        }
                     });
-                }
-                ui.separator();
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.spacer();
-                    if ui.button(crate::i18n::tr("s0302")).small().clicked() {
-                        dismiss = true;
-                    }
-                    if ui.button(crate::i18n::tr("s0811"))
-                        .icon(IconName::Trash)
-                        .danger()
-                        .small()
-                        .disabled(mgr.selected.is_empty())
-                        .clicked()
-                    {
-                        close_selected = Some(mgr.selected.iter().copied().collect());
-                    }
                 });
             });
-        });
         if select_all {
             mgr.selected = rows.iter().map(|(id, _, _)| *id).collect();
         }

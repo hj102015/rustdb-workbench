@@ -35,5 +35,7 @@ pub use dialogs::dialogs;
 pub use export_dialog::{export_sql_dialog, truncate};
 pub use history::history;
 pub use menu::menu_bar;
-pub use shell::{GRID_ROW_HEIGHT, chrono_stamp, grid_cell, is_active_sql_tab, main_area, status_bar, title_bar};
+pub use shell::{
+    GRID_ROW_HEIGHT, chrono_stamp, grid_cell, is_active_sql_tab, main_area, status_bar, title_bar,
+};
 pub use toolbar::{run_active_sql, toolbar};

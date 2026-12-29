@@ -131,7 +131,7 @@ impl Default for SqlTab {
             conn_id: None,
             sql: String::new(),
             result: None,
-            status: crate::i18n::tr("s0162").into(),
+            status: crate::i18n::tr("s0162"),
             last_sql: String::new(),
             result_tab: 0,
             sort: None,
@@ -250,7 +250,7 @@ impl Default for DataTab {
             result: None,
             selected_row: None,
             sort: None,
-            status: crate::i18n::tr("s0162").into(),
+            status: crate::i18n::tr("s0162"),
             pk_columns: Vec::new(),
             edit_column: 0,
             edit_value: String::new(),
@@ -389,7 +389,7 @@ impl Default for StructureTab {
             indexes: Vec::new(),
             foreign_keys: Vec::new(),
             ddl: String::new(),
-            status: crate::i18n::tr("s0162").into(),
+            status: crate::i18n::tr("s0162"),
             selected_column: None,
             column_widths: Vec::new(),
             split: 160.0,
@@ -493,7 +493,11 @@ pub struct Tab {
 
 impl Tab {
     pub fn new(id: usize, title: impl Into<String>, kind: TabKind) -> Self {
-        Self { id, title: title.into(), kind }
+        Self {
+            id,
+            title: title.into(),
+            kind,
+        }
     }
 }
 

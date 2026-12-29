@@ -10,6 +10,6 @@ mod render;
 #[cfg(test)]
 mod tests;
 
-pub use design::type_options;
 pub(crate) use design::default_type_idx;
+pub use design::type_options;
 pub use render::render;

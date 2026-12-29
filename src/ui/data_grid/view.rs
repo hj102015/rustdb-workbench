@@ -31,12 +31,7 @@ pub struct GridLayout {
 impl GridLayout {
     /// 规范化顺序，保证是 `0..len` 的一个排列（兼容配置变更或列数变化）。
     fn normalized_order(&self, len: usize) -> Vec<usize> {
-        let mut order: Vec<usize> = self
-            .order
-            .iter()
-            .copied()
-            .filter(|&i| i < len)
-            .collect();
+        let mut order: Vec<usize> = self.order.iter().copied().filter(|&i| i < len).collect();
         let mut seen = BTreeSet::new();
         order.retain(|i| seen.insert(*i));
         for i in 0..len {
@@ -89,7 +84,11 @@ impl GridLayout {
     pub fn move_column(&mut self, len: usize, col: usize, left: bool) {
         let mut order = self.display_order(len);
         if let Some(pos) = order.iter().position(|&c| c == col) {
-            let target = if left { pos.saturating_sub(1) } else { (pos + 1).min(order.len() - 1) };
+            let target = if left {
+                pos.saturating_sub(1)
+            } else {
+                (pos + 1).min(order.len() - 1)
+            };
             order.swap(pos, target);
             self.order = order;
             self.frozen = 0;
@@ -111,8 +110,16 @@ impl GridLayout {
         let mut widths = vec![160.0; block.columns.len() + 1];
         widths[0] = 52.0;
         for &col in cols {
-            let header = block.columns.get(col)
-                .map(|c| if c.label.is_empty() { c.name.as_str() } else { c.label.as_str() })
+            let header = block
+                .columns
+                .get(col)
+                .map(|c| {
+                    if c.label.is_empty() {
+                        c.name.as_str()
+                    } else {
+                        c.label.as_str()
+                    }
+                })
                 .unwrap_or("");
             let mut max_chars = header.chars().count();
             for row in &block.rows {
@@ -121,11 +128,21 @@ impl GridLayout {
                 }
             }
             // 中文按约 2 个字符宽度估算，并限制在合理区间。
-            let visual: usize = header.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
-            let body: usize = block.rows.iter()
+            let visual: usize = header
+                .chars()
+                .map(|c| if c.is_ascii() { 1 } else { 2 })
+                .sum();
+            let body: usize = block
+                .rows
+                .iter()
                 .filter_map(|r| r.get(col).and_then(|v| v.as_deref()))
                 .take(200)
-                .map(|s| s.chars().take(80).map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>())
+                .map(|s| {
+                    s.chars()
+                        .take(80)
+                        .map(|c| if c.is_ascii() { 1 } else { 2 })
+                        .sum::<usize>()
+                })
                 .max()
                 .unwrap_or(0);
             let _ = max_chars;
@@ -154,19 +171,25 @@ fn match_cell(value: Option<&str>, needle: &str) -> bool {
     if let Some(rest) = needle.strip_prefix('=') {
         raw.eq_ignore_ascii_case(rest)
     } else if let Some(rest) = needle.strip_prefix('!') {
-        !raw.to_ascii_lowercase().contains(&rest.to_ascii_lowercase())
+        !raw.to_ascii_lowercase()
+            .contains(&rest.to_ascii_lowercase())
     } else if let Some(rest) = needle.strip_prefix('>') {
         match (raw.parse::<f64>(), rest.trim().parse::<f64>()) {
             (Ok(a), Ok(b)) => a > b,
-            _ => raw.to_ascii_lowercase().contains(&rest.trim().to_ascii_lowercase()),
+            _ => raw
+                .to_ascii_lowercase()
+                .contains(&rest.trim().to_ascii_lowercase()),
         }
     } else if let Some(rest) = needle.strip_prefix('<') {
         match (raw.parse::<f64>(), rest.trim().parse::<f64>()) {
             (Ok(a), Ok(b)) => a < b,
-            _ => raw.to_ascii_lowercase().contains(&rest.trim().to_ascii_lowercase()),
+            _ => raw
+                .to_ascii_lowercase()
+                .contains(&rest.trim().to_ascii_lowercase()),
         }
     } else {
-        raw.to_ascii_lowercase().contains(&needle.to_ascii_lowercase())
+        raw.to_ascii_lowercase()
+            .contains(&needle.to_ascii_lowercase())
     }
 }
 
@@ -237,8 +260,16 @@ pub fn format_selection(
     let headers: Vec<String> = visible_cols
         .iter()
         .map(|&c| {
-            block.columns.get(c)
-                .map(|col| if col.label.is_empty() { col.name.clone() } else { col.label.clone() })
+            block
+                .columns
+                .get(c)
+                .map(|col| {
+                    if col.label.is_empty() {
+                        col.name.clone()
+                    } else {
+                        col.label.clone()
+                    }
+                })
                 .unwrap_or_default()
         })
         .collect();
@@ -253,14 +284,22 @@ pub fn format_selection(
             for row in &rows {
                 let cells: Vec<String> = visible_cols
                     .iter()
-                    .map(|&c| row.get(c).cloned().flatten().unwrap_or_default().replace(['\t', '\n', '\r'], " "))
+                    .map(|&c| {
+                        row.get(c)
+                            .cloned()
+                            .flatten()
+                            .unwrap_or_default()
+                            .replace(['\t', '\n', '\r'], " ")
+                    })
                     .collect();
                 out.push(cells.join("\t"));
             }
             out.join("\n")
         }
         CopyFormat::Csv => {
-            let mut writer = csv::WriterBuilder::new().has_headers(false).from_writer(Vec::new());
+            let mut writer = csv::WriterBuilder::new()
+                .has_headers(false)
+                .from_writer(Vec::new());
             let _ = writer.write_record(&headers);
             for row in &rows {
                 let cells: Vec<String> = visible_cols
@@ -289,8 +328,10 @@ pub fn format_selection(
                     obj
                 })
                 .collect();
-            serde_json::to_string_pretty(&Value::Array(objects.into_iter().map(Value::Object).collect()))
-                .unwrap_or_default()
+            serde_json::to_string_pretty(&Value::Array(
+                objects.into_iter().map(Value::Object).collect(),
+            ))
+            .unwrap_or_default()
         }
         CopyFormat::Markdown => {
             let escape = |s: &str| s.replace('|', "\\|").replace(['\n', '\r'], " ");
@@ -309,7 +350,10 @@ pub fn format_selection(
             out.join("\n")
         }
         CopyFormat::Insert => {
-            let quoted: Vec<String> = headers.iter().map(|h| format!("\"{}\"", h.replace('"', "\"\""))).collect();
+            let quoted: Vec<String> = headers
+                .iter()
+                .map(|h| format!("\"{}\"", h.replace('"', "\"\"")))
+                .collect();
             let mut out = Vec::new();
             for row in &rows {
                 let vals: Vec<String> = visible_cols
@@ -319,7 +363,11 @@ pub fn format_selection(
                         Some(s) => format!("'{}'", s.replace('\'', "''")),
                     })
                     .collect();
-                out.push(format!("INSERT INTO \"{table}\" ({}) VALUES ({});", quoted.join(", "), vals.join(", ")));
+                out.push(format!(
+                    "INSERT INTO \"{table}\" ({}) VALUES ({});",
+                    quoted.join(", "),
+                    vals.join(", ")
+                ));
             }
             out.join("\n")
         }
@@ -329,17 +377,31 @@ pub fn format_selection(
                 let sets: Vec<String> = visible_cols
                     .iter()
                     .zip(&quoted_ident_headers(&headers))
-                    .map(|(&c, q)| format!("{} = {}", q, sql_value(row.get(c).and_then(|v| v.as_deref()))))
+                    .map(|(&c, q)| {
+                        format!(
+                            "{} = {}",
+                            q,
+                            sql_value(row.get(c).and_then(|v| v.as_deref()))
+                        )
+                    })
                     .collect();
                 let wheres: Vec<String> = visible_cols
                     .iter()
                     .zip(&quoted_ident_headers(&headers))
                     .map(|(&c, q)| match row.get(c).and_then(|v| v.as_deref()) {
                         None => format!("{q} IS NULL"),
-                        Some(_) => format!("{} = {}", q, sql_value(row.get(c).and_then(|v| v.as_deref()))),
+                        Some(_) => format!(
+                            "{} = {}",
+                            q,
+                            sql_value(row.get(c).and_then(|v| v.as_deref()))
+                        ),
                     })
                     .collect();
-                out.push(format!("UPDATE \"{table}\"\nSET {}\nWHERE {};", sets.join(", "), wheres.join(" AND ")));
+                out.push(format!(
+                    "UPDATE \"{table}\"\nSET {}\nWHERE {};",
+                    sets.join(", "),
+                    wheres.join(" AND ")
+                ));
             }
             out.join("\n")
         }
@@ -347,7 +409,10 @@ pub fn format_selection(
 }
 
 fn quoted_ident_headers(headers: &[String]) -> Vec<String> {
-    headers.iter().map(|h| format!("\"{}\"", h.replace('"', "\"\""))).collect()
+    headers
+        .iter()
+        .map(|h| format!("\"{}\"", h.replace('"', "\"\"")))
+        .collect()
 }
 
 fn sql_value(v: Option<&str>) -> String {
@@ -367,16 +432,23 @@ pub fn selection_summary(block: &ResultSetBlock, selected: &BTreeSet<usize>) -> 
         let mut count = 0usize;
         let mut sum = 0.0f64;
         for &r in selected {
-            if let Some(Some(s)) = block.rows.get(r).and_then(|row| row.get(c)) {
-                if let Ok(n) = s.trim().parse::<f64>() {
-                    sum += n;
-                    count += 1;
-                }
+            if let Some(Some(s)) = block.rows.get(r).and_then(|row| row.get(c))
+                && let Ok(n) = s.trim().parse::<f64>()
+            {
+                sum += n;
+                count += 1;
             }
         }
         if count > 0 && count == selected.len() {
-            let name = if meta.label.is_empty() { meta.name.as_str() } else { meta.label.as_str() };
-            parts.push(crate::i18n::tr_args("s0964", &[("name", &(name)), ("sum", &(format_number(sum)))]));
+            let name = if meta.label.is_empty() {
+                meta.name.as_str()
+            } else {
+                meta.label.as_str()
+            };
+            parts.push(crate::i18n::tr_args(
+                "s0964",
+                &[("name", &(name)), ("sum", &(format_number(sum)))],
+            ));
         }
     }
     parts.join(" · ")
@@ -398,7 +470,11 @@ pub fn parse_tsv_paste(text: &str) -> Vec<Vec<Option<String>>> {
             line.split('\t')
                 .map(|cell| {
                     let v = cell.trim();
-                    if v.is_empty() { None } else { Some(v.to_string()) }
+                    if v.is_empty() {
+                        None
+                    } else {
+                        Some(v.to_string())
+                    }
                 })
                 .collect()
         })
@@ -417,19 +493,28 @@ pub fn build_where_update_sql(
 ) -> Result<String, String> {
     let where_clause = where_clause.trim();
     if where_clause.is_empty() {
-        return Err(crate::i18n::tr("s0399").into());
+        return Err(crate::i18n::tr("s0399"));
     }
     let mysql = dialect == Dialect::Mysql || quote == "`";
     let lit = match value {
         None => "NULL".into(),
         Some(v) => {
-            let escaped = if mysql { v.replace('\\', "\\\\") } else { v.to_string() };
+            let escaped = if mysql {
+                v.replace('\\', "\\\\")
+            } else {
+                v.to_string()
+            };
             format!("'{}'", escaped.replace('\'', "''"))
         }
     };
     let close = if quote == "[" { "]" } else { quote };
-    let ident = format!("{quote}{}{close}", column.replace(close, &format!("{close}{close}")));
-    Ok(format!("UPDATE {full_table}\nSET {ident} = {lit}\nWHERE {where_clause};"))
+    let ident = format!(
+        "{quote}{}{close}",
+        column.replace(close, &format!("{close}{close}"))
+    );
+    Ok(format!(
+        "UPDATE {full_table}\nSET {ident} = {lit}\nWHERE {where_clause};"
+    ))
 }
 
 /// 单元格详情的 JSON 格式化；不是合法 JSON 时原样返回。
@@ -472,9 +557,21 @@ mod tests {
     fn sample_block() -> ResultSetBlock {
         ResultSetBlock {
             columns: vec![
-                ColumnMeta { name: "id".into(), label: "id".into(), ..Default::default() },
-                ColumnMeta { name: "name".into(), label: "姓名".into(), ..Default::default() },
-                ColumnMeta { name: "empty".into(), label: "empty".into(), ..Default::default() },
+                ColumnMeta {
+                    name: "id".into(),
+                    label: "id".into(),
+                    ..Default::default()
+                },
+                ColumnMeta {
+                    name: "name".into(),
+                    label: "姓名".into(),
+                    ..Default::default()
+                },
+                ColumnMeta {
+                    name: "empty".into(),
+                    label: "empty".into(),
+                    ..Default::default()
+                },
             ],
             rows: vec![
                 vec![Some("1".into()), Some("Alice".into()), None],
@@ -528,25 +625,73 @@ mod tests {
         let block = sample_block();
         let selected = BTreeSet::from([0, 1]);
         let cols = vec![0, 1];
-        assert_eq!(format_selection(&block, &[0, 1, 2], &selected, &cols, CopyFormat::Tsv, "t"),
-            "id\t姓名\n1\tAlice\n2\tBob");
-        assert!(format_selection(&block, &[0, 1, 2], &selected, &cols, CopyFormat::Json, "t").contains("Alice"));
-        assert!(format_selection(&block, &[0, 1, 2], &selected, &cols, CopyFormat::Markdown, "t").starts_with("| id | 姓名 |"));
-        assert_eq!(format_selection(&block, &[0, 1, 2], &selected, &cols, CopyFormat::Insert, "t"),
-            "INSERT INTO \"t\" (\"id\", \"姓名\") VALUES ('1', 'Alice');\nINSERT INTO \"t\" (\"id\", \"姓名\") VALUES ('2', 'Bob');");
-        assert!(format_selection(&block, &[0, 1, 2], &selected, &cols, CopyFormat::Update, "t").contains("SET \"id\" = '1'"));
-        assert_eq!(selection_summary(&block, &selected), "已选 2 行 · id 求和 3");
+        assert_eq!(
+            format_selection(&block, &[0, 1, 2], &selected, &cols, CopyFormat::Tsv, "t"),
+            "id\t姓名\n1\tAlice\n2\tBob"
+        );
+        assert!(
+            format_selection(&block, &[0, 1, 2], &selected, &cols, CopyFormat::Json, "t")
+                .contains("Alice")
+        );
+        assert!(
+            format_selection(
+                &block,
+                &[0, 1, 2],
+                &selected,
+                &cols,
+                CopyFormat::Markdown,
+                "t"
+            )
+            .starts_with("| id | 姓名 |")
+        );
+        assert_eq!(
+            format_selection(
+                &block,
+                &[0, 1, 2],
+                &selected,
+                &cols,
+                CopyFormat::Insert,
+                "t"
+            ),
+            "INSERT INTO \"t\" (\"id\", \"姓名\") VALUES ('1', 'Alice');\nINSERT INTO \"t\" (\"id\", \"姓名\") VALUES ('2', 'Bob');"
+        );
+        assert!(
+            format_selection(
+                &block,
+                &[0, 1, 2],
+                &selected,
+                &cols,
+                CopyFormat::Update,
+                "t"
+            )
+            .contains("SET \"id\" = '1'")
+        );
+        assert_eq!(
+            selection_summary(&block, &selected),
+            "已选 2 行 · id 求和 3"
+        );
     }
 
     #[test]
     fn paste_and_where_update_and_json_detail() {
-        assert_eq!(parse_tsv_paste("1\tAlice\n2\t\n"), vec![
-            vec![Some("1".into()), Some("Alice".into())],
-            vec![Some("2".into()), None],
-        ]);
+        assert_eq!(
+            parse_tsv_paste("1\tAlice\n2\t\n"),
+            vec![
+                vec![Some("1".into()), Some("Alice".into())],
+                vec![Some("2".into()), None],
+            ]
+        );
         assert!(build_where_update_sql(Dialect::Mysql, "`", "`t`", "name", Some("X"), "").is_err());
         assert_eq!(
-            build_where_update_sql(Dialect::Mysql, "`", "`t`", "name", Some("O'Brien"), "id = 1").unwrap(),
+            build_where_update_sql(
+                Dialect::Mysql,
+                "`",
+                "`t`",
+                "name",
+                Some("O'Brien"),
+                "id = 1"
+            )
+            .unwrap(),
             "UPDATE `t`\nSET `name` = 'O''Brien'\nWHERE id = 1;"
         );
         assert!(format_json_if_valid("{\"a\":1}").contains("\n  \"a\": 1"));

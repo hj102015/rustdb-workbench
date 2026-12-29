@@ -86,7 +86,11 @@ mod tests {
     #[test]
     fn translation_catalogs_are_consistent() {
         let problems = super::check();
-        assert!(problems.is_empty(), "译文缺失或不一致:\n{}", problems.join("\n"));
+        assert!(
+            problems.is_empty(),
+            "译文缺失或不一致:\n{}",
+            problems.join("\n")
+        );
     }
 
     #[test]

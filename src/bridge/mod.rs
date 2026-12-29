@@ -67,9 +67,18 @@ impl BridgeClient {
         cmd.stderr(Stdio::piped());
 
         let mut child = cmd.spawn().map_err(|e| format!("启动 Java 失败: {e}"))?;
-        let stdin = child.stdin.take().ok_or_else(|| crate::i18n::tr("s0086").to_string())?;
-        let stdout = child.stdout.take().ok_or_else(|| crate::i18n::tr("s0087").to_string())?;
-        crate::logging::info(&crate::i18n::tr_args("s0851", &[("arg0", &java.display()), ("arg1", &child.id())]));
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| crate::i18n::tr("s0086").to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| crate::i18n::tr("s0087").to_string())?;
+        crate::logging::info(&crate::i18n::tr_args(
+            "s0851",
+            &[("arg0", &java.display()), ("arg1", &child.id())],
+        ));
         if let Some(stderr) = child.stderr.take() {
             // Java stack traces used to be lost: a GUI has no terminal to print them to.
             std::thread::spawn(move || {
@@ -109,7 +118,7 @@ impl BridgeClient {
                 // Only mark dead if this is still the active child; a restart swaps the channel.
                 if state.child.as_ref().is_some_and(|c| c.id() == child_id) {
                     state.alive = false;
-                    state.last_error = Some(crate::i18n::tr("s0012").into());
+                    state.last_error = Some(crate::i18n::tr("s0012"));
                 }
             }
             crate::logging::error(&crate::i18n::tr("s0089"));
@@ -130,7 +139,7 @@ impl BridgeClient {
         if let Ok(mut slot) = self.rx.lock() {
             *slot = rx;
         } else {
-            return Err(crate::i18n::tr("s0090").into());
+            return Err(crate::i18n::tr("s0090"));
         }
 
         let mut groups = serde_json::Map::new();
@@ -157,11 +166,14 @@ impl BridgeClient {
                 classes.insert(db_type.clone(), Value::String(class.to_string()));
             }
         }
-        let configure_id = self.send("configure", json!({
-            "driverGroups": Value::Object(groups),
-            "driverPaths": legacy,
-            "driverClasses": Value::Object(classes),
-        }))?;
+        let configure_id = self.send(
+            "configure",
+            json!({
+                "driverGroups": Value::Object(groups),
+                "driverPaths": legacy,
+                "driverClasses": Value::Object(classes),
+            }),
+        )?;
         let info_id = self.send("info", json!({}))?;
         Ok((configure_id, info_id))
     }
@@ -169,7 +181,7 @@ impl BridgeClient {
     pub fn send(&self, cmd: &str, params: Value) -> Result<u64, String> {
         let mut state = self.state.lock().map_err(|e| e.to_string())?;
         if !state.alive {
-            return Err(crate::i18n::tr("s0091").into());
+            return Err(crate::i18n::tr("s0091"));
         }
         let id = state.next_id;
         state.next_id += 1;
@@ -193,7 +205,7 @@ impl BridgeClient {
             }
         } else {
             state.alive = false;
-            return Err(crate::i18n::tr("s0092").into());
+            return Err(crate::i18n::tr("s0092"));
         }
         Ok(id)
     }

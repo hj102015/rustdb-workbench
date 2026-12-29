@@ -25,10 +25,7 @@ enum Source {
     },
     /// A worksheet plus the next row to convert; cells are converted lazily so the
     /// sheet is not duplicated as owned strings.
-    Sheet {
-        range: Range<Data>,
-        row: usize,
-    },
+    Sheet { range: Range<Data>, row: usize },
 }
 
 pub struct ImportSource {
@@ -65,14 +62,20 @@ impl ImportSource {
         Self::load_csv(path, file_name, has_header)
     }
 
-    fn load_csv(path: &Path, file_name: String, has_header: bool) -> Result<Self, String> {        let mut file = File::open(path).map_err(|e| format!("无法打开文件: {e}"))?;
+    fn load_csv(path: &Path, file_name: String, has_header: bool) -> Result<Self, String> {
+        let mut file = File::open(path).map_err(|e| format!("无法打开文件: {e}"))?;
         let mut prefix = Vec::new();
         (&mut file)
             .take(65536)
             .read_to_end(&mut prefix)
             .map_err(|e| format!("读取文件失败: {e}"))?;
         let encoding = detect_encoding(&prefix);
-        let encoding_label = if encoding == UTF_8 { "UTF-8" } else { "GB18030" }.to_string();
+        let encoding_label = if encoding == UTF_8 {
+            "UTF-8"
+        } else {
+            "GB18030"
+        }
+        .to_string();
         let delimiter = detect_delimiter(&prefix, encoding);
         let strip_bom = prefix.starts_with(&[0xef, 0xbb, 0xbf]);
         drop(file);
@@ -112,7 +115,8 @@ impl ImportSource {
         has_header: bool,
         sheet: Option<&str>,
     ) -> Result<Self, String> {
-        let mut workbook = open_workbook_auto(path).map_err(|e| format!("无法读取 Excel 文件: {e}"))?;
+        let mut workbook =
+            open_workbook_auto(path).map_err(|e| format!("无法读取 Excel 文件: {e}"))?;
         let sheets = workbook.sheet_names();
         let selected = sheet
             .filter(|s| sheets.iter().any(|name| name == s))
@@ -144,7 +148,9 @@ impl ImportSource {
     fn init_headers(&mut self) -> Result<(), String> {
         let first = self.read_raw_row()?;
         let mut headers: Vec<String> = match first {
-            Some(row) if self.has_header => row.into_iter().map(|v| v.unwrap_or_default()).collect(),
+            Some(row) if self.has_header => {
+                row.into_iter().map(|v| v.unwrap_or_default()).collect()
+            }
             Some(row) => {
                 self.buffer.push_back(row.clone());
                 (1..=row.len().max(1)).map(|i| format!("列{i}")).collect()
@@ -152,7 +158,7 @@ impl ImportSource {
             None => Vec::new(),
         };
         if headers.is_empty() {
-            headers.push(crate::i18n::tr("s0142").into());
+            headers.push(crate::i18n::tr("s0142"));
         }
         self.preview = Vec::new();
         while self.preview.len() < 8 {
@@ -165,7 +171,10 @@ impl ImportSource {
         }
         let width = self.preview.iter().map(|r| r.len()).max().unwrap_or(0);
         while headers.len() < width {
-            headers.push(crate::i18n::tr_args("s0852", &[("arg0", &(headers.len() + 1))]));
+            headers.push(crate::i18n::tr_args(
+                "s0852",
+                &[("arg0", &(headers.len() + 1))],
+            ));
         }
         self.headers = headers;
         Ok(())
@@ -227,7 +236,9 @@ impl ImportSource {
             match row {
                 Some(r) => {
                     self.rows_read += 1;
-                    if r.iter().any(|v| v.as_deref().is_some_and(|s| !s.trim().is_empty())) {
+                    if r.iter()
+                        .any(|v| v.as_deref().is_some_and(|s| !s.trim().is_empty()))
+                    {
                         return Ok(Some(r));
                     }
                 }
@@ -332,7 +343,10 @@ mod tests {
 
     #[test]
     fn parses_utf8_bom_csv_with_semicolon_delimiter() {
-        let path = temp_csv("semi.csv", b"\xef\xbb\xbfid;name;note\n1;Alice;\"a;b\"\n2;Bob;\n");
+        let path = temp_csv(
+            "semi.csv",
+            b"\xef\xbb\xbfid;name;note\n1;Alice;\"a;b\"\n2;Bob;\n",
+        );
         let mut src = ImportSource::load(&path, true, None).unwrap();
         assert_eq!(src.headers, vec!["id", "name", "note"]);
         assert_eq!(src.delimiter, b';');

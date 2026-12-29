@@ -79,7 +79,9 @@ pub struct TransferState {
 
 /// Prefills the mapping: match by column name first, then fill the remaining targets in order.
 pub fn auto_map_import(dialog: &mut ImportDialog) {
-    let Some(source) = dialog.source.as_ref() else { return };
+    let Some(source) = dialog.source.as_ref() else {
+        return;
+    };
     let mut mapping = vec![usize::MAX; source.headers.len()];
     let mut used = vec![false; dialog.target_columns.len()];
     for (i, name) in source.headers.iter().enumerate() {

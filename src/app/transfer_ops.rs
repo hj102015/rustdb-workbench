@@ -1,7 +1,7 @@
 //! 导入 / 导出：连接配置导入导出、SQL 备份脚本、整文件执行与 CSV/Excel 导入。
 
-use super::*;
 use super::tree::collect_table_nodes;
+use super::*;
 
 use serde_json::{Value, json};
 
@@ -49,7 +49,10 @@ impl Workbench {
                     error: None,
                     passphrase: String::new(),
                 });
-                self.status = crate::i18n::tr_args("s0953", &[("path", &(path.display())), ("count", &(count))]);
+                self.status = crate::i18n::tr_args(
+                    "s0953",
+                    &[("path", &(path.display())), ("count", &(count))],
+                );
             }
             Err(e) => {
                 self.status = e.clone();
@@ -70,7 +73,7 @@ impl Workbench {
         match config::load_connection_bundle(path, passphrase) {
             Ok(bundle) => {
                 if bundle.connections.is_empty() {
-                    self.toast = Some((crate::i18n::tr("s0063").into(), true));
+                    self.toast = Some((crate::i18n::tr("s0063"), true));
                     return;
                 }
                 let selected = bundle.connections.iter().map(|c| c.id.clone()).collect();
@@ -87,7 +90,7 @@ impl Workbench {
             }
             Err(e) if e.contains(&crate::i18n::tr("s0064")) => {
                 self.conn_io.pending_import_passphrase = Some(path.to_path_buf());
-                self.status = crate::i18n::tr("s0065").into();
+                self.status = crate::i18n::tr("s0065");
             }
             Err(e) => {
                 if e.contains(&crate::i18n::tr("s0066")) {
@@ -105,7 +108,9 @@ impl Workbench {
     }
 
     pub fn export_connection_file(&mut self, path: &std::path::Path) {
-        let Some(io) = self.conn_io.dialog.clone() else { return };
+        let Some(io) = self.conn_io.dialog.clone() else {
+            return;
+        };
         if io.mode != ConnIoMode::Export {
             return;
         }
@@ -117,21 +122,32 @@ impl Workbench {
             .cloned()
             .collect();
         if conns.is_empty() {
-            self.toast = Some((crate::i18n::tr("s0067").into(), true));
+            self.toast = Some((crate::i18n::tr("s0067"), true));
             return;
         }
         let encrypted = !io.passphrase.trim().is_empty();
         let result = if encrypted {
-            config::export_connections_encrypted(path, &conns, &self.config.groups, io.passphrase.trim())
+            config::export_connections_encrypted(
+                path,
+                &conns,
+                &self.config.groups,
+                io.passphrase.trim(),
+            )
         } else {
             config::export_connections(path, &conns, &self.config.groups)
         };
         match result {
             Ok(count) => {
                 let msg = if encrypted {
-                    crate::i18n::tr_args("s0956", &[("count", &(count)), ("path", &(path.display()))])
+                    crate::i18n::tr_args(
+                        "s0956",
+                        &[("count", &(count)), ("path", &(path.display()))],
+                    )
                 } else {
-                    crate::i18n::tr_args("s0955", &[("count", &(count)), ("path", &(path.display()))])
+                    crate::i18n::tr_args(
+                        "s0955",
+                        &[("count", &(count)), ("path", &(path.display()))],
+                    )
                 };
                 self.status = msg.clone();
                 self.toast = Some((msg, false));
@@ -147,7 +163,9 @@ impl Workbench {
 
     /// Merge the selected connections: same id replaces the existing profile, new ids are added.
     pub fn apply_connection_import(&mut self) {
-        let Some(io) = self.conn_io.dialog.clone() else { return };
+        let Some(io) = self.conn_io.dialog.clone() else {
+            return;
+        };
         if io.mode != ConnIoMode::Import {
             return;
         }
@@ -216,9 +234,11 @@ impl Workbench {
     }
 
     pub fn send_export_sql(&mut self, file: String) {
-        let Some(dialog) = self.transfer.export.clone() else { return };
+        let Some(dialog) = self.transfer.export.clone() else {
+            return;
+        };
         if !dialog.include_schema && !dialog.include_data {
-            self.toast = Some((crate::i18n::tr("s0069").into(), true));
+            self.toast = Some((crate::i18n::tr("s0069"), true));
             return;
         }
         let mut tables = Vec::new();
@@ -230,7 +250,7 @@ impl Workbench {
             }
         }
         if tables.is_empty() {
-            self.toast = Some((crate::i18n::tr("s0070").into(), true));
+            self.toast = Some((crate::i18n::tr("s0070"), true));
             return;
         }
         let count = tables.len();
@@ -261,23 +281,25 @@ impl Workbench {
 
     pub fn begin_execute_file(&mut self) {
         let Some(conn_id) = self.active_conn_id() else {
-            self.toast = Some((crate::i18n::tr("s0071").into(), true));
+            self.toast = Some((crate::i18n::tr("s0071"), true));
             return;
         };
         if !self.connected.contains(&conn_id) {
-            self.toast = Some((crate::i18n::tr("s0020").into(), true));
+            self.toast = Some((crate::i18n::tr("s0020"), true));
             return;
         }
         self.execute_file_pending = true;
     }
 
     pub fn send_execute_file(&mut self, file: std::path::PathBuf) {
-        let Some(conn_id) = self.active_conn_id() else { return };
-        if let Some(profile) = self.config.connections.iter().find(|c| c.id == conn_id) {
-            if profile.read_only {
-                self.toast = Some((crate::i18n::tr("s0072").into(), true));
-                return;
-            }
+        let Some(conn_id) = self.active_conn_id() else {
+            return;
+        };
+        if let Some(profile) = self.config.connections.iter().find(|c| c.id == conn_id)
+            && profile.read_only
+        {
+            self.toast = Some((crate::i18n::tr("s0072"), true));
+            return;
         }
         self.confirm_sql_file = Some((conn_id, file.to_string_lossy().into_owned()));
     }
@@ -293,17 +315,19 @@ impl Workbench {
             }),
             PendingAction::ExecuteFile(conn_id),
         );
-        self.status = crate::i18n::tr("s0073").into();
+        self.status = crate::i18n::tr("s0073");
     }
 
     pub fn begin_import(&mut self, node: Option<&DbNode>) {
-        let conn_id = node.map(|n| n.conn_id.clone()).or_else(|| self.active_conn_id());
+        let conn_id = node
+            .map(|n| n.conn_id.clone())
+            .or_else(|| self.active_conn_id());
         let Some(conn_id) = conn_id else {
-            self.toast = Some((crate::i18n::tr("s0071").into(), true));
+            self.toast = Some((crate::i18n::tr("s0071"), true));
             return;
         };
         if !self.connected.contains(&conn_id) {
-            self.toast = Some((crate::i18n::tr("s0020").into(), true));
+            self.toast = Some((crate::i18n::tr("s0020"), true));
             return;
         }
         let (catalog, schema, table) = match node {
@@ -342,10 +366,17 @@ impl Workbench {
     }
 
     pub fn load_import_file(&mut self, path: &std::path::Path) {
-        let (has_header, sheet) = self.transfer.import.as_ref()
+        let (has_header, sheet) = self
+            .transfer
+            .import
+            .as_ref()
             .map(|d| (d.has_header, d.sheet.clone()))
             .unwrap_or((true, String::new()));
-        match ImportSource::load(path, has_header, if sheet.is_empty() { None } else { Some(&sheet) }) {
+        match ImportSource::load(
+            path,
+            has_header,
+            if sheet.is_empty() { None } else { Some(&sheet) },
+        ) {
             Ok(source) => {
                 if let Some(dlg) = self.transfer.import.as_mut() {
                     dlg.sheet = source.sheet.clone();
@@ -362,25 +393,32 @@ impl Workbench {
     }
 
     pub fn reload_import_file(&mut self) {
-        let Some(path) = self.transfer.import.as_ref()
+        let Some(path) = self
+            .transfer
+            .import
+            .as_ref()
             .and_then(|d| d.source.as_ref())
             .map(|s| s.path.clone())
-        else { return };
+        else {
+            return;
+        };
         self.load_import_file(std::path::Path::new(&path));
     }
 
     pub fn start_import(&mut self) {
-        let Some(dlg) = self.transfer.import.as_ref() else { return };
+        let Some(dlg) = self.transfer.import.as_ref() else {
+            return;
+        };
         if dlg.table.trim().is_empty() {
-            self.toast = Some((crate::i18n::tr("s0074").into(), true));
+            self.toast = Some((crate::i18n::tr("s0074"), true));
             return;
         }
         if dlg.source.is_none() {
-            self.toast = Some((crate::i18n::tr("s0075").into(), true));
+            self.toast = Some((crate::i18n::tr("s0075"), true));
             return;
         }
         if !dlg.mapping.iter().any(|&m| m != usize::MAX) {
-            self.toast = Some((crate::i18n::tr("s0076").into(), true));
+            self.toast = Some((crate::i18n::tr("s0076"), true));
             return;
         }
         if let Some(dlg) = self.transfer.import.as_mut() {
@@ -390,21 +428,23 @@ impl Workbench {
             dlg.failed = 0;
             dlg.errors.clear();
             dlg.cancel_requested = false;
-            dlg.message = crate::i18n::tr("s0077").into();
+            dlg.message = crate::i18n::tr("s0077");
         }
         self.send_import_batch();
     }
 
     /// Sends the next batch of mapped rows to the JDBC bridge.
     pub fn send_import_batch(&mut self) {
-        let Some(dlg) = self.transfer.import.as_mut() else { return };
+        let Some(dlg) = self.transfer.import.as_mut() else {
+            return;
+        };
         if dlg.stage != ImportStage::Running {
             return;
         }
         if dlg.cancel_requested || dlg.source.as_ref().is_none_or(|s| s.is_done()) {
             dlg.stage = ImportStage::Done;
             dlg.message = if dlg.cancel_requested {
-                crate::i18n::tr("s0078").into()
+                crate::i18n::tr("s0078")
             } else {
                 crate::i18n::tr_args("s0844", &[("arg0", &dlg.inserted), ("arg1", &dlg.failed)])
             };
@@ -418,7 +458,14 @@ impl Workbench {
                 // A broken CSV row stops the run explicitly instead of looking like a
                 // completed import.
                 dlg.stage = ImportStage::Done;
-                dlg.message = crate::i18n::tr_args("s0959", &[("arg0", &(dlg.inserted)), ("arg1", &(dlg.failed)), ("e", &(e))]);
+                dlg.message = crate::i18n::tr_args(
+                    "s0959",
+                    &[
+                        ("arg0", &(dlg.inserted)),
+                        ("arg1", &(dlg.failed)),
+                        ("e", &(e)),
+                    ],
+                );
                 let msg = dlg.message.clone();
                 self.status = msg.clone();
                 self.toast = Some((msg, true));
@@ -427,25 +474,51 @@ impl Workbench {
         };
         if raw.is_empty() {
             dlg.stage = ImportStage::Done;
-            dlg.message = crate::i18n::tr_args("s0844", &[("arg0", &dlg.inserted), ("arg1", &dlg.failed)]);
+            dlg.message =
+                crate::i18n::tr_args("s0844", &[("arg0", &dlg.inserted), ("arg1", &dlg.failed)]);
             self.status = dlg.message.clone();
             return;
         }
         let mapping = dlg.mapping.clone();
         let empty_as_null = dlg.empty_as_null;
-        let headers = dlg.source.as_ref().map(|s| s.headers.clone()).unwrap_or_default();
-        let columns: Vec<String> = mapping.iter().enumerate().filter_map(|(src, &dst)| {
-            if dst == usize::MAX { return None; }
-            dlg.target_columns.get(dst).map(|c| c.name.clone())
-                .or_else(|| headers.get(src).cloned())
-        }).collect();
-        let rows: Vec<Vec<Option<String>>> = raw.iter().map(|r| {
-            mapping.iter().enumerate().filter_map(|(src, &dst)| {
-                if dst == usize::MAX { return None; }
-                let value = r.get(src).and_then(|v| v.clone());
-                Some(if empty_as_null { value.filter(|s| !s.is_empty()) } else { value })
-            }).collect()
-        }).collect();
+        let headers = dlg
+            .source
+            .as_ref()
+            .map(|s| s.headers.clone())
+            .unwrap_or_default();
+        let columns: Vec<String> = mapping
+            .iter()
+            .enumerate()
+            .filter_map(|(src, &dst)| {
+                if dst == usize::MAX {
+                    return None;
+                }
+                dlg.target_columns
+                    .get(dst)
+                    .map(|c| c.name.clone())
+                    .or_else(|| headers.get(src).cloned())
+            })
+            .collect();
+        let rows: Vec<Vec<Option<String>>> = raw
+            .iter()
+            .map(|r| {
+                mapping
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(src, &dst)| {
+                        if dst == usize::MAX {
+                            return None;
+                        }
+                        let value = r.get(src).and_then(|v| v.clone());
+                        Some(if empty_as_null {
+                            value.filter(|s| !s.is_empty())
+                        } else {
+                            value
+                        })
+                    })
+                    .collect()
+            })
+            .collect();
         let params = json!({
             "session": dlg.conn_id,
             "catalog": dlg.catalog,
@@ -457,7 +530,8 @@ impl Workbench {
             "stopOnError": dlg.stop_on_error,
         });
         dlg.sent_rows += rows.len();
-        self.status = crate::i18n::tr_args("s0850", &[("arg0", &dlg.table), ("arg1", &dlg.sent_rows)]);
+        self.status =
+            crate::i18n::tr_args("s0850", &[("arg0", &dlg.table), ("arg1", &dlg.sent_rows)]);
         if !self.send("import_rows", params, PendingAction::ImportBatch) {
             // No response will ever arrive for this batch, so the wizard must not stay
             // in `Running` with no way to close it.
@@ -468,13 +542,22 @@ impl Workbench {
     /// Ends a running import when no response can arrive any more (bridge restart, send
     /// failure). Without this the wizard stays in `Running` forever.
     pub fn abort_import(&mut self, reason: &str) {
-        let Some(dlg) = self.transfer.import.as_mut() else { return };
+        let Some(dlg) = self.transfer.import.as_mut() else {
+            return;
+        };
         if dlg.stage != ImportStage::Running {
             return;
         }
         dlg.stage = ImportStage::Done;
         dlg.cancel_requested = true;
-        dlg.message = crate::i18n::tr_args("s0960", &[("arg0", &(dlg.inserted)), ("arg1", &(dlg.failed)), ("reason", &(reason))]);
+        dlg.message = crate::i18n::tr_args(
+            "s0960",
+            &[
+                ("arg0", &(dlg.inserted)),
+                ("arg1", &(dlg.failed)),
+                ("reason", &(reason)),
+            ],
+        );
         let msg = dlg.message.clone();
         self.status = msg.clone();
         self.toast = Some((msg, true));
@@ -482,7 +565,9 @@ impl Workbench {
 
     pub fn handle_import_columns(&mut self, data: &Value) {
         let cols: Vec<ColumnInfo> = parse_list(data);
-        let Some(dlg) = self.transfer.import.as_mut() else { return };
+        let Some(dlg) = self.transfer.import.as_mut() else {
+            return;
+        };
         dlg.target_columns = cols;
         if !dlg.mapping_touched {
             auto_map_import(dlg);
