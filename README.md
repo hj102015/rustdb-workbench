@@ -128,7 +128,7 @@ Release 只包含以下五个安装包，不再附加 zip 或 tar.gz：
 - `rustdb-workbench_<版本>_amd64.deb`、`rustdb-workbench_<版本>_arm64.deb`
 - `rustdb-workbench-<版本>-1.x86_64.rpm`、`rustdb-workbench-<版本>-1.aarch64.rpm`
 
-标签名带 `-`（如 `v1.2.1-beta.1`）会自动标记为预发布。普通 `main` 分支推送仍只上传 Actions Artifacts，不会创建 Release。
+标签名带 `-`（如 `v1.2.2-beta.1`）会自动标记为预发布。普通 `main` 分支推送仍只上传 Actions Artifacts，不会创建 Release。
 
 ### 打包 Debian / RPM 安装包
 
@@ -146,11 +146,11 @@ Release 只包含以下五个安装包，不再附加 zip 或 tar.gz：
 
 ```bash
 # Debian / Ubuntu / 统信 UOS / deb 版麒麟
-sudo apt install ./dist/rustdb-workbench_1.2.1_amd64.deb
+sudo apt install ./dist/rustdb-workbench_1.2.2_amd64.deb
 sudo apt remove rustdb-workbench
 
 # Fedora / RHEL / openEuler / rpm 版麒麟
-sudo dnf install ./dist/rustdb-workbench-1.2.1-1.x86_64.rpm   # 旧系统用 yum 亦可
+sudo dnf install ./dist/rustdb-workbench-1.2.2-1.x86_64.rpm   # 旧系统用 yum 亦可
 sudo dnf remove rustdb-workbench
 ```
 

@@ -100,6 +100,23 @@ pub fn local_key_path() -> std::path::PathBuf {
 }
 
 pub fn load_or_create_local_key() -> std::io::Result<[u8; 32]> {
+    // 进程内只加载/创建一次：多个线程同时首次加密时会竞争同一个密钥文件，
+    // 若在加密与解密之间被另一个线程重新生成，就会用不同密钥解密而失败。
+    static KEY_CACHE: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    static KEY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if let Some(key) = KEY_CACHE.get() {
+        return Ok(*key);
+    }
+    let _guard = KEY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(key) = KEY_CACHE.get() {
+        return Ok(*key);
+    }
+    let key = read_or_create_local_key()?;
+    let _ = KEY_CACHE.set(key);
+    Ok(key)
+}
+
+fn read_or_create_local_key() -> std::io::Result<[u8; 32]> {
     let path = local_key_path();
     if let Ok(text) = std::fs::read_to_string(&path)
         && let Ok(bytes) = b64().decode(text.trim())
