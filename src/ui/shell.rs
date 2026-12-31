@@ -39,8 +39,8 @@ pub fn grid_cell<R>(
     })
 }
 
-/// Single-layer window bar: menus on the left, window controls on the right,
-/// and empty space drags (double-click toggles maximize) the frameless window.
+/// Top bar: menus on the left and window controls on the right, without a centered title.
+/// The window is frameless, so empty space still drags it (double-click toggles maximize).
 pub fn title_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
     let bg = ui.theme().background;
     ui.row()
@@ -51,8 +51,6 @@ pub fn title_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
         .py(2)
         .children(|ui| {
             ui.row().children(|ui| menu_bar(wb, ui));
-            ui.spacer();
-            ui.text("RustDB Workbench").text_sm().muted();
             ui.spacer();
             ui.row().gap(0).children(|ui| {
                 if ui

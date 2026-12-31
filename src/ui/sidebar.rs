@@ -421,7 +421,7 @@ fn declare_node(
             .map(|(ic, _)| ic.clone())
             .unwrap_or_else(|| IconSource::Bitmap(db_icons::generic_bitmap().clone()))
     } else {
-        IconSource::Named(icon_for(node.kind))
+        IconSource::Named(icon_for(node))
     };
     let value = node.id.clone();
     let label = if node.kind == NodeKind::Connection {
@@ -801,15 +801,66 @@ fn render_sql_library(wb: &mut Workbench, ui: &mut Ui<'_>) {
     });
 }
 
-fn icon_for(kind: NodeKind) -> IconName {
-    match kind {
-        NodeKind::Group => IconName::Folder,
-        NodeKind::Connection => IconName::Database,
-        NodeKind::Catalog => IconName::Folder,
-        NodeKind::Schema => IconName::Braces,
+fn icon_for(node: &DbNode) -> IconName {
+    match node.kind {
+        // 用户分组用“多层文件夹”，避免和单层目录（数据库）混淆。
+        NodeKind::Group => IconName::Folders,
+        NodeKind::Connection => IconName::Server,
+        NodeKind::Catalog => IconName::Database,
+        NodeKind::Schema => IconName::Layers,
         NodeKind::Table => IconName::Table,
         NodeKind::View => IconName::Eye,
-        NodeKind::Routine => IconName::Code,
+        NodeKind::Routine => match node.object_type.as_str() {
+            "FUNCTION" => IconName::Braces,
+            "TRIGGER" => IconName::Zap,
+            _ => IconName::Code,
+        },
         NodeKind::Placeholder => IconName::Info,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(kind: NodeKind, object_type: &str) -> DbNode {
+        DbNode {
+            id: "n".into(),
+            label: "n".into(),
+            kind,
+            conn_id: "test".into(),
+            catalog: None,
+            schema: None,
+            name: "n".into(),
+            object_type: object_type.into(),
+            children_loaded: false,
+            children: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn icons_distinguish_node_kinds() {
+        let group = icon_for(&node(NodeKind::Group, ""));
+        let catalog = icon_for(&node(NodeKind::Catalog, ""));
+        let schema = icon_for(&node(NodeKind::Schema, ""));
+        let table = icon_for(&node(NodeKind::Table, "TABLE"));
+        let view = icon_for(&node(NodeKind::View, "VIEW"));
+        let routine = icon_for(&node(NodeKind::Routine, "PROCEDURE"));
+
+        assert_eq!(group, IconName::Folders);
+        assert_eq!(catalog, IconName::Database);
+        let kinds = [group, catalog, schema, table, view, routine];
+        for (i, a) in kinds.iter().enumerate() {
+            for b in &kinds[i + 1..] {
+                assert_ne!(a, b, "每个节点类型都应有独立图标");
+            }
+        }
+
+        // 例程内部仍按对象类型细分。
+        assert_eq!(
+            icon_for(&node(NodeKind::Routine, "FUNCTION")),
+            IconName::Braces
+        );
+        assert_eq!(icon_for(&node(NodeKind::Routine, "TRIGGER")), IconName::Zap);
     }
 }

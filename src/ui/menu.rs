@@ -132,55 +132,6 @@ pub fn menu_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 wb.refresh_object_tree();
             }
         });
-        ui.menu(crate::i18n::tr("s0195")).children(|ui| {
-            let empty = wb.tabs.is_empty();
-            if menu_item(wb, ui, Action::CloseTab, &crate::i18n::tr("s0189"))
-                .icon(IconName::Close)
-                .disabled(empty)
-                .clicked()
-            {
-                wb.close_active_tab();
-            }
-            if menu_item(wb, ui, Action::CloseOtherTabs, &crate::i18n::tr("s0190"))
-                .icon(IconName::Files)
-                .disabled(wb.tabs.len() < 2)
-                .clicked()
-            {
-                wb.close_others_of_active();
-            }
-            if ui
-                .menu_item(crate::i18n::tr("s0513"))
-                .icon(IconName::ChevronsLeft)
-                .disabled(empty)
-                .clicked()
-            {
-                wb.close_left_of_active();
-            }
-            if ui
-                .menu_item(crate::i18n::tr("s0514"))
-                .icon(IconName::ChevronsRight)
-                .disabled(empty)
-                .clicked()
-            {
-                wb.close_right_of_active();
-            }
-            if ui
-                .menu_item(crate::i18n::tr("s0515"))
-                .icon(IconName::Trash)
-                .disabled(empty)
-                .clicked()
-            {
-                wb.close_all_tabs();
-            }
-            ui.menu_separator();
-            if ui
-                .menu_item(crate::i18n::tr("s0516"))
-                .icon(IconName::List)
-                .clicked()
-            {
-                wb.open_tab_manager();
-            }
-        });
         ui.menu(crate::i18n::tr("s0194")).children(|ui| {
             if ui
                 .menu_item(crate::i18n::tr("s0052"))
