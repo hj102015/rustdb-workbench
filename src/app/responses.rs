@@ -915,7 +915,11 @@ impl Workbench {
                         g.new_rows.clear();
                         g.insert_drafts.clear();
                         g.deleted_rows.clear();
+                        g.deleted_history.clear();
                         g.edit_cell = None;
+                        g.cell_input.clear();
+                        // 保存成功后自动退出本次编辑，工具栏回到浏览状态。
+                        g.editing = false;
                         g.status = crate::i18n::tr("s0044");
                     }
                     self.refresh_data_tab(data_tab);

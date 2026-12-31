@@ -213,6 +213,8 @@ pub struct Workbench {
     pub confirm_sql_file: Option<(String, String)>,
     /// Reload waiting for confirmation because the data tab has unsaved changes.
     pub pending_data_reload: Option<DataReloadRequest>,
+    /// Data tab waiting for confirmation before its current edit session is discarded (Esc).
+    pub pending_discard_edit: Option<usize>,
     /// Tabs waiting for confirmation because they contain unsaved data-grid edits.
     pub pending_close_tabs: Option<Vec<usize>>,
     /// Action whose shortcut is being recorded in the settings page.
@@ -393,6 +395,7 @@ impl Workbench {
             execute_file_pending: false,
             confirm_sql_file: None,
             pending_data_reload: None,
+            pending_discard_edit: None,
             pending_close_tabs: None,
             shortcut_capture: None,
             tab_manager: None,
@@ -436,6 +439,7 @@ impl Workbench {
             || self.transfer.import.is_some()
             || self.transfer.export.is_some()
             || self.pending_data_reload.is_some()
+            || self.pending_discard_edit.is_some()
             || self.pending_close_tabs.is_some()
             || self.confirm_sql_file.is_some()
             || self.tab_manager.is_some()

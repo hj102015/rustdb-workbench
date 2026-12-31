@@ -216,6 +216,8 @@ pub struct DataTab {
     pub insert_drafts: BTreeMap<(usize, usize), Option<String>>,
     /// Existing rows marked for deletion (indices into `block.rows`).
     pub deleted_rows: BTreeSet<usize>,
+    /// 删除顺序栈（运行时状态）：支持逐行撤销删除，最新的在末尾。
+    pub deleted_history: Vec<usize>,
     /// Column layout (order, hidden, frozen, transpose, auto-refresh).
     pub layout: crate::ui::data_grid::view::GridLayout,
     /// Local (client-side) search and per-column filters.
@@ -265,6 +267,7 @@ impl Default for DataTab {
             new_rows: Vec::new(),
             insert_drafts: BTreeMap::new(),
             deleted_rows: BTreeSet::new(),
+            deleted_history: Vec::new(),
             layout: Default::default(),
             filters: Default::default(),
             selected_rows: BTreeSet::new(),

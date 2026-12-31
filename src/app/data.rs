@@ -59,7 +59,8 @@ impl Workbench {
                     !g.drafts.is_empty()
                         || !g.insert_drafts.is_empty()
                         || !g.deleted_rows.is_empty()
-                        || g.new_rows.iter().any(|r| r.iter().any(|v| v.is_some()))
+                        // 空的新增行也算一次未保存编辑：刷新不能静默丢掉它。
+                        || !g.new_rows.is_empty()
                 }
                 _ => false,
             })
@@ -77,6 +78,23 @@ impl Workbench {
         }
     }
 
+    /// Drops every pending grid edit (cells, new rows, deleted rows) and leaves edit mode.
+    /// Used by the Esc "discard this edit session" confirmation.
+    pub fn discard_data_edit(&mut self, tab_id: usize) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id)
+            && let TabKind::DataGrid(g) = &mut tab.kind
+        {
+            g.drafts.clear();
+            g.new_rows.clear();
+            g.insert_drafts.clear();
+            g.deleted_rows.clear();
+            g.deleted_history.clear();
+            g.edit_cell = None;
+            g.cell_input.clear();
+            g.editing = false;
+        }
+    }
+
     /// Applies the reload parameters, drops pending grid edits, then queries the page.
     pub fn apply_data_reload(&mut self, req: DataReloadRequest) {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == req.tab_id)
@@ -90,7 +108,10 @@ impl Workbench {
             g.new_rows.clear();
             g.insert_drafts.clear();
             g.deleted_rows.clear();
+            g.deleted_history.clear();
             g.edit_cell = None;
+            g.cell_input.clear();
+            g.editing = false;
             g.selected_row = None;
             g.status = crate::i18n::tr("s0015");
         }

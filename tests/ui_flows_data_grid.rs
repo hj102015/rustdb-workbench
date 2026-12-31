@@ -280,6 +280,211 @@ fn refresh_with_unsaved_edits_asks_before_discarding() {
 }
 
 #[test]
+fn escape_asks_before_discarding_the_edit_session() {
+    let _iso = Isolated::new("data-escape");
+    let mut wb = Workbench::new();
+    wb.conn_quote.insert("test".into(), "`".into());
+    let mut drafts = std::collections::BTreeMap::new();
+    drafts.insert((0, 1), Some("Bob".into()));
+    wb.tabs = vec![Tab::new(
+        0,
+        "数据 · users",
+        TabKind::DataGrid(DataTab {
+            conn_id: "test".into(),
+            catalog: Some("qiluoopen".into()),
+            table: "users".into(),
+            result: Some(QueryResult {
+                statements: vec![ResultSetBlock {
+                    columns: vec![
+                        ColumnMeta {
+                            name: "id".into(),
+                            ..Default::default()
+                        },
+                        ColumnMeta {
+                            name: "name".into(),
+                            ..Default::default()
+                        },
+                    ],
+                    rows: vec![vec![Some("1".into()), Some("Alice".into())]],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            pk_columns: vec!["id".into()],
+            editing: true,
+            drafts,
+            ..Default::default()
+        }),
+    )];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    // Esc 不做静默丢弃：先弹确认框。
+    ctx.input.keys.push(cpui::Key::Escape);
+    render(&mut ctx, &mut target, &mut wb);
+    assert_eq!(wb.pending_discard_edit, Some(0));
+    assert_eq!(
+        node_ids(&ctx, "放弃本次编辑？", Some(Role::Dialog)).len(),
+        1,
+        "discard-edit dialog must be visible"
+    );
+    assert_eq!(
+        node_ids(&ctx, "放弃编辑", Some(Role::Button)).len(),
+        1,
+        "discard-edit confirm button must be visible"
+    );
+
+    // 取消后编辑内容仍在。
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "取消",
+        Some(Role::Button)
+    ));
+    match &wb.tabs[0].kind {
+        TabKind::DataGrid(g) => {
+            assert!(g.editing);
+            assert_eq!(g.drafts.len(), 1, "drafts stay after cancelling");
+        }
+        _ => panic!("not a data grid"),
+    }
+
+    // 再按 Esc 并确认：草稿清空且退出编辑模式。
+    ctx.input.keys.push(cpui::Key::Escape);
+    render(&mut ctx, &mut target, &mut wb);
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "放弃编辑",
+        Some(Role::Button)
+    ));
+    assert!(wb.pending_discard_edit.is_none());
+    match &wb.tabs[0].kind {
+        TabKind::DataGrid(g) => {
+            assert!(!g.editing, "saving/discarding leaves edit mode");
+            assert!(g.drafts.is_empty());
+            assert!(g.new_rows.is_empty());
+            assert!(g.deleted_rows.is_empty());
+        }
+        _ => panic!("not a data grid"),
+    }
+}
+
+#[test]
+fn deleting_a_multi_selection_and_undoing_one_row() {
+    let _iso = Isolated::new("data-bulk-delete");
+    let mut wb = Workbench::new();
+    wb.conn_quote.insert("test".into(), "`".into());
+    wb.tabs = vec![Tab::new(
+        0,
+        "数据 · users",
+        TabKind::DataGrid(DataTab {
+            conn_id: "test".into(),
+            catalog: Some("qiluoopen".into()),
+            table: "users".into(),
+            result: Some(QueryResult {
+                statements: vec![ResultSetBlock {
+                    columns: vec![
+                        ColumnMeta {
+                            name: "id".into(),
+                            ..Default::default()
+                        },
+                        ColumnMeta {
+                            name: "name".into(),
+                            ..Default::default()
+                        },
+                    ],
+                    rows: vec![
+                        vec![Some("1".into()), Some("Alice".into())],
+                        vec![Some("2".into()), Some("Bob".into())],
+                    ],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            pk_columns: vec!["id".into()],
+            editing: true,
+            selected_rows: [0usize, 1].into_iter().collect(),
+            ..Default::default()
+        }),
+    )];
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    // 多选时一次删除全部选中行。
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "删除行",
+        Some(Role::Button)
+    ));
+    match &wb.tabs[0].kind {
+        TabKind::DataGrid(g) => {
+            assert_eq!(g.deleted_rows, [0usize, 1].into_iter().collect());
+            assert!(g.selected_rows.is_empty());
+        }
+        _ => panic!("not a data grid"),
+    }
+
+    // 撤销删除只恢复最近一行留下，另一行仍处于删除态。
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "撤销删除",
+        Some(Role::Button)
+    ));
+    match &wb.tabs[0].kind {
+        TabKind::DataGrid(g) => {
+            assert_eq!(g.deleted_rows, [0usize].into_iter().collect());
+            assert_eq!(g.deleted_history, vec![0]);
+        }
+        _ => panic!("not a data grid"),
+    }
+}
+
+#[test]
+fn reopening_a_table_restores_saved_column_widths() {
+    let _iso = Isolated::new("data-widths");
+    let mut wb = Workbench::new();
+    let node = DbNode {
+        id: "conn:test/data:users".into(),
+        label: "users".into(),
+        kind: NodeKind::Table,
+        conn_id: "test".into(),
+        catalog: Some("qiluoopen".into()),
+        schema: None,
+        name: "users".into(),
+        object_type: "TABLE".into(),
+        children_loaded: true,
+        children: Vec::new(),
+    };
+    let key = rustdb_workbench::config::grid_layout_key(
+        &node.conn_id,
+        &node.catalog,
+        &node.schema,
+        &node.name,
+    );
+    wb.config.settings.grid_layouts.insert(
+        key,
+        rustdb_workbench::ui::data_grid::view::GridLayout {
+            column_widths: vec![52.0, 180.0],
+            ..Default::default()
+        },
+    );
+    wb.open_data_tab(&node);
+    match &wb.tabs[wb.active_tab].kind {
+        TabKind::DataGrid(g) => assert_eq!(g.column_widths, vec![52.0, 180.0]),
+        _ => panic!("not a data grid"),
+    }
+}
+
+#[test]
 fn cell_view_dialog_shows_binary_toggle_and_closes() {
     let _iso = Isolated::new("cell-view");
     let mut wb = Workbench::new();

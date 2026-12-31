@@ -26,6 +26,8 @@ pub struct GridLayout {
     pub transposed: bool,
     /// 自动刷新间隔（秒）；0 表示关闭。
     pub auto_refresh_secs: u64,
+    /// 列宽（含最左侧行号列，单位 px）；为空时使用默认宽度。
+    pub column_widths: Vec<f32>,
 }
 
 impl GridLayout {

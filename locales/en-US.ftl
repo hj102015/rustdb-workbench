@@ -624,7 +624,7 @@ s0334 = Add Row
 # src/ui/data_grid/render.rs:171
 s0335 = Delete Row
 # src/ui/data_grid/render.rs:199
-s0336 = Restore Deleted
+s0336 = Restore all deleted
 # src/ui/data_grid/render.rs:203
 s0337 = Edit Row
 # src/ui/data_grid/render.rs:208
@@ -1775,3 +1775,10 @@ s1007 = Request #{ $id } ({ $cmd }) received no bridge response within { $second
 s1008 = Search type / connection…
 s1009 = Current
 s1010 = No matches
+s1011 = Add row
+s1012 = Delete row
+s1013 = Discard this edit session?
+s1014 = Unsaved changes from this edit session, including added and deleted rows, will be lost.
+s1015 = Discard edits
+s1016 = Undo delete
+s1017 = Delete { $arg0 } selected rows

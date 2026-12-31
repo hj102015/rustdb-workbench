@@ -87,6 +87,26 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
         }
     }
 
+    // Esc in a data grid: discarding the whole edit session needs confirmation as well.
+    if wb.pending_discard_edit.is_some() && !ui.is_dialog_open("discard-edit") {
+        ui.open_dialog("discard-edit");
+    }
+    if let Some(tab_id) = wb.pending_discard_edit {
+        if ui.dialog_dismissed("discard-edit") {
+            wb.pending_discard_edit = None;
+        }
+        let confirmed = ui
+            .alert_dialog("discard-edit", crate::i18n::tr("s1013"))
+            .description(crate::i18n::tr("s1014"))
+            .confirm(crate::i18n::tr("s1015"))
+            .danger()
+            .confirmed();
+        if confirmed {
+            wb.pending_discard_edit = None;
+            wb.discard_data_edit(tab_id);
+        }
+    }
+
     // Closing tabs uses the same protection: unsaved cell edits are discarded only on confirm.
     if wb.pending_close_tabs.is_some() && !ui.is_dialog_open("discard-tabs") {
         ui.open_dialog("discard-tabs");

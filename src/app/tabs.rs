@@ -230,6 +230,7 @@ impl Workbench {
             schema: node.schema.clone(),
             table: node.name.clone(),
             limit: self.config.settings.page_size.to_string(),
+            column_widths: layout.column_widths.clone(),
             layout,
             ..DataTab::default()
         };

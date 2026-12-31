@@ -453,3 +453,81 @@ fn sorts_numerically_and_puts_nulls_last() {
     let desc = row_order(&block, Some(Sort::descending(0)));
     assert_eq!(desc, vec![0, 1, 2]);
 }
+
+#[test]
+fn deleting_rows_updates_drafts_and_new_row_indices() {
+    let mut drafts = BTreeMap::new();
+    drafts.insert((0, 0), Some("y".into()));
+    drafts.insert((1, 0), Some("x".into()));
+    let mut new_rows = vec![vec![None], vec![None], vec![None]];
+    let mut inserts = BTreeMap::new();
+    inserts.insert((0, 0), Some("a".into()));
+    inserts.insert((2, 0), Some("c".into()));
+    let mut deleted = BTreeSet::new();
+    let mut history = Vec::new();
+
+    // 删除已有行：该行草稿移除，其余草稿保留，并记入撤销栈。
+    delete_row(
+        GridRow::Existing(1),
+        &mut drafts,
+        &mut new_rows,
+        &mut inserts,
+        &mut deleted,
+        &mut history,
+    );
+    assert_eq!(deleted, [1].into_iter().collect());
+    assert_eq!(history, vec![1]);
+    assert!(!drafts.contains_key(&(1, 0)));
+    assert!(drafts.contains_key(&(0, 0)));
+    assert_eq!(new_rows.len(), 3);
+
+    // 删除新增行：后续新增行的草稿索引整体前移。
+    delete_row(
+        GridRow::New(0),
+        &mut drafts,
+        &mut new_rows,
+        &mut inserts,
+        &mut deleted,
+        &mut history,
+    );
+    assert_eq!(new_rows.len(), 2);
+    assert!(!inserts.contains_key(&(0, 0)));
+    assert_eq!(inserts.get(&(1, 0)), Some(&Some("c".into())));
+}
+
+#[test]
+fn deleting_selected_rows_reports_them_for_undo() {
+    let mut drafts = BTreeMap::new();
+    drafts.insert((0, 0), Some("a".into()));
+    let mut new_rows = vec![vec![None], vec![None], vec![None]];
+    let mut inserts = BTreeMap::new();
+    inserts.insert((2, 0), Some("c".into()));
+    let mut deleted = BTreeSet::new();
+    let mut history = Vec::new();
+
+    // 同时删除两行已有行和两行新增行：新增行按下标倒序删除，剩余草稿仍指向正确行。
+    delete_rows(
+        vec![
+            GridRow::Existing(0),
+            GridRow::Existing(2),
+            GridRow::New(0),
+            GridRow::New(1),
+        ],
+        &mut drafts,
+        &mut new_rows,
+        &mut inserts,
+        &mut deleted,
+        &mut history,
+    );
+    assert_eq!(deleted, [0, 2].into_iter().collect());
+    assert_eq!(history, vec![0, 2]);
+    assert_eq!(new_rows.len(), 1);
+    assert!(!drafts.contains_key(&(0, 0)));
+    assert_eq!(inserts.get(&(0, 0)), Some(&Some("c".into())));
+
+    // 撤销栈按后进先出逐行恢复。
+    while let Some(actual) = history.pop() {
+        assert!(deleted.remove(&actual));
+    }
+    assert!(deleted.is_empty());
+}

@@ -36,6 +36,13 @@ pub enum CellAction {
     ViewFull,
 }
 
+/// Row-level actions offered by the grid's context menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowAction {
+    Add,
+    Delete,
+}
+
 /// Interactive cell-editing state for a data grid.
 ///
 /// Cell keys are `(row, column)`: existing rows use their index in `block.rows`, new rows use
@@ -54,6 +61,8 @@ pub struct GridEditState<'a> {
     pub move_to: Option<(usize, usize)>,
     pub cancelled: bool,
     pub cell_action: Option<((usize, usize), CellAction)>,
+    /// Row-level action chosen from a cell's context menu.
+    pub row_action: Option<(GridRow, RowAction)>,
 }
 
 impl GridEditState<'_> {
@@ -75,6 +84,84 @@ fn visible_rows(order: &[usize], deleted: &BTreeSet<usize>, new_count: usize) ->
         .collect();
     rows.extend((0..new_count).map(GridRow::New));
     rows
+}
+
+/// Marks an existing row for deletion, or drops a pending new row and renumbers the edits of the
+/// new rows after it. Shared by the toolbar and the grid's context menu.
+fn delete_row(
+    row: GridRow,
+    drafts: &mut BTreeMap<(usize, usize), Option<String>>,
+    new_rows: &mut Vec<Vec<Option<String>>>,
+    insert_drafts: &mut BTreeMap<(usize, usize), Option<String>>,
+    deleted_rows: &mut BTreeSet<usize>,
+    deleted_history: &mut Vec<usize>,
+) {
+    match row {
+        GridRow::Existing(actual) => {
+            if deleted_rows.insert(actual) {
+                deleted_history.push(actual);
+            }
+            drafts.retain(|(row, _), _| *row != actual);
+        }
+        GridRow::New(n) => {
+            if n < new_rows.len() {
+                new_rows.remove(n);
+            }
+            let mut remapped = BTreeMap::new();
+            for ((row, col), value) in std::mem::take(insert_drafts) {
+                if row == n {
+                    continue;
+                }
+                let row = if row > n { row - 1 } else { row };
+                remapped.insert((row, col), value);
+            }
+            *insert_drafts = remapped;
+        }
+    }
+}
+
+/// Deletes several rows at once. Pending new rows are removed from the end so the indices of the
+/// rows still to delete stay valid.
+fn delete_rows(
+    targets: Vec<GridRow>,
+    drafts: &mut BTreeMap<(usize, usize), Option<String>>,
+    new_rows: &mut Vec<Vec<Option<String>>>,
+    insert_drafts: &mut BTreeMap<(usize, usize), Option<String>>,
+    deleted_rows: &mut BTreeSet<usize>,
+    deleted_history: &mut Vec<usize>,
+) {
+    let mut existing = Vec::new();
+    let mut pending = Vec::new();
+    for row in targets {
+        match row {
+            GridRow::Existing(actual) => existing.push(actual),
+            GridRow::New(n) => pending.push(n),
+        }
+    }
+    existing.sort_unstable();
+    existing.dedup();
+    for actual in existing {
+        delete_row(
+            GridRow::Existing(actual),
+            drafts,
+            new_rows,
+            insert_drafts,
+            deleted_rows,
+            deleted_history,
+        );
+    }
+    pending.sort_unstable();
+    pending.dedup();
+    for n in pending.into_iter().rev() {
+        delete_row(
+            GridRow::New(n),
+            drafts,
+            new_rows,
+            insert_drafts,
+            deleted_rows,
+            deleted_history,
+        );
+    }
 }
 
 /// Builds the display order of rows for the current sort. `sort.column` is the index in
@@ -247,9 +334,27 @@ pub fn render_grid(
                             }
                             None => show_cell(ui, value.unwrap_or(&None), is_pk, false),
                         });
-                    if state.enabled {
-                        let mut action = None;
-                        ui.context_menu(&cell_resp).children(|ui| {
+                    let mut action = None;
+                    let mut row_action = None;
+                    let menu_enabled = state.enabled;
+                    ui.context_menu(&cell_resp).children(|ui| {
+                        if ui
+                            .menu_item(crate::i18n::tr("s1011"))
+                            .icon(IconName::Plus)
+                            .clicked()
+                        {
+                            row_action = Some(RowAction::Add);
+                        }
+                        if ui
+                            .menu_item(crate::i18n::tr("s1012"))
+                            .icon(IconName::Trash)
+                            .danger()
+                            .clicked()
+                        {
+                            row_action = Some(RowAction::Delete);
+                        }
+                        if menu_enabled {
+                            ui.menu_separator();
                             if ui.menu_item("查看完整内容").clicked() {
                                 action = Some(CellAction::ViewFull);
                             }
@@ -262,16 +367,18 @@ pub fn render_grid(
                             if ui.menu_item("设为空字符串").clicked() {
                                 action = Some(CellAction::Empty);
                             }
-                        });
-                        if let Some(action) = action {
-                            state.cell_action = Some((key, action));
                         }
-                        if cell_resp.secondary_clicked() {
-                            state.clicked = Some(key);
-                        } else if cell_resp.clicked() || cell_resp.double_clicked() {
-                            state.activated = Some(key);
-                        }
-                    } else if cell_resp.double_clicked() {
+                    });
+                    if let Some(action) = action {
+                        state.cell_action = Some((key, action));
+                    }
+                    if let Some(row_action) = row_action {
+                        state.row_action = Some((row_ref, row_action));
+                    }
+                    if cell_resp.secondary_clicked() {
+                        state.clicked = Some(key);
+                    } else if cell_resp.double_clicked() || (state.enabled && cell_resp.clicked()) {
+                        // 双击（以及编辑模式下单击）直接进入本格编辑，不必先开启编辑模式。
                         state.activated = Some(key);
                     } else if cell_resp.clicked() {
                         state.clicked = Some(key);
