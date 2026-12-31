@@ -102,6 +102,70 @@ fn group_dialog_creates_nested_group() {
 }
 
 #[test]
+fn database_type_dropdown_filters_options_and_uses_single_select_items() {
+    let _iso = Isolated::new("db-type-filter");
+    let mut wb = Workbench::new();
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "新建连接",
+        Some(Role::Button)
+    ));
+
+    let combos: Vec<NodeId> = ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .filter(|(_, n)| n.role() == Role::ComboBox && n.value() == Some("MySQL 8+"))
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(combos.len(), 1);
+    assert!(click(&mut ctx, &mut target, &mut wb, combos[0]));
+
+    // 候选项是单选菜单项，不是复选语义。
+    assert_eq!(node_ids(&ctx, "达梦 Dameng", Some(Role::MenuItem)).len(), 1);
+    assert_eq!(
+        node_ids(&ctx, "达梦 Dameng", Some(Role::MenuItemCheckBox)).len(),
+        0
+    );
+
+    // 搜索框过滤 21 个预设。
+    let search: Vec<NodeId> = ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .filter(|(_, n)| n.role() == Role::TextInput && n.placeholder() == Some("搜索类型 / 连接…"))
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(search.len(), 1);
+    assert!(set_value(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        search[0],
+        "Dameng"
+    ));
+    assert_eq!(node_ids(&ctx, "达梦 Dameng", Some(Role::MenuItem)).len(), 1);
+    assert_eq!(node_ids(&ctx, "PostgreSQL", Some(Role::MenuItem)).len(), 0);
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "达梦 Dameng",
+        Some(Role::MenuItem)
+    ));
+    assert_eq!(wb.connection_form.preset_idx, 7);
+    assert_eq!(
+        wb.connection_dialog.as_ref().unwrap().db_type,
+        "达梦 Dameng"
+    );
+}
+
+#[test]
 fn delete_connection_confirmation_appears_and_deletes() {
     let _iso = Isolated::new("delete-conn");
     let mut wb = Workbench::new();
@@ -278,4 +342,243 @@ fn connection_dialog_warns_when_type_has_no_jar() {
         Some(Role::Button)
     ));
     assert!(wb.status.contains("尚未配置可用的 JDBC 驱动 JAR"));
+}
+
+const PG_BLUE: (u8, u8, u8) = (49, 95, 153);
+
+fn assert_badge_painted(ctx: &Context, target: &Offscreen, id: NodeId, name: &str) {
+    let bounds = node_bounds(ctx, id).unwrap_or_else(|| panic!("{name}: missing bounds"));
+    let count = count_pixels_near(target, bounds, PG_BLUE, 60);
+    assert!(
+        count >= 8,
+        "{name}: expected PostgreSQL badge pixels, got {count} in {bounds:?}"
+    );
+}
+
+#[test]
+fn database_badges_are_painted_in_main_views() {
+    let _iso = Isolated::new("badge-paint-main");
+    let mut wb = Workbench::new();
+    wb.config.connections.push(ConnectionProfile {
+        id: "pg".into(),
+        name: "生产 PG".into(),
+        db_type: "PostgreSQL".into(),
+        url: "jdbc:postgresql://127.0.0.1:5432/app".into(),
+        ..Default::default()
+    });
+    wb.rebuild_tree();
+    if let TabKind::SqlEditor(e) = &mut wb.tabs[0].kind {
+        e.conn_id = Some("pg".into());
+    }
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    // 侧边栏树节点的徽标与颜色角标
+    let tree = ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find(|(_, n)| {
+            n.role() == Role::TreeItem && n.label().is_some_and(|l| l.contains("生产 PG"))
+        })
+        .map(|(id, _)| id)
+        .expect("connection tree item");
+    assert_badge_painted(&ctx, &target, tree, "sidebar tree node");
+
+    // 工具栏与 SQL 编辑器内的连接选择器
+    let combos: Vec<NodeId> = ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .filter(|(_, n)| n.role() == Role::ComboBox && n.value() == Some("生产 PG"))
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(combos.len(), 2, "toolbar + SQL editor selectors");
+    for (i, id) in combos.iter().enumerate() {
+        assert_badge_painted(&ctx, &target, *id, &format!("connection combo {i}"));
+    }
+
+    // 连接管理表格首列图标：取名称文本节点左侧同一行的像素
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "连接管理",
+        Some(Role::Button)
+    ));
+    let row = ctx
+        .accessibility()
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Row && n.bounds().is_some_and(|b| b.y0 > 120.0))
+        .and_then(|(_, n)| n.bounds())
+        .expect("connection table row");
+    let icon_rect = (
+        row.x0 as usize,
+        row.y0 as usize,
+        (row.x0 + 40.0) as usize,
+        row.y1 as usize,
+    );
+    let count = count_pixels_near(&target, icon_rect, PG_BLUE, 60);
+    assert!(
+        count >= 8,
+        "connection table icon: got {count} in {icon_rect:?}"
+    );
+}
+
+#[test]
+fn database_badges_are_painted_in_dialogs_and_status_bar() {
+    let _iso = Isolated::new("badge-paint-dialogs");
+    let mut wb = Workbench::new();
+    wb.config.connections.push(ConnectionProfile {
+        id: "pg".into(),
+        name: "生产 PG".into(),
+        db_type: "PostgreSQL".into(),
+        url: "jdbc:postgresql://127.0.0.1:5432/app".into(),
+        ..Default::default()
+    });
+    wb.rebuild_tree();
+    if let TabKind::SqlEditor(e) = &mut wb.tabs[0].kind {
+        e.conn_id = Some("pg".into());
+    }
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+    render(&mut ctx, &mut target, &mut wb);
+
+    // 状态栏当前连接徽标
+    let status = count_pixels_near(&target, (0, 775, 400, 800), PG_BLUE, 60);
+    assert!(status >= 8, "status bar icon: got {status}");
+
+    // 标签栏中与连接关联的标签图标
+    let tab = ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find(|(_, n)| n.role() == Role::Tab && n.label().is_some_and(|l| l.contains("SQL 编辑器")))
+        .map(|(id, _)| id)
+        .expect("SQL editor tab");
+    assert_badge_painted(&ctx, &target, tab, "tab bar icon");
+
+    // 建连接对话框：数据库类型选择器与候选项
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "新建连接",
+        Some(Role::Button)
+    ));
+    for _ in 0..8 {
+        render(&mut ctx, &mut target, &mut wb);
+    }
+    let dlg_combo = ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find(|(_, n)| n.role() == Role::ComboBox && n.value() == Some("MySQL 8+"))
+        .map(|(id, _)| id)
+        .expect("database type combo");
+    assert_badge_painted(&ctx, &target, dlg_combo, "connection dialog type combo");
+    assert!(click(&mut ctx, &mut target, &mut wb, dlg_combo));
+    for _ in 0..8 {
+        render(&mut ctx, &mut target, &mut wb);
+    }
+    let option = node_ids(&ctx, "PostgreSQL", Some(Role::MenuItem))
+        .into_iter()
+        .next()
+        .expect("PostgreSQL dropdown option");
+    assert_badge_painted(&ctx, &target, option, "dropdown option icon");
+
+    // 删除连接确认弹窗中的目标连接徽标
+    assert!(click_label(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        "取消",
+        Some(Role::Button)
+    ));
+    wb.delete_connection_id = Some("pg".into());
+    for _ in 0..8 {
+        render(&mut ctx, &mut target, &mut wb);
+    }
+    let dlg = node_ids(&ctx, "删除连接？", Some(Role::Dialog))
+        .into_iter()
+        .next()
+        .expect("delete connection dialog");
+    assert_badge_painted(&ctx, &target, dlg, "delete connection dialog icon");
+}
+
+#[test]
+fn database_badges_are_painted_in_settings_history_and_tab_manager() {
+    let _iso = Isolated::new("badge-paint-more");
+    let mut wb = Workbench::new();
+    wb.config.connections.push(ConnectionProfile {
+        id: "pg".into(),
+        name: "生产 PG".into(),
+        db_type: "PostgreSQL".into(),
+        url: "jdbc:postgresql://127.0.0.1:5432/app".into(),
+        ..Default::default()
+    });
+    wb.rebuild_tree();
+    wb.select_driver_type("PostgreSQL".into());
+    wb.history_records
+        .push(rustdb_workbench::config::HistoryRecord {
+            sql: "SELECT 1".into(),
+            conn_id: "pg".into(),
+            at: 0,
+        });
+    let settings_idx = wb.tabs.len();
+    wb.tabs.push(Tab::new(10, "设置", TabKind::Settings));
+    let history_idx = wb.tabs.len();
+    wb.tabs.push(Tab::new(11, "查询历史", TabKind::History));
+
+    let mut target = Offscreen::new(1280.0, 800.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::dark());
+
+    // 设置页 JDBC 驱动管理的数据库类型下拉与状态行
+    wb.active_tab = settings_idx;
+    for _ in 0..8 {
+        render(&mut ctx, &mut target, &mut wb);
+    }
+    let settings_combo = ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find(|(_, n)| n.role() == Role::ComboBox && n.value() == Some("PostgreSQL"))
+        .map(|(id, _)| id)
+        .expect("settings driver type combo");
+    assert_badge_painted(&ctx, &target, settings_combo, "settings type combo");
+
+    // 查询历史记录行的连接徽标
+    wb.active_tab = history_idx;
+    for _ in 0..8 {
+        render(&mut ctx, &mut target, &mut wb);
+    }
+    // 第一条历史记录行（复制到编辑器按钮同高）左侧的连接徽标
+    let copy_btn = ctx
+        .accessibility()
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("复制到编辑器"))
+        .and_then(|(_, n)| n.bounds())
+        .expect("history copy button");
+    let icon_rect = (280, copy_btn.y0 as usize - 4, 420, copy_btn.y1 as usize + 4);
+    let count = count_pixels_near(&target, icon_rect, PG_BLUE, 60);
+    assert!(
+        count >= 8,
+        "history record icon: got {count} in {icon_rect:?}"
+    );
+
+    // 标签页管理器中的连接徽标
+    wb.tab_manager = Some(rustdb_workbench::model::TabManager {
+        selected: Default::default(),
+    });
+    for _ in 0..8 {
+        render(&mut ctx, &mut target, &mut wb);
+    }
+    let mgr = node_ids(&ctx, "标签页管理", Some(Role::Dialog))
+        .into_iter()
+        .next()
+        .expect("tab manager dialog");
+    assert_badge_painted(&ctx, &target, mgr, "tab manager dialog icon");
 }

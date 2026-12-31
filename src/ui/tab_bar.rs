@@ -4,9 +4,11 @@
 //! 所以这里自己画：选中、关闭按钮、中键关闭、Delete 关闭都保留，并新增右键菜单。
 
 use cpui::accesskit::Role;
-use cpui::{IconName, Key, Ui};
+use cpui::{IconName, IconSource, Key, Ui};
 
 use crate::app::Workbench;
+use crate::db_icons;
+use crate::model::TabKind;
 
 /// What a click, a key or a menu choice in the bar asks for; applied once the bar is laid out.
 enum TabAction {
@@ -19,16 +21,37 @@ enum TabAction {
     OpenManager,
 }
 
+pub(crate) fn tab_conn_id(kind: &TabKind) -> Option<&str> {
+    match kind {
+        TabKind::SqlEditor(e) => e.conn_id.as_deref(),
+        TabKind::DataGrid(d) => Some(&d.conn_id),
+        TabKind::Structure(s) => Some(&s.conn_id),
+        TabKind::ObjectBrowser(o) => Some(&o.conn_id),
+        TabKind::ErDiagram(e) => Some(&e.conn_id),
+        TabKind::Source(s) => Some(&s.conn_id),
+        _ => None,
+    }
+}
+
 pub fn tab_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
     // Tabs can also disappear outside the bar (a dropped table closes its tabs).
     if wb.active_tab >= wb.tabs.len() {
         wb.active_tab = wb.tabs.len().saturating_sub(1);
     }
-    let rows: Vec<(usize, String, bool)> = wb
+    let rows: Vec<(usize, String, bool, Option<IconSource>)> = wb
         .tabs
         .iter()
         .enumerate()
-        .map(|(pos, tab)| (tab.id, tab.title.clone(), pos == wb.active_tab))
+        .map(|(pos, tab)| {
+            let icon = tab_conn_id(&tab.kind).and_then(|cid| {
+                wb.config
+                    .connections
+                    .iter()
+                    .find(|c| c.id == cid)
+                    .map(db_icons::icon_for_profile)
+            });
+            (tab.id, tab.title.clone(), pos == wb.active_tab, icon)
+        })
         .collect();
     let count = rows.len();
     let mut actions: Vec<TabAction> = Vec::new();
@@ -47,9 +70,12 @@ pub fn tab_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
         .bg_muted()
         .rounded_md()
         .children_with_response(|ui| {
-            for (pos, (id, title, active)) in rows.iter().enumerate() {
+            for (pos, (id, title, active, icon)) in rows.iter().enumerate() {
                 ui.key(*id, |ui| {
                     let mut tab = ui.button(title.clone()).small().aria_role(Role::Tab);
+                    if let Some(icon) = icon {
+                        tab = tab.icon(icon.clone());
+                    }
                     // The accent marks the current tab; the others stay quiet until hovered.
                     if *active {
                         tab = tab.primary();

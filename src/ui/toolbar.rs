@@ -5,7 +5,9 @@ use super::*;
 use cpui::{FileDialog, IconName, Ui};
 
 use crate::app::{ExportFormat, Workbench};
+use crate::db_icons;
 use crate::model::TabKind;
+use crate::ui::connections::icon_select;
 
 pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
     if wb.pending_sql_open {
@@ -193,9 +195,8 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             ui.open_dialog("connection");
         }
 
-        let connections: Vec<(String, String)> = wb
-            .config
-            .connections
+        let profiles = wb.config.connections.clone();
+        let connections: Vec<(String, String)> = profiles
             .iter()
             .map(|c| {
                 let label = if c.group.is_empty() {
@@ -208,7 +209,14 @@ pub fn toolbar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             .collect();
         let mut conn_choice = wb.active_conn_id().unwrap_or_default();
         if !connections.is_empty() {
-            ui.select(&mut conn_choice, &connections).w(190);
+            icon_select(
+                ui,
+                &mut conn_choice,
+                &connections,
+                |id| db_icons::icon_for_conn_id(id, &profiles),
+                &mut wb.icon_select_query,
+                Some(190.0),
+            );
             if conn_choice != wb.active_conn_id().unwrap_or_default() {
                 if let Some(tab) = wb.tabs.get_mut(wb.active_tab)
                     && let TabKind::SqlEditor(editor) = &mut tab.kind

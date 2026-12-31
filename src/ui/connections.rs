@@ -1,8 +1,10 @@
-use cpui::{FileDialog, IconName, TableColumn, Ui};
+use cpui::accesskit::Role;
+use cpui::{FileDialog, IconName, IconSource, TableColumn, Ui};
 use serde_json::json;
 
 use crate::app::{ConnectionForm, Workbench};
 use crate::config::{ConnectionProfile, join_group_path, split_group_path};
+use crate::db_icons;
 
 /// Built-in JDBC presets, including domestic (信创) databases.
 /// 连接颜色标签；空字符串表示不标记。
@@ -162,6 +164,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
     let i18n_col_s0248 = crate::i18n::tr("s0248");
     let i18n_col_s0249 = crate::i18n::tr("s0249");
     let cols = [
+        TableColumn::new("").w(32),
         TableColumn::new(&i18n_col_s0245).w(160),
         TableColumn::new(&i18n_col_s0246).w(140),
         TableColumn::new(&i18n_col_s0247).w(200),
@@ -230,6 +233,9 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
             .selected(&mut selected)
             .show(|row, i| {
                 let c = &items[i];
+                row.cell(|ui| {
+                    ui.image(db_icons::bitmap_for_profile(c)).size(20, 20);
+                });
                 row.text(&c.name);
                 row.text(join_group_path(&c.group)).muted();
                 row.text(&c.driver).mono();
@@ -369,6 +375,80 @@ fn form_row(ui: &mut Ui<'_>, label: &str, f: impl FnOnce(&mut Ui<'_>)) {
     });
 }
 
+/// 带徽标图标的下拉选择器：触发按钮与候选项都显示对应数据库图标。
+/// 候选项采用单选菜单项（`Role::MenuItem`，选中即关闭菜单）而非复选语义；
+/// 选项较多时提供搜索过滤，避免长列表难以定位。
+pub fn icon_select<V, F>(
+    ui: &mut Ui<'_>,
+    selected: &mut V,
+    options: &[(V, String)],
+    icon_for: F,
+    query: &mut String,
+    width: Option<f32>,
+) -> bool
+where
+    V: PartialEq + Clone,
+    F: Fn(&V) -> IconSource,
+{
+    let current = options.iter().find(|(v, _)| v == selected);
+    let label = current.map(|(_, l)| l.as_str()).unwrap_or("");
+    let icon = current
+        .map(|(v, _)| icon_for(v))
+        .unwrap_or_else(|| IconSource::Bitmap(db_icons::generic_bitmap().clone()));
+    let mut trigger = ui
+        .button(label)
+        .icon(icon)
+        .icon_end(IconName::ChevronDown)
+        .outline()
+        .aria_role(Role::ComboBox)
+        .aria_value(label);
+    trigger = match width {
+        Some(w) => trigger.w(w),
+        None => trigger.w_fill(),
+    };
+    let trigger = trigger.response();
+    if trigger.clicked() {
+        query.clear();
+    }
+    let picked = ui.dropdown_menu(&trigger).children(|ui| {
+        if options.len() > 8 {
+            ui.text_input(query)
+                .placeholder(crate::i18n::tr("s1008"))
+                .icon(IconName::Search)
+                .w_fill();
+        } else {
+            query.clear();
+        }
+        let needle = query.trim().to_lowercase();
+        let mut found = 0;
+        let mut picked = None;
+        for (value, label) in options {
+            if !needle.is_empty() && !label.to_lowercase().contains(&needle) {
+                continue;
+            }
+            found += 1;
+            let mut item = ui.menu_item(label.as_str()).icon(icon_for(value));
+            if value == selected {
+                item = item.description(crate::i18n::tr("s1009"));
+            }
+            if item.clicked() {
+                picked = Some(value.clone());
+            }
+        }
+        if found == 0 {
+            ui.text(crate::i18n::tr("s1010")).text_sm().muted();
+        }
+        picked
+    });
+    if let Some(Some(value)) = picked {
+        query.clear();
+        *selected = value;
+        true
+    } else {
+        false
+    }
+}
+
 pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
     if wb.connection_dialog.is_none() {
         return;
@@ -411,11 +491,14 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
             // Database type selector
             form_row(ui, &crate::i18n::tr("s0263"), |ui| {
                 let form = &mut wb.connection_form;
-                if ui
-                    .select(&mut form.preset_idx, &preset_labels)
-                    .w_fill()
-                    .changed()
-                {
+                if icon_select(
+                    ui,
+                    &mut form.preset_idx,
+                    &preset_labels,
+                    |idx| IconSource::Bitmap(db_icons::preset_bitmap(*idx).clone()),
+                    &mut wb.icon_select_query,
+                    Some(260.0),
+                ) {
                     let (label, driver, template) = PRESETS[form.preset_idx];
                     if let Some(profile) = wb.connection_dialog.as_mut() {
                         profile.db_type = label.to_string();
@@ -461,7 +544,8 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
             };
 
             let form = &mut wb.connection_form;
-            let (_, _, template) = PRESETS[form.preset_idx.min(PRESETS.len() - 1)];
+            let preset_idx = form.preset_idx.min(PRESETS.len() - 1);
+            let (_, _, template) = PRESETS[preset_idx];
             let has_params = template.contains('{');
             let tab_list = [
                 (0usize, crate::i18n::tr("s0264")),
@@ -559,9 +643,16 @@ pub fn connection_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                             .placeholder(crate::i18n::tr("s0281"))
                             .w_fill();
                     });
-                    ui.row().w_fill().pl(104).children(|ui| {
-                        ui.text(&driver_hint).text_sm();
-                    });
+                    ui.row()
+                        .w_fill()
+                        .gap(6)
+                        .pl(104)
+                        .items_center()
+                        .children(|ui| {
+                            // 与数据库类型选择器保持同一图标来源，避免共享驱动或自定义类型时图标打架。
+                            ui.image(db_icons::preset_bitmap(preset_idx)).size(18, 18);
+                            ui.text(&driver_hint).text_sm();
+                        });
                     ui.row().w_fill().gap(16).pl(104).children(|ui| {
                         ui.checkbox(&mut profile.read_only, crate::i18n::tr("s0282"));
                         ui.checkbox(&mut profile.production, crate::i18n::tr("s0283"));
@@ -726,7 +817,7 @@ pub fn connection_io_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
     let Some(mut io) = wb.conn_io.dialog.clone() else {
         return;
     };
-    let entries: Vec<(String, String)> = match io.mode {
+    let entries: Vec<(String, String, &'static cpui::Bitmap)> = match io.mode {
         crate::app::ConnIoMode::Export => wb
             .config
             .connections
@@ -737,7 +828,7 @@ pub fn connection_io_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 } else {
                     format!("{} / {}", join_group_path(&c.group), c.name)
                 };
-                (c.id.clone(), label)
+                (c.id.clone(), label, db_icons::bitmap_for_profile(c))
             })
             .collect(),
         crate::app::ConnIoMode::Import => io
@@ -752,7 +843,11 @@ pub fn connection_io_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         } else {
                             format!("  ({})", c.url)
                         };
-                        (c.id.clone(), format!("{}{suffix}", c.name))
+                        (
+                            c.id.clone(),
+                            format!("{}{suffix}", c.name),
+                            db_icons::bitmap_for_profile(c),
+                        )
                     })
                     .collect()
             })
@@ -787,7 +882,7 @@ pub fn connection_io_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     .muted();
                     ui.spacer();
                     if ui.button(crate::i18n::tr("s0311")).small().clicked() {
-                        io.selected = entries.iter().map(|(id, _)| id.clone()).collect();
+                        io.selected = entries.iter().map(|(id, _, _)| id.clone()).collect();
                     }
                     if ui.button(crate::i18n::tr("s0312")).small().clicked() {
                         io.selected.clear();
@@ -795,9 +890,12 @@ pub fn connection_io_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 });
                 ui.scroll().h(260).w_fill().children(|ui| {
                     ui.column().w_fill().gap(2).children(|ui| {
-                        for (id, label) in &entries {
+                        for (id, label, bitmap) in &entries {
                             let mut checked = io.selected.contains(id);
-                            ui.checkbox(&mut checked, label.as_str());
+                            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                ui.image(bitmap).size(16, 16);
+                                ui.checkbox(&mut checked, label.as_str());
+                            });
                             if checked != io.selected.contains(id) {
                                 if checked {
                                     io.selected.insert(id.clone());

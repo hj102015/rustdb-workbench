@@ -358,9 +358,16 @@ impl Workbench {
     }
 
     pub fn begin_connection_dialog(&mut self, mut profile: ConnectionProfile, is_new: bool) {
+        // 同一驱动可能被多个预设共享（如 TiDB / Doris / MySQL 都用 com.mysql.cj.jdbc.Driver），
+        // 因此先按 db_type 精确定位预设，再退回按驱动类名匹配。
         let mut preset_idx = crate::ui::connections::PRESETS
             .iter()
-            .position(|(_, driver, _)| !driver.is_empty() && *driver == profile.driver)
+            .position(|(label, _, _)| *label == profile.db_type)
+            .or_else(|| {
+                crate::ui::connections::PRESETS
+                    .iter()
+                    .position(|(_, driver, _)| !driver.is_empty() && *driver == profile.driver)
+            })
             .unwrap_or(crate::ui::connections::PRESETS.len() - 1);
         let (host, port, database): (String, String, String);
         if is_new && profile.driver.is_empty() && profile.url.is_empty() {

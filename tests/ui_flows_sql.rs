@@ -490,7 +490,7 @@ fn sql_editor_shows_database_selector_and_connects_on_selection() {
         &mut target,
         &mut wb,
         "订单库",
-        Some(Role::ListBoxOption)
+        Some(Role::MenuItem)
     ));
     assert_eq!(wb.status, "Java JDBC 桥接未启动");
     match &wb.tabs[0].kind {
@@ -513,7 +513,7 @@ fn sql_editor_shows_database_selector_and_connects_on_selection() {
         &mut target,
         &mut wb,
         "分析库",
-        Some(Role::ListBoxOption)
+        Some(Role::MenuItem)
     ));
     assert_eq!(wb.status, "Java JDBC 桥接未启动");
     assert!(!node_ids(&ctx, "连接", Some(Role::Button)).is_empty());

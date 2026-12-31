@@ -151,3 +151,49 @@ pub fn text_inputs(ctx: &Context) -> Vec<NodeId> {
         .map(|(id, _)| id)
         .collect()
 }
+
+/// 无障碍节点在离屏画布中的矩形范围（取整像素）。
+pub fn node_bounds(ctx: &Context, id: NodeId) -> Option<(usize, usize, usize, usize)> {
+    ctx.accessibility()
+        .nodes
+        .iter()
+        .find(|(nid, _)| *nid == id)
+        .and_then(|(_, n)| n.bounds())
+        .map(|b| {
+            (
+                b.x0.max(0.0) as usize,
+                b.y0.max(0.0) as usize,
+                b.x1.ceil().max(0.0) as usize,
+                b.y1.ceil().max(0.0) as usize,
+            )
+        })
+}
+
+/// 统计离屏渲染中指定区域里接近目标 RGB 的像素数，用于验证图标确实被绘制。
+pub fn count_pixels_near(
+    target: &Offscreen,
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+    (r, g, b): (u8, u8, u8),
+    tol: i32,
+) -> usize {
+    let snap = target.snapshot();
+    let width = snap.width as usize;
+    let height = snap.height as usize;
+    let mut count = 0;
+    for y in y0.min(height)..y1.min(height) {
+        for x in x0.min(width)..x1.min(width) {
+            let Some(&p) = snap.pixels.get(y * width + x) else {
+                continue;
+            };
+            // Offscreen snapshot packs pixels as 0xAARRGGBB; little-endian bytes are B, G, R, A.
+            let [pb, pg, pr, _] = p.to_le_bytes();
+            if (pr as i32 - r as i32).abs() <= tol
+                && (pg as i32 - g as i32).abs() <= tol
+                && (pb as i32 - b as i32).abs() <= tol
+            {
+                count += 1;
+            }
+        }
+    }
+    count
+}

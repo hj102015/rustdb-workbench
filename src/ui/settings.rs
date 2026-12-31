@@ -2,7 +2,8 @@ use cpui::{FileDialog, IconName, TableColumn, Ui};
 
 use crate::app::{DriverStatus, Workbench};
 use crate::bridge::discover;
-use crate::ui::connections::{PRESETS, preset_by_label};
+use crate::db_icons;
+use crate::ui::connections::{PRESETS, icon_select, preset_by_label};
 
 pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
     ui.scroll().w_fill().h_fill().children(|ui| {
@@ -111,7 +112,14 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                         .unwrap_or(0);
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
                         ui.text(crate::i18n::tr("s0263")).w(96).text_sm().muted();
-                        if ui.select(&mut selected, &types).w(220).changed() {
+                        if icon_select(
+                            ui,
+                            &mut selected,
+                            &types,
+                            |i| db_icons::icon_for_db_type(&type_keys[*i]),
+                            &mut wb.icon_select_query,
+                            Some(220.0),
+                        ) {
                             wb.select_driver_type(type_keys[selected].clone());
                         }
                     });
@@ -165,7 +173,14 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
                             crate::i18n::tr_args("s0905", &[("arg0", &expected)])
                         }
                     };
-                    ui.text(status).text_sm();
+                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                        ui.image(
+                            db_icons::bitmap_for_db_type(&db_type)
+                                .unwrap_or(db_icons::generic_bitmap()),
+                        )
+                        .size(18, 18);
+                        ui.text(status).text_sm();
+                    });
 
                     ui.row().w_fill().gap(8).children(|ui| {
                         ui.text_input(&mut wb.settings_form.driver_path_edit)

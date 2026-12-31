@@ -156,6 +156,8 @@ pub struct Workbench {
     pub column_cache: BTreeMap<String, Vec<ColumnInfo>>,
     pub selected_node: Option<String>,
     pub tree_search: String,
+    /// 带图标下拉框的搜索过滤词（同时只有一个下拉菜单处于展开状态）。
+    pub icon_select_query: String,
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
     pub next_tab_id: usize,
@@ -338,6 +340,7 @@ impl Workbench {
             column_cache: BTreeMap::new(),
             selected_node: None,
             tree_search: String::new(),
+            icon_select_query: String::new(),
             tabs: vec![Tab::new(
                 0,
                 "SQL 编辑器",

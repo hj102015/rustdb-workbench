@@ -3,14 +3,19 @@
 use cpui::{IconName, Ui};
 
 use crate::app::Workbench;
+use crate::db_icons;
 
 pub fn tab_manager_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
     // Snapshot the list first: rendering needs it while the selection mutates.
     let active_id = wb.active_tab_id();
-    let rows: Vec<(usize, String, bool)> = wb
+    let rows: Vec<(usize, String, bool, Option<&'static cpui::Bitmap>)> = wb
         .tabs
         .iter()
-        .map(|t| (t.id, t.title.clone(), Some(t.id) == active_id))
+        .map(|t| {
+            let icon = crate::ui::tab_bar::tab_conn_id(&t.kind)
+                .map(|cid| db_icons::bitmap_for_conn_id(cid, &wb.config.connections));
+            (t.id, t.title.clone(), Some(t.id) == active_id, icon)
+        })
         .collect();
     let mut close_selected: Option<Vec<usize>> = None;
     let mut dismiss = false;
@@ -20,7 +25,7 @@ pub fn tab_manager_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
         };
         // Tabs may have been closed while the dialog stayed open.
         mgr.selected
-            .retain(|id| rows.iter().any(|(row_id, _, _)| row_id == id));
+            .retain(|id| rows.iter().any(|(row_id, _, _, _)| row_id == id));
         let mut select_all = false;
         let mut select_none = false;
         ui.dialog("tab-manager")
@@ -57,14 +62,24 @@ pub fn tab_manager_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                     } else {
                         ui.scroll().h(260).w_fill().children(|ui| {
                             ui.column().w_fill().gap(2).children(|ui| {
-                                for (id, title, is_active) in &rows {
+                                for (id, title, is_active, icon) in &rows {
                                     let mut checked = mgr.selected.contains(id);
                                     let label = if *is_active {
                                         crate::i18n::tr_args("s0967", &[("title", &(title))])
                                     } else {
                                         title.clone()
                                     };
-                                    if ui.checkbox(&mut checked, label).changed() {
+                                    let changed = if let Some(bitmap) = icon {
+                                        let mut changed = false;
+                                        ui.row().gap(6).items_center().children(|ui| {
+                                            ui.image(bitmap).size(16, 16);
+                                            changed = ui.checkbox(&mut checked, label).changed();
+                                        });
+                                        changed
+                                    } else {
+                                        ui.checkbox(&mut checked, label).changed()
+                                    };
+                                    if changed {
                                         if checked {
                                             mgr.selected.insert(*id);
                                         } else {
@@ -95,7 +110,7 @@ pub fn tab_manager_dialog(wb: &mut Workbench, ui: &mut Ui<'_>) {
                 });
             });
         if select_all {
-            mgr.selected = rows.iter().map(|(id, _, _)| *id).collect();
+            mgr.selected = rows.iter().map(|(id, _, _, _)| *id).collect();
         }
         if select_none {
             mgr.selected.clear();

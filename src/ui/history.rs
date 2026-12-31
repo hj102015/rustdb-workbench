@@ -3,6 +3,8 @@
 use cpui::Ui;
 
 use crate::app::Workbench;
+use crate::db_icons;
+use crate::ui::connections::icon_select;
 
 fn connection_name(wb: &Workbench, id: &str) -> String {
     if id.is_empty() {
@@ -40,8 +42,9 @@ pub fn history(wb: &mut Workbench, ui: &mut Ui<'_>) {
     let items = wb.history_records.clone();
     let keyword = wb.history_search.trim().to_ascii_lowercase();
     let filter = wb.history_conn_filter.clone();
+    let profiles = wb.config.connections.clone();
     let mut conn_options: Vec<(String, String)> = vec![("".into(), crate::i18n::tr("s0474"))];
-    for c in &wb.config.connections {
+    for c in &profiles {
         conn_options.push((c.id.clone(), c.name.clone()));
     }
     let shown: Vec<(usize, &crate::config::HistoryRecord)> = items
@@ -78,7 +81,14 @@ pub fn history(wb: &mut Workbench, ui: &mut Ui<'_>) {
             ui.text_input(&mut wb.history_search)
                 .placeholder(crate::i18n::tr("s0476"))
                 .w_fill();
-            ui.select(&mut wb.history_conn_filter, &conn_options).w(180);
+            icon_select(
+                ui,
+                &mut wb.history_conn_filter,
+                &conn_options,
+                |id| db_icons::icon_for_conn_id(id, &profiles),
+                &mut wb.icon_select_query,
+                Some(180.0),
+            );
         });
         if shown.is_empty() {
             ui.empty(crate::i18n::tr("s0477"))
@@ -91,6 +101,12 @@ pub fn history(wb: &mut Workbench, ui: &mut Ui<'_>) {
                             ui.column().w_fill().gap(6).p(10).children(|ui| {
                                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                                     ui.text(format!("#{}", i + 1)).text_sm().muted();
+                                    if let Some(profile) =
+                                        profiles.iter().find(|c| c.id == rec.conn_id)
+                                    {
+                                        ui.image(db_icons::bitmap_for_profile(profile))
+                                            .size(14, 14);
+                                    }
                                     ui.text(connection_name(wb, &rec.conn_id)).text_sm().muted();
                                     let ts = format_time(rec.at);
                                     if !ts.is_empty() {

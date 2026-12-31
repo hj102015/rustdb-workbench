@@ -1772,3 +1772,6 @@ s1004 = Could not determine a WHERE clause (no primary key column matched the re
 s1005 = The row or column a draft refers to no longer exists, so no statement could be generated; refresh the data tab and retry
 s1006 = Unexpected save result: { $statements } statements affected { $rows } rows (each statement must affect exactly 1 row); drafts are kept, review and retry
 s1007 = Request #{ $id } ({ $cmd }) received no bridge response within { $seconds } seconds and was treated as failed
+s1008 = Search type / connection…
+s1009 = Current
+s1010 = No matches

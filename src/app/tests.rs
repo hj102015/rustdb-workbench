@@ -472,3 +472,24 @@ fn closing_a_data_tab_with_unsaved_edits_waits_for_confirmation() {
     assert_eq!(wb.active_tab_id(), Some(6));
     assert!(wb.pending_close_tabs.is_none());
 }
+
+#[test]
+fn connection_dialog_picks_preset_by_db_type_before_shared_driver() {
+    let _isolated = IsolatedConfig::new();
+    let mut wb = Workbench::new();
+    // TiDB / Doris / MySQL 共用 com.mysql.cj.jdbc.Driver，编辑时不能回退成 MySQL 8+。
+    let profile = ConnectionProfile {
+        id: "tidb".into(),
+        name: "TiDB 测试".into(),
+        db_type: "TiDB".into(),
+        driver: "com.mysql.cj.jdbc.Driver".into(),
+        url: "jdbc:mysql://127.0.0.1:4000/app".into(),
+        ..Default::default()
+    };
+    wb.begin_connection_dialog(profile, false);
+    assert_eq!(wb.connection_form.preset_idx, 12);
+    assert_eq!(wb.connection_form.host, "127.0.0.1");
+    assert_eq!(wb.connection_form.port, "4000");
+    assert_eq!(wb.connection_form.database, "app");
+    assert_eq!(wb.connection_dialog.as_ref().unwrap().db_type, "TiDB");
+}

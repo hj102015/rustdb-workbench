@@ -5,6 +5,7 @@ use super::*;
 use cpui::{IconName, Ui};
 
 use crate::app::Workbench;
+use crate::db_icons;
 use crate::model::{PendingAction, TabKind};
 
 /// Standard row height for database tables and metadata grids.
@@ -163,6 +164,12 @@ pub fn status_bar(wb: &mut Workbench, ui: &mut Ui<'_>) {
             crate::i18n::tr("s0624")
         };
         ui.text(dot).text_sm();
+        if let Some(profile) = wb
+            .active_conn_id()
+            .and_then(|cid| wb.config.connections.iter().find(|c| c.id == cid))
+        {
+            ui.image(db_icons::bitmap_for_profile(profile)).size(14, 14);
+        }
         if !alive && let Some(err) = wb.bridge.as_ref().and_then(|b| b.last_error()) {
             ui.text(err).text_sm().muted();
         }

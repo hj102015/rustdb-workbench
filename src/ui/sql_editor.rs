@@ -1,7 +1,9 @@
 use cpui::{IconName, Ui};
 
 use crate::app::Workbench;
+use crate::db_icons;
 use crate::model::TabKind;
+use crate::ui::connections::icon_select;
 use crate::ui::data_grid::render_grid;
 use crate::ui::sql_assist;
 use crate::util;
@@ -42,9 +44,8 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
     let snippets = wb.snippets.clone();
     let completion_shortcut =
         crate::shortcuts::shortcut(&wb.config.settings, crate::shortcuts::Action::SqlCompletion);
-    let connections: Vec<(String, String)> = wb
-        .config
-        .connections
+    let profiles = wb.config.connections.clone();
+    let connections: Vec<(String, String)> = profiles
         .iter()
         .map(|c| (c.id.clone(), c.name.clone()))
         .collect();
@@ -73,7 +74,14 @@ pub fn render(wb: &mut Workbench, tab_id: usize, ui: &mut Ui<'_>) {
                             ui.text(crate::i18n::tr("s0191")).text_sm().muted();
                             if !connections.is_empty() {
                                 let mut choice = conn_id.clone().unwrap_or_default();
-                                ui.select(&mut choice, &connections).w(180);
+                                icon_select(
+                                    ui,
+                                    &mut choice,
+                                    &connections,
+                                    |id| db_icons::icon_for_conn_id(id, &profiles),
+                                    &mut wb.icon_select_query,
+                                    Some(180.0),
+                                );
                                 if !choice.is_empty() && Some(&choice) != conn_id.as_ref() {
                                     conn_id = Some(choice.clone());
                                     wb.connect_if_needed(&choice);

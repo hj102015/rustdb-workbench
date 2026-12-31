@@ -1,6 +1,7 @@
 use cpui::{IconName, TableColumn, Ui};
 
 use crate::app::{ImportStage, Workbench};
+use crate::db_icons;
 
 pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
     let Some(dlg) = wb.transfer.import.as_mut() else {
@@ -73,6 +74,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
         .clone()
         .or_else(|| dlg.catalog.clone())
         .unwrap_or_default();
+    let conn_icon = db_icons::bitmap_for_conn_id(&dlg.conn_id, &wb.config.connections);
     let conn_label = wb
         .config
         .connections
@@ -90,12 +92,15 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
         .title(crate::i18n::tr("s0487"))
         .children(|ui| {
             ui.column().w_fill().gap(10).children(|ui| {
-                ui.text(crate::i18n::tr_args(
-                    "s0968",
-                    &[("conn_label", &conn_label), ("scope", &scope_text)],
-                ))
-                .text_sm()
-                .muted();
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    ui.image(conn_icon).size(18, 18);
+                    ui.text(crate::i18n::tr_args(
+                        "s0968",
+                        &[("conn_label", &conn_label), ("scope", &scope_text)],
+                    ))
+                    .text_sm()
+                    .muted();
+                });
 
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                     ui.text(crate::i18n::tr("s0488")).w(70);

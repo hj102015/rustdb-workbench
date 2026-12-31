@@ -4,6 +4,7 @@ pub mod app;
 pub mod bridge;
 pub mod config;
 pub mod crypto;
+pub mod db_icons;
 pub mod dialect;
 pub mod explain;
 pub mod i18n;

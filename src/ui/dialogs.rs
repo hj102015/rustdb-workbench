@@ -5,6 +5,7 @@ use super::*;
 use cpui::{IconName, Ui};
 
 use crate::app::Workbench;
+use crate::db_icons;
 
 pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
     cell_view_dialog(wb, ui);
@@ -148,16 +149,50 @@ pub fn dialogs(wb: &mut Workbench, ui: &mut Ui<'_>) {
     if let Some(id) = wb.delete_connection_id.clone() {
         if ui.dialog_dismissed("delete-connection") {
             wb.delete_connection_id = None;
-        }
-        let confirmed = ui
-            .alert_dialog("delete-connection", crate::i18n::tr("s0416"))
-            .description(crate::i18n::tr("s0417"))
-            .confirm(crate::i18n::tr("s0261"))
-            .danger()
-            .confirmed();
-        if confirmed {
-            wb.delete_connection_id = None;
-            wb.delete_connection(&id);
+        } else {
+            let icon = db_icons::bitmap_for_conn_id(&id, &wb.config.connections);
+            let name = wb
+                .config
+                .connections
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| id.clone());
+            let mut confirmed = false;
+            let mut cancel = false;
+            ui.dialog("delete-connection")
+                .title(crate::i18n::tr("s0416"))
+                .children(|ui| {
+                    ui.column().w_fill().gap(12).children(|ui| {
+                        ui.row().w_fill().gap(8).items_center().children(|ui| {
+                            ui.image(icon).size(20, 20);
+                            ui.text(&name).text_sm();
+                        });
+                        ui.text(crate::i18n::tr("s0417")).text_sm().muted();
+                        ui.row().w_fill().gap(8).children(|ui| {
+                            ui.spacer();
+                            if ui.button(crate::i18n::tr("s0302")).small().clicked() {
+                                cancel = true;
+                            }
+                            if ui
+                                .button(crate::i18n::tr("s0261"))
+                                .danger()
+                                .small()
+                                .clicked()
+                            {
+                                confirmed = true;
+                            }
+                        });
+                    });
+                });
+            if confirmed {
+                wb.delete_connection_id = None;
+                ui.close_dialog("delete-connection");
+                wb.delete_connection(&id);
+            } else if cancel {
+                wb.delete_connection_id = None;
+                ui.close_dialog("delete-connection");
+            }
         }
     }
 

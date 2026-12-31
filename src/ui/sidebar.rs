@@ -1,6 +1,7 @@
-use cpui::{IconName, Ui};
+use cpui::{IconName, IconSource, Ui};
 
 use crate::app::Workbench;
+use crate::db_icons;
 use crate::model::{DbNode, NodeKind};
 
 enum TreeAction {
@@ -91,7 +92,7 @@ pub fn render(wb: &mut Workbench, ui: &mut Ui<'_>) {
             .cloned()
             .collect();
 
-        let decor: std::collections::HashMap<String, String> = wb
+        let decor: std::collections::HashMap<String, (IconSource, String)> = wb
             .config
             .connections
             .iter()
@@ -380,17 +381,7 @@ fn find_node<'a>(nodes: &'a [DbNode], id: &str) -> Option<&'a DbNode> {
     None
 }
 
-fn connection_decor(c: &crate::config::ConnectionProfile) -> String {
-    let dot = match c.color.as_str() {
-        "#2563eb" => "🔵",
-        "#0891b2" => "🩵",
-        "#16a34a" => "🟢",
-        "#ea580c" => "🟠",
-        "#e11d48" => "🔴",
-        "#7c3aed" => "🟣",
-        "#64748b" => "⚪",
-        _ => "",
-    };
+fn connection_decor(c: &crate::config::ConnectionProfile) -> (IconSource, String) {
     let remark = if c.remark.trim().is_empty() {
         String::new()
     } else {
@@ -399,14 +390,15 @@ fn connection_decor(c: &crate::config::ConnectionProfile) -> String {
             c.remark.trim().chars().take(24).collect::<String>()
         )
     };
-    format!("{dot}{remark}")
+    // 颜色标签以徽标右下角圆点呈现，不再叠加 emoji 圆点，避免与徽标、备注拥挤。
+    (db_icons::icon_for_profile_colored(c), remark)
 }
 
 fn declare_node(
     tree: &mut cpui::TreeUi<'_, '_, String>,
     node: &DbNode,
     keyword: &str,
-    decor: &std::collections::HashMap<String, String>,
+    decor: &std::collections::HashMap<String, (IconSource, String)>,
     actions: &mut Vec<TreeAction>,
 ) {
     let matches_self = keyword.is_empty()
@@ -423,13 +415,23 @@ fn declare_node(
     if !matches_self && children.is_empty() {
         return;
     }
-    let icon = icon_for(node.kind);
+    let icon = if node.kind == NodeKind::Connection {
+        decor
+            .get(&node.conn_id)
+            .map(|(ic, _)| ic.clone())
+            .unwrap_or_else(|| IconSource::Bitmap(db_icons::generic_bitmap().clone()))
+    } else {
+        IconSource::Named(icon_for(node.kind))
+    };
     let value = node.id.clone();
     let label = if node.kind == NodeKind::Connection {
         format!(
             "{}{}",
             node.label,
-            decor.get(&node.conn_id).map(String::as_str).unwrap_or("")
+            decor
+                .get(&node.conn_id)
+                .map(|(_, text)| text.as_str())
+                .unwrap_or("")
         )
     } else {
         node.label.clone()
