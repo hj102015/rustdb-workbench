@@ -346,13 +346,28 @@ fn connection_dialog_warns_when_type_has_no_jar() {
 
 const PG_BLUE: (u8, u8, u8) = (49, 95, 153);
 
-fn assert_badge_painted(ctx: &Context, target: &Offscreen, id: NodeId, name: &str) {
-    let bounds = node_bounds(ctx, id).unwrap_or_else(|| panic!("{name}: missing bounds"));
-    let count = count_pixels_near(target, bounds, PG_BLUE, 60);
-    assert!(
-        count >= 8,
-        "{name}: expected PostgreSQL badge pixels, got {count} in {bounds:?}"
-    );
+fn assert_badge_painted(
+    ctx: &mut Context,
+    target: &mut Offscreen,
+    wb: &mut Workbench,
+    id: NodeId,
+    name: &str,
+) {
+    // 弹窗/下拉有基于时间的入场动画；快速机器上连续渲染可能还没到完全不透明，
+    // 颜色会被背景混合，导致按精确色值统计不到像素。这里重试若干帧并留出真实时间。
+    let mut last = 0;
+    let mut last_bounds = None;
+    for _ in 0..30 {
+        render(ctx, target, wb);
+        let bounds = node_bounds(ctx, id).unwrap_or_else(|| panic!("{name}: missing bounds"));
+        last = count_pixels_near(target, bounds, PG_BLUE, 60);
+        last_bounds = Some(bounds);
+        if last >= 8 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("{name}: expected PostgreSQL badge pixels, got {last} in {last_bounds:?}");
 }
 
 #[test]
@@ -384,7 +399,7 @@ fn database_badges_are_painted_in_main_views() {
         })
         .map(|(id, _)| id)
         .expect("connection tree item");
-    assert_badge_painted(&ctx, &target, tree, "sidebar tree node");
+    assert_badge_painted(&mut ctx, &mut target, &mut wb, tree, "sidebar tree node");
 
     // 工具栏与 SQL 编辑器内的连接选择器
     let combos: Vec<NodeId> = ctx
@@ -396,7 +411,13 @@ fn database_badges_are_painted_in_main_views() {
         .collect();
     assert_eq!(combos.len(), 2, "toolbar + SQL editor selectors");
     for (i, id) in combos.iter().enumerate() {
-        assert_badge_painted(&ctx, &target, *id, &format!("connection combo {i}"));
+        assert_badge_painted(
+            &mut ctx,
+            &mut target,
+            &mut wb,
+            *id,
+            &format!("connection combo {i}"),
+        );
     }
 
     // 连接管理表格首列图标：取名称文本节点左侧同一行的像素
@@ -458,7 +479,7 @@ fn database_badges_are_painted_in_dialogs_and_status_bar() {
         .find(|(_, n)| n.role() == Role::Tab && n.label().is_some_and(|l| l.contains("SQL 编辑器")))
         .map(|(id, _)| id)
         .expect("SQL editor tab");
-    assert_badge_painted(&ctx, &target, tab, "tab bar icon");
+    assert_badge_painted(&mut ctx, &mut target, &mut wb, tab, "tab bar icon");
 
     // 建连接对话框：数据库类型选择器与候选项
     assert!(click_label(
@@ -478,7 +499,13 @@ fn database_badges_are_painted_in_dialogs_and_status_bar() {
         .find(|(_, n)| n.role() == Role::ComboBox && n.value() == Some("MySQL 8+"))
         .map(|(id, _)| id)
         .expect("database type combo");
-    assert_badge_painted(&ctx, &target, dlg_combo, "connection dialog type combo");
+    assert_badge_painted(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        dlg_combo,
+        "connection dialog type combo",
+    );
     assert!(click(&mut ctx, &mut target, &mut wb, dlg_combo));
     for _ in 0..8 {
         render(&mut ctx, &mut target, &mut wb);
@@ -487,7 +514,13 @@ fn database_badges_are_painted_in_dialogs_and_status_bar() {
         .into_iter()
         .next()
         .expect("PostgreSQL dropdown option");
-    assert_badge_painted(&ctx, &target, option, "dropdown option icon");
+    assert_badge_painted(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        option,
+        "dropdown option icon",
+    );
 
     // 删除连接确认弹窗中的目标连接徽标
     assert!(click_label(
@@ -505,7 +538,13 @@ fn database_badges_are_painted_in_dialogs_and_status_bar() {
         .into_iter()
         .next()
         .expect("delete connection dialog");
-    assert_badge_painted(&ctx, &target, dlg, "delete connection dialog icon");
+    assert_badge_painted(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        dlg,
+        "delete connection dialog icon",
+    );
 }
 
 #[test]
@@ -547,7 +586,13 @@ fn database_badges_are_painted_in_settings_history_and_tab_manager() {
         .find(|(_, n)| n.role() == Role::ComboBox && n.value() == Some("PostgreSQL"))
         .map(|(id, _)| id)
         .expect("settings driver type combo");
-    assert_badge_painted(&ctx, &target, settings_combo, "settings type combo");
+    assert_badge_painted(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        settings_combo,
+        "settings type combo",
+    );
 
     // 查询历史记录行的连接徽标
     wb.active_tab = history_idx;
@@ -580,5 +625,11 @@ fn database_badges_are_painted_in_settings_history_and_tab_manager() {
         .into_iter()
         .next()
         .expect("tab manager dialog");
-    assert_badge_painted(&ctx, &target, mgr, "tab manager dialog icon");
+    assert_badge_painted(
+        &mut ctx,
+        &mut target,
+        &mut wb,
+        mgr,
+        "tab manager dialog icon",
+    );
 }
